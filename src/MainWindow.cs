@@ -10,8 +10,8 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("MinioDropLink")]
-[assembly: System.Reflection.AssemblyVersion("0.2.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.3.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace MinioDropLink
@@ -345,6 +345,7 @@ namespace MinioDropLink
             if(running!=null)running.Cancel();
             RefreshControls();
         }
+        internal bool CanAutoCopy {get{return Visible&&Form.ActiveForm==this;}}
         bool PutClipboard(string text)
         {
             try{Clipboard.SetText(text);FlashCopy();return true;}
@@ -427,7 +428,7 @@ namespace MinioDropLink
                             Advance(j,JobPhase.SourceChanged,"无法打开原文件，请检查位置和权限。");
                     }
                 }
-                if(links.Count!=0&&Visible&&Form.ActiveForm==this)PutClipboard(String.Join(Environment.NewLine,links));
+                if(links.Count!=0&&CanAutoCopy)PutClipboard(String.Join(Environment.NewLine,links));
             }
             catch(Exception){status.Text="操作未完成，请检查上传工具。";}
             finally{SkipPending();FinishRun();}
@@ -456,7 +457,7 @@ namespace MinioDropLink
             {
                 if(!await VerifyBinary()){SkipPending();return;}
                 string link=await SignJob(j,j.Snapshot,new McRunner(executable),running.Token);
-                if(link!=null)PutClipboard(link);
+                if(link!=null&&CanAutoCopy)PutClipboard(link);
             }
             catch(Exception){Caption(j,"无法签名；没有重新上传。");}
             finally{if(running.IsCancellationRequested||writeFault)SkipPending();FinishRun();}

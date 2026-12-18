@@ -5,6 +5,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release_assets:
+        description: 生成 Release 资产（暂存 1 天）
+        type: boolean
+        default: false
 concurrency:
   group: windows-verification-${{ github.ref }}
   cancel-in-progress: true
@@ -16,6 +21,8 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - name: Build and test tray, templates and fake mc
         shell: powershell
         run: ./scripts/build.ps1 -Test
@@ -36,11 +43,39 @@ jobs:
       - name: Verify portable bundle and matching vendored source
         shell: powershell
         run: ./scripts/package.ps1 -OutputDirectory '${{ runner.temp }}/mdl-portable'
+      - name: Verify exact source and stage portable release files
+        if: github.event_name == 'workflow_dispatch' && inputs.release_assets && github.ref == 'refs/heads/main'
+        shell: powershell
+        run: |
+          $checked = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $checked -ne $env:GITHUB_SHA) { throw 'Unexpected release checkout' }
+          $exe = Resolve-Path ./out/MinioDropLink.exe
+          $version = [Version]([Diagnostics.FileVersionInfo]::GetVersionInfo($exe.Path).FileVersion)
+          $root = Join-Path $env:RUNNER_TEMP 'mdl-portable'
+          $name = 'MinioDropLink-v{0}.{1}.{2}-windows-x64.zip' -f $version.Major,$version.Minor,$version.Build
+          $items = @(Get-ChildItem $root -File)
+          if ($items.Count -ne 4 -or !(Test-Path (Join-Path $root $name))) { throw 'Unexpected release files or version' }
+          foreach ($file in $items | Where-Object Extension -eq '.zip') {
+            $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ((Get-Content ($file.FullName + '.sha256') -Raw).Trim() -ne "$hash  $($file.Name)") { throw 'Release checksum mismatch' }
+          }
+          "Verified merged source $checked, executable $version"
+      - name: Stage release assets for one day
+        if: github.event_name == 'workflow_dispatch' && inputs.release_assets && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: miniodroplink-release-handoff
+          path: ${{ runner.temp }}/mdl-portable/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
   real-mc:
     runs-on: windows-2025
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - name: Build offline test runner
         shell: powershell
         run: ./scripts/build.ps1 -Test

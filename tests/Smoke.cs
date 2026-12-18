@@ -81,6 +81,7 @@ internal static class Smoke
             Check(a.TaskCount==0,"new GUI did not start clean");
             a.EnterBackground();System.Windows.Forms.Application.DoEvents();
             Check(!a.Visible&&a.TrayIsVisible,"explicit tray hide failed");
+            Check(!a.CanAutoCopy,"background upload or sign retry must not overwrite the clipboard");
             a.ShowFromTray();System.Windows.Forms.Application.DoEvents();
             Check(a.Visible&&!a.TrayIsVisible,"tray restore failed");
             a.ExitFromTray();Check(a.IsDisposed,"explicit tray Exit wasn't a real exit");
