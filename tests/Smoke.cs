@@ -163,11 +163,24 @@ internal static class Smoke
             window.Show();PumpMini();
             Check(window.ClientSize.Width<=550&&window.ClientSize.Height<=650,"window became oversized at the runner DPI");
             Check(window.TestDestination.Contains("field-media/surveys/2026"),"hidden settings do not identify destination");
+            Console.WriteLine(window.TestLayoutDescription);
             CaptureMini(window,Path.Combine(output,"01-mini-home.png"));
-            window.TestToggleSettings(true);PumpMini();
+            MiniMotion.TestAnimate=true;
+            window.TestToggleSettings(true);
+            var animation=Stopwatch.StartNew();
+            for(int i=0;i<7;i++)
+            {
+                while(animation.ElapsedMilliseconds<i*33){System.Windows.Forms.Application.DoEvents();Thread.Sleep(3);}
+                System.Windows.Forms.Application.DoEvents();
+                CaptureMini(window,Path.Combine(output,"move-"+i.ToString("00")+".png"));
+            }
+            PumpMini();
             Check(window.TestSettingsVisible,"settings panel did not fully open");
             CaptureMini(window,Path.Combine(output,"02-mini-settings.png"));
-            window.TestToggleSettings(false);PumpMini();
+            MiniMotion.TestAnimate=false;
+            window.TestToggleSettings(false);
+            Check(!window.TestSettingsVisible,"reduced motion must close without a transition");
+            MiniMotion.TestAnimate=null;PumpMini();
             Check(!window.TestSettingsVisible,"settings panel did not close");
             var fixture=NewFixture(Path.Combine(temp,"样例航拍.mp4"),10*1024*1024);
             window.PreviewUpload(fixture);PumpMini();

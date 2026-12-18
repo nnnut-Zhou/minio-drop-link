@@ -53,8 +53,15 @@ namespace MinioDropLink
     internal static class MiniMotion
     {
         [DllImport("user32.dll")] static extern bool SystemParametersInfo(int a,int b,out int value,int f);
+        #if TEST
+        internal static bool? TestAnimate;
+        #endif
         internal static bool Allowed
-        {get{try{int v;return SystemParametersInfo(0x1042,0,out v,0)&&v!=0;}catch{return false;}}}
+        {get{
+        #if TEST
+        if(TestAnimate.HasValue)return TestAnimate.Value;
+        #endif
+        try{int v;return SystemParametersInfo(0x1042,0,out v,0)&&v!=0;}catch{return false;}}}
         internal static double Ease(double t){t=Math.Min(Math.Max(t,0),1);return 1-Math.Pow(1-t,3);}
     }
 

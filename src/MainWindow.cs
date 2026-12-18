@@ -322,7 +322,7 @@ namespace MinioDropLink
             UploadJob j=Selected();
             drop.Enabled=loadFiles.Enabled=idle&&workerSafe;
             save.Enabled=templates.Enabled=idle;
-            emptyList.Visible=jobs.Count==0;
+            emptyList.Visible=jobs.Count==0;list.Visible=jobs.Count!=0;
             closeBehavior.Enabled=state!=null&&!writeFault;
             start.Enabled=active&&state!=null&&jobs.Any(x=>x.Phase==JobPhase.Queued);
              signAgain.Enabled=active&&j!=null&&(j.Phase==JobPhase.Uploaded||j.Phase==JobPhase.Complete);

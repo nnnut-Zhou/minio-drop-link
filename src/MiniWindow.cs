@@ -43,8 +43,10 @@ namespace MinioDropLink
         }
         static TableLayoutPanel Grid(int cols,int rows)
         {
-            return new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=cols,RowCount=rows,
+            var result=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=cols,RowCount=rows,
                 Margin=new Padding(0),Padding=new Padding(0),BackColor=MiniColors.Paper};
+            if(rows==1)result.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            return result;
         }
         static void Rows(TableLayoutPanel t,params int[] heights)
         {foreach(int h in heights)t.RowStyles.Add(new RowStyle(h<0?SizeType.Percent:SizeType.Absolute,h<0?100:h));}
@@ -110,7 +112,7 @@ namespace MinioDropLink
             start.Text="继续待办";start.Margin=new Padding(8,4,0,2);
             Place(queueHeading,jobsLabel,0,0);Place(queueHeading,start,1,0);Place(layout,queueHeading,0,2);
             var queue=new Panel{BackColor=MiniColors.Card,Margin=new Padding(0,4,0,4)};
-            list.BorderStyle=BorderStyle.None;list.BackColor=MiniColors.Card;list.ForeColor=MiniColors.Ink;
+            list.BorderStyle=BorderStyle.None;list.Visible=false;list.BackColor=MiniColors.Card;list.ForeColor=MiniColors.Ink;
             list.Margin=new Padding(0);list.IntegralHeight=false;list.DrawMode=DrawMode.OwnerDrawVariable;
             list.MeasureItem+=(s,e)=>e.ItemHeight=Math.Max(18,(int)(36*list.DeviceDpi/96f));
             list.DrawItem+=PaintJob;
@@ -135,6 +137,7 @@ namespace MinioDropLink
             var transfer=Grid(1,3);transfer.BackColor=MiniColors.Card;transfer.Padding=new Padding(13,6,13,6);transfer.Margin=new Padding(0,7,0,3);
             Rows(transfer,20,7,-1);
             var progressLabel=TextLabel("传输进度",9,MiniColors.Ink,true);
+            activity.Margin=new Padding(0);
             Place(transfer,progressLabel,0,0);Place(transfer,activity,0,1);
             meter.Font=MiniColors.Font(8);meter.ForeColor=MiniColors.Muted;
             meter.TextChanged+=(s,e)=>uiTips.SetToolTip(meter,meter.Text);
@@ -242,6 +245,7 @@ namespace MinioDropLink
             drawer.Bounds=new Rectangle(width-displacement,0,width,height);
         }
 #if TEST
+        internal string TestLayoutDescription {get{return "header="+settingsButton.Bounds+" viewport="+viewport.Bounds+" target="+targetPath.Bounds+" progress="+activity.Bounds;}}
         internal void TestToggleSettings(bool value){ToggleSettings(value);}
         internal bool TestSettingsVisible{get{return settingsOpen&&drawer.Visible&&!home.Visible;}}
         internal string TestDestination{get{return targetPath.Text;}}
