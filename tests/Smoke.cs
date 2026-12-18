@@ -258,7 +258,7 @@ internal static class Smoke
                 using(var clip=floating.Region.Clone())
                 {
                     floating.DrawToBitmap(layer,new System.Drawing.Rectangle(0,0,layer.Width,layer.Height));
-                    clip.Translate(point.X,point.Y);g.SetClip(clip);g.DrawImageUnscaled(layer,point);
+                    clip.Translate(point.X,point.Y);g.SetClip(clip,System.Drawing.Drawing2D.CombineMode.Replace);g.DrawImageUnscaled(layer,point);
                 }
             }
             bitmap.Save(path,System.Drawing.Imaging.ImageFormat.Png);
