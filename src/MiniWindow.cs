@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
+using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -14,7 +15,9 @@ namespace MinioDropLink
         Panel viewport,home,drawer;
         MiniButton targetPicker;
         TableLayoutPanel homeLayout;
-        ContextMenuStrip templateMenu;
+        ContextMenuStrip templateMenu,appearanceTrayMenu;
+        Form appearanceDialog;
+        bool appearanceQueued;
         MiniToast toast;
         MiniButton settingsButton,closeButton,minimizeButton,settingsBack;
         MiniSurface queueCard,progressCard;
@@ -27,6 +30,7 @@ namespace MinioDropLink
         double settingsPosition,settingsFrom;
         long settingsStarted;
 
+        [DllImport("uxtheme.dll",CharSet=CharSet.Unicode)] static extern int SetWindowTheme(IntPtr h,string name,string sub); 
         [DllImport("user32.dll")] static extern bool ReleaseCapture();
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int a,ref int v,int size);
@@ -35,6 +39,7 @@ namespace MinioDropLink
         {
             base.OnHandleCreated(e);
             try{int rounded=2;DwmSetWindowAttribute(Handle,33,ref rounded,4);}catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
+            ApplyWindowFrame(this);
         }
         protected override bool ProcessCmdKey(ref Message msg,Keys keys)
         {
@@ -78,7 +83,7 @@ namespace MinioDropLink
                 var g=e.Graphics;var b=mark.ClientRectangle;g.SmoothingMode=SmoothingMode.AntiAlias;
                 int edge=Math.Min(b.Width,b.Height);if(edge<4)return;
                 int x=(b.Width-edge)/2,y=(b.Height-edge)/2;
-                MiniColors.Frame(g,new RectangleF(x,y,edge,edge),MiniColors.Radius*MiniColors.Scale(g),MiniColors.Green);
+                MiniColors.Frame(g,new RectangleF(x,y,edge,edge),MiniColors.Radius*MiniColors.Scale(g),MiniColors.Brand);
                 MiniColors.Icon(g,x+edge/5,y+edge/5,edge*.6f,"upload",Color.White);
             };
             mark.MouseDown+=CaptionDrag;
@@ -99,6 +104,7 @@ namespace MinioDropLink
             Controls.Add(outer);
             viewport.Resize+=(s,e)=>PlacePages();slideTimer.Tick+=(s,e)=>MoveDrawer();
             Shown+=(s,e)=>{RefreshMini();PlacePages();};
+            Activated+=(s,e)=>ApplyAppearance();
             DpiChanged+=(s,e)=>BeginInvoke((Action)(()=>{RefreshMini();PlacePages();}));
             FormClosed+=(s,e)=>{slideTimer.Dispose();toast.Dispose();templateMenu.Dispose();uiTips.Dispose();};
             PlacePages();
@@ -120,7 +126,7 @@ namespace MinioDropLink
             list.Font=MiniColors.Font(MiniColors.Body);list.Margin=new Padding(0);list.IntegralHeight=false;
             list.HorizontalScrollbar=false;list.DrawMode=DrawMode.OwnerDrawVariable;
             list.MeasureItem+=(s,e)=>e.ItemHeight=Math.Max(18,(int)(36*list.DeviceDpi/96f));
-            list.DrawItem+=PaintJob;
+            list.DrawItem+=PaintJob;list.HandleCreated+=(s,e)=>ThemeNative(list);
             list.MouseMove+=(s,e)=>{
                 int row=list.IndexFromPoint(e.Location);bool over=row>=0&&row<list.Items.Count&&e.X>=list.ClientSize.Width-42;
                 var job=row>=0&&row<list.Items.Count?list.Items[row] as UploadJob:null;
@@ -220,12 +226,12 @@ namespace MinioDropLink
                 templateMenu.Items.Add(item);
             }
             templateMenu.Items.Add("管理模板",null,(s,e)=>ToggleSettings(true));
-            templateMenu.Show(targetPicker,new Point(0,targetPicker.Height));
+            ColorMenu(templateMenu);templateMenu.Show(targetPicker,new Point(0,targetPicker.Height));
         }
         void BuildDrawer()
         {
-            var grid=Grid(3,11);Cols(grid,112,8,-1);
-            Rows(grid,44,40,40,40,40,40,40,40,40,44,-1);
+            var grid=Grid(3,12);Cols(grid,112,8,-1);
+            Rows(grid,44,40,40,40,40,40,40,40,40,40,44,-1);
             var head=Grid(3,1);Cols(head,32,8,-1);
             settingsBack=IconButton("返回上传","back");settingsBack.Margin=new Padding(0,6,0,6);settingsBack.Click+=(s,e)=>ToggleSettings(false);
             Place(head,settingsBack,0,0);var title=TextLabel("设置",MiniColors.Hero,MiniColors.Ink,true);Place(head,title,2,0);
@@ -238,14 +244,16 @@ namespace MinioDropLink
             AddMiniSetting(grid,5,"Secret Key",secret);
             AddMiniSetting(grid,6,"Bucket",bucket);
             AddMiniSetting(grid,7,"对象前缀",prefix);uiTips.SetToolTip(prefix,"可留空，文件会上传到 Bucket 下。");
-            lastSetting=AddMiniSetting(grid,8,"点击 × 时",closeBehavior);
+            AddMiniSetting(grid,8,"点击 × 时",closeBehavior);
+            themePicker.Items.AddRange(new object[]{"跟随系统","浅色","暗色"});
+            lastSetting=AddMiniSetting(grid,9,"外观",themePicker);
             var foot=Grid(3,1);Cols(foot,-1,8,98);save.Primary=true;save.Margin=new Padding(0,6,0,6);
             var hint=TextLabel("密钥由当前 Windows 用户保护",MiniColors.Caption,MiniColors.Muted);
             Place(foot,hint,0,0);Place(foot,save,2,0);
-            Place(grid,foot,0,9);grid.SetColumnSpan(foot,3);
+            Place(grid,foot,0,10);grid.SetColumnSpan(foot,3);
             var info=TextLabel("",MiniColors.Caption,MiniColors.Muted);
             status.TextChanged+=(s,e)=>{info.Text=status.Text;uiTips.SetToolTip(info,info.Text);};
-            Place(grid,info,0,10);grid.SetColumnSpan(info,3);drawer.Controls.Add(grid);
+            Place(grid,info,0,11);grid.SetColumnSpan(info,3);drawer.Controls.Add(grid);
             foreach(var field in new Control[]{templates,bucket,prefix,upload})field.TextChanged+=(s,e)=>SetRoute();
         }
         static MiniSurface AddMiniSetting(TableLayoutPanel t,int row,string name,Control value)
@@ -262,7 +270,8 @@ namespace MinioDropLink
                 value.Anchor=AnchorStyles.Left|AnchorStyles.Right;value.Margin=new Padding(0);
                 center.Controls.Add(value,0,0);field.Controls.Add(center);
             }
-            else{((ComboBox)value).FlatStyle=FlatStyle.Flat;value.Dock=DockStyle.Top;field.Controls.Add(value);}
+            else{StyleCombo((ComboBox)value);value.Dock=DockStyle.Top;field.Controls.Add(value);}
+            value.HandleCreated+=(s,e)=>ThemeNative(value);
             Place(t,field,2,row);return field;
         }
         Form MiniChoice(string title,string detail,MiniButton[] actions)
@@ -272,6 +281,8 @@ namespace MinioDropLink
                 AutoScaleMode=AutoScaleMode.Dpi,AutoScaleDimensions=new SizeF(96,96),BackColor=MiniColors.Paper,ClientSize=new Size(416,186)};
             dialog.HandleCreated+=(sender,args)=>{try{int rounded=2;DwmSetWindowAttribute(dialog.Handle,33,ref rounded,4);}
                 catch(DllNotFoundException){}catch(EntryPointNotFoundException){}};
+            dialog.Shown+=(sender,args)=>{appearanceDialog=dialog;ApplyWindowFrame(dialog);};
+            dialog.FormClosed+=(sender,args)=>{if(Object.ReferenceEquals(appearanceDialog,dialog))appearanceDialog=null;};
             var surface=new MiniSurface{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,16)};
             var layout=Grid(1,3);layout.BackColor=MiniColors.Card;Rows(layout,44,-1,40);
             var header=Grid(3,1);header.BackColor=MiniColors.Card;Cols(header,-1,8,32);
@@ -297,6 +308,105 @@ namespace MinioDropLink
                 new MiniButton("取消"){DialogResult=DialogResult.Cancel},
                 new MiniButton(action){DialogResult=DialogResult.Yes,Primary=true}
             }))return dialog.ShowDialog(this)==DialogResult.Yes;
+        }
+#if TEST
+        internal static Func<bool> TestSystemDark;
+#endif
+        static bool ReadWindowsDark()
+        {
+#if TEST
+            if(TestSystemDark!=null)return TestSystemDark();
+#endif
+            try
+            {
+                using(var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                {var value=key==null?null:key.GetValue("AppsUseLightTheme",1);return value is int&&(int)value==0;}
+            }
+            catch(System.Security.SecurityException){return false;}
+            catch(UnauthorizedAccessException){return false;}
+            catch(IOException){return false;}
+        }
+        static void ApplyWindowFrame(Form window)
+        {
+            if(!window.IsHandleCreated)return;
+            try{int dark=MiniColors.IsDark?1:0;DwmSetWindowAttribute(window.Handle,20,ref dark,4);}
+            catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
+        }
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if((m.Msg!=0x001A&&m.Msg!=0x031A&&m.Msg!=0x0015)||appearanceQueued||
+                state==null||state.Theme!=ThemePreference.System||!IsHandleCreated||IsDisposed)return;
+            appearanceQueued=true;
+            BeginInvoke((Action)(()=>{appearanceQueued=false;if(!IsDisposed)ApplyAppearance();}));
+        }
+        void SaveTheme(ThemePreference choice)
+        {
+            if(state==null||writeFault)return;
+            var prior=state.Theme;
+            if(prior==choice)return;
+            state.Theme=choice;
+            try{TemplateStore.Save(state);}
+            catch(Exception)
+            {
+                state.Theme=prior;themePicker.SelectedIndex=(int)prior;
+                status.Text="未能保存外观设置";return;
+            }
+            ApplyAppearance();
+        }
+        void ApplyAppearance()
+        {
+            if(viewport==null||IsDisposed)return;
+            ThemePreference choice=state==null?ThemePreference.System:state.Theme;
+            bool dark=choice==ThemePreference.Dark||(choice==ThemePreference.System&&ReadWindowsDark());
+            var next=dark?MiniColors.Dark:MiniColors.Light;
+            var previous=MiniColors.Current;
+            if(previous==next)return;
+            MiniColors.Current=next;
+            ApplyWindowFrame(this);
+            Recolor(this,previous,next);
+            if(appearanceDialog!=null&&!appearanceDialog.IsDisposed)
+            {ApplyWindowFrame(appearanceDialog);Recolor(appearanceDialog,previous,next);}
+            ColorMenu(templateMenu);
+            ColorMenu(appearanceTrayMenu);
+            if(toast!=null)toast.ApplyAppearance();
+        }
+        static void ColorMenu(ContextMenuStrip menu)
+        {
+            if(menu==null||menu.IsDisposed)return;
+            menu.BackColor=MiniColors.Card;menu.ForeColor=MiniColors.Ink;
+            foreach(ToolStripItem item in menu.Items){item.BackColor=MiniColors.Card;item.ForeColor=MiniColors.Ink;}
+            menu.Invalidate(true);
+        }
+        static void Recolor(Control control,MiniColors.Palette prior,MiniColors.Palette next)
+        {
+            if(control.BackColor==prior.Paper)control.BackColor=next.Paper;
+            else if(control.BackColor==prior.Card)control.BackColor=next.Card;
+            if(control.ForeColor==prior.Ink)control.ForeColor=next.Ink;
+            else if(control.ForeColor==prior.Muted)control.ForeColor=next.Muted;
+            else if(control.ForeColor==prior.Warn)control.ForeColor=next.Warn;
+            else if(control.ForeColor==prior.Green)control.ForeColor=next.Green;
+            ThemeNative(control);
+            foreach(Control child in control.Controls)Recolor(child,prior,next);
+            control.Invalidate();
+        }
+        static void ThemeNative(Control control)
+        {
+            if(!control.IsHandleCreated||!(control is ComboBox||control is TextBox||control is ListBox))return;
+            try{SetWindowTheme(control.Handle,MiniColors.IsDark?"DarkMode_Explorer":null,null);}
+            catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
+        }
+        static void StyleCombo(ComboBox control)
+        {
+            control.FlatStyle=FlatStyle.Flat;control.DrawMode=DrawMode.OwnerDrawFixed;
+            control.DrawItem+=(sender,e)=>{
+                if(e.Index<0||e.Index>=control.Items.Count)return;
+                bool selected=(e.State&DrawItemState.Selected)!=0;
+                using(var b=new SolidBrush(selected?MiniColors.Mint:MiniColors.Card))e.Graphics.FillRectangle(b,e.Bounds);
+                TextRenderer.DrawText(e.Graphics,control.GetItemText(control.Items[e.Index]),control.Font,e.Bounds,
+                    MiniColors.Ink,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+                if((e.State&DrawItemState.Focus)!=0)e.DrawFocusRectangle();
+            };
         }
         void SetRoute()
         {
@@ -394,6 +504,10 @@ namespace MinioDropLink
                 (!progressCard.Visible||Math.Abs(progressCard.Width-expected)<=2)&&
                 Math.Abs(settingsButton.Height-closeButton.Height)<=2&&Math.Abs(settingsButton.Width-minimizeButton.Width)<=2;
         }
+        internal bool TestDark{get{return MiniColors.IsDark&&BackColor==MiniColors.Dark.Paper;}}
+        internal void TestTheme(ThemePreference choice){themePicker.SelectedIndex=(int)choice;SaveTheme(choice);}
+        internal void TestThemeBroadcast(){var message=Message.Create(Handle,0x001A,IntPtr.Zero,IntPtr.Zero);WndProc(ref message);}
+        internal void PreviewSigningFailure(){PreviewProblem();}
         internal bool TestIconOnly {get{return drop.IconOnly&&drop.Text==""&&drop.AccessibleName.Length>0;}}
         internal bool TestQueueVisible {get{return queueCard.Visible;}}
         internal bool TestLiveVisible {get{return progressCard.Visible&&activity.Visible;}}

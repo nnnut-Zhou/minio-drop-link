@@ -84,6 +84,7 @@ namespace MinioDropLink
     {
         readonly TextBox upload=NewBox(), download=NewBox(), access=NewBox(), secret=NewBox(), bucket=NewBox(), prefix=NewBox();
         readonly ComboBox templates=new ComboBox{Dock=DockStyle.Fill,DropDownStyle=ComboBoxStyle.DropDown,MaxLength=40,AccessibleName="模板名称"};
+        readonly ComboBox themePicker=new ComboBox{Dock=DockStyle.Fill,DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="外观主题"};
         readonly ComboBox closeBehavior=new ComboBox{Dock=DockStyle.Fill,DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="窗口关闭行为"};
         readonly Label status=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft};
         readonly Label meter=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft};
@@ -111,11 +112,13 @@ namespace MinioDropLink
             this.askClose=askClose??ShowCloseChoice;
             Text="MinioDropLink";StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
             AllowDrop=true;secret.UseSystemPasswordChar=true;
+            MiniColors.Current=ReadWindowsDark()?MiniColors.Dark:MiniColors.Light;
             BuildMini();
             DragEnter+=OnDragEnter;DragDrop+=AddDrop;DragLeave+=(s,e)=>drop.Highlight(false);
             drop.DragEnter+=OnDragEnter;drop.DragDrop+=AddDrop;drop.DragLeave+=(s,e)=>drop.Highlight(false);
             drop.Click+=(s,e)=>ChooseFiles();
             closeBehavior.SelectionChangeCommitted+=(sender,args)=>SaveCloseBehavior((ClosePreference)closeBehavior.SelectedIndex);
+            themePicker.SelectionChangeCommitted+=(sender,args)=>SaveTheme((ThemePreference)themePicker.SelectedIndex);
             list.SelectedIndexChanged+=(s,e)=>RefreshControls();
             templates.SelectionChangeCommitted+=(s,e)=>SwitchTemplate();
             save.Click+=(s,e)=>SaveTemplate();
@@ -123,7 +126,7 @@ namespace MinioDropLink
             var trayMenu=new ContextMenuStrip{ShowImageMargin=false,Font=MiniColors.Font(MiniColors.Body),ForeColor=MiniColors.Ink,
                 BackColor=MiniColors.Card,Renderer=new ToolStripProfessionalRenderer(new MiniMenuPalette())};
             trayMenu.Items.Add("退出",null,(s,e)=>ExitFromTray());
-            tray.ContextMenuStrip=trayMenu;
+            tray.ContextMenuStrip=trayMenu;appearanceTrayMenu=trayMenu;
             tray.DoubleClick+=(s,e)=>ShowFromTray();
             FormClosed+=(s,e)=>{tray.Visible=false;tray.Dispose();trayImage.Dispose();trayMenu.Dispose();};
             stop.Click+=(s,e)=>{if(running!=null){running.Cancel();status.Text="正在取消";RefreshControls();}};
@@ -133,6 +136,7 @@ namespace MinioDropLink
                 state=TemplateStore.Load();
                 RefreshTemplates(state.SelectedTemplate);
                 closeBehavior.SelectedIndex=(int)state.CloseBehavior;
+                themePicker.SelectedIndex=(int)state.Theme;ApplyAppearance();
                 status.Text="";
                 if(!workerSafe)status.Text="当前环境不能安全约束子进程，未启用上传或签名。";
 
@@ -318,7 +322,7 @@ namespace MinioDropLink
             bool idle=running==null&&!writeFault;
             drop.Enabled=CanAdd;
             save.Enabled=templates.Enabled=idle;
-            closeBehavior.Enabled=state!=null&&!writeFault;
+            closeBehavior.Enabled=themePicker.Enabled=state!=null&&!writeFault;
             stop.Enabled=running!=null&&!running.IsCancellationRequested&&!writeFault;
             foreach(var val in new[]{upload,download,bucket,prefix,access,secret})val.Enabled=idle;
             if(running==null){progressVisible=false;activity.Set(false);}

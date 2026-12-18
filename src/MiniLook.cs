@@ -11,9 +11,31 @@ namespace MinioDropLink
 {
     internal static class MiniColors
     {
-        internal static readonly Color Paper=Color.FromArgb(250,252,251), Card=Color.White, Ink=Color.FromArgb(17,42,35),
-            Muted=Color.FromArgb(75,98,90), Line=Color.FromArgb(228,236,232), Mint=Color.FromArgb(237,249,242),
-            Green=Color.FromArgb(9,106,75), Deep=Color.FromArgb(3,74,52), Warn=Color.FromArgb(163,69,25);
+        internal sealed class Palette
+        {
+            internal readonly Color Paper,Card,Ink,Muted,Line,Mint,Hover,Dashed,Green,Primary,PrimaryText,Deep,Warn,Toast;
+            internal Palette(params int[] values)
+            {
+                Paper=Rgb(values[0]);Card=Rgb(values[1]);Ink=Rgb(values[2]);Muted=Rgb(values[3]);
+                Line=Rgb(values[4]);Mint=Rgb(values[5]);Hover=Rgb(values[6]);Dashed=Rgb(values[7]);
+                Green=Rgb(values[8]);Primary=Rgb(values[9]);PrimaryText=Rgb(values[10]);Deep=Rgb(values[11]);Warn=Rgb(values[12]);Toast=Rgb(values[13]);
+            }
+        }
+        internal static readonly Palette Light=new Palette(0xFAFCFB,0xFFFFFF,0x112A23,0x4B625A,0xE4ECE8,0xEDF9F2,0xD7F0E4,0xB1DAC6,0x096A4B,0x096A4B,0xFFFFFF,0x034A34,0xA34519,0xDCF4E6);
+        internal static readonly Palette Dark=new Palette(0x171D23,0x212B33,0xE7EFF1,0xA9BDC4,0x3A4C56,0x233C37,0x31534B,0x5D9580,0x87DEC0,0x8FDEC4,0x112B23,0x6CB79D,0xFFBE96,0x2D463E);
+        internal static Palette Current=Light;
+        internal static Color Paper{get{return Current.Paper;}}
+        internal static Color Card{get{return Current.Card;}}
+        internal static Color Ink{get{return Current.Ink;}}
+        internal static Color Muted{get{return Current.Muted;}}
+        internal static Color Line{get{return Current.Line;}}
+        internal static Color Mint{get{return Current.Mint;}}
+        internal static Color Green{get{return Current.Green;}}
+        internal static Color Deep{get{return Current.Deep;}}
+        internal static Color Warn{get{return Current.Warn;}}
+        internal static readonly Color Brand=Rgb(0x096A4B);
+        internal static bool IsDark{get{return Current==Dark;}}
+        static Color Rgb(int v){return Color.FromArgb((v>>16)&255,(v>>8)&255,v&255);}
         internal const float Caption=8.5f, Body=9.5f, Section=10.5f, Hero=14f;
         internal const int Radius=10, CardRadius=14, IconEdge=32, Gap=8, ActionWidth=98;
         internal static Font Font(float points,FontStyle style=FontStyle.Regular,bool latin=false){return new Font(latin?"Segoe UI":"Microsoft YaHei UI",points,style);}
@@ -68,7 +90,7 @@ namespace MinioDropLink
                 using(var g=Graphics.FromImage(bitmap))
                 {
                     g.SmoothingMode=SmoothingMode.AntiAlias;
-                    MiniColors.Frame(g,new RectangleF(1,1,30,30),9,MiniColors.Green);
+                    MiniColors.Frame(g,new RectangleF(1,1,30,30),9,MiniColors.Brand);
                     MiniColors.Icon(g,6,6,20,"upload",Color.White);
                     IntPtr pointer=bitmap.GetHicon();
                     try{return (Icon)Icon.FromHandle(pointer).Clone();}
@@ -85,6 +107,16 @@ namespace MinioDropLink
         public override Color MenuItemBorder {get{return MiniColors.Line;}}
         public override Color MenuItemSelected {get{return MiniColors.Mint;}}
         public override Color ToolStripDropDownBackground {get{return MiniColors.Card;}}
+        public override Color ImageMarginGradientBegin{get{return MiniColors.Card;}}
+        public override Color ImageMarginGradientMiddle{get{return MiniColors.Card;}}
+        public override Color ImageMarginGradientEnd{get{return MiniColors.Card;}}
+        public override Color MenuItemSelectedGradientBegin{get{return MiniColors.Mint;}}
+        public override Color MenuItemSelectedGradientEnd{get{return MiniColors.Mint;}}
+        public override Color MenuItemPressedGradientBegin{get{return MiniColors.Current.Hover;}}
+        public override Color MenuItemPressedGradientMiddle{get{return MiniColors.Current.Hover;}}
+        public override Color MenuItemPressedGradientEnd{get{return MiniColors.Current.Hover;}}
+        public override Color SeparatorDark{get{return MiniColors.Line;}}
+        public override Color SeparatorLight{get{return MiniColors.Card;}}
     }
 
     internal static class MiniMotion
@@ -145,29 +177,29 @@ namespace MinioDropLink
             var g=e.Graphics;var r=ClientRectangle;float s=MiniColors.Scale(g);g.SmoothingMode=SmoothingMode.AntiAlias;
             g.Clear(Parent==null?MiniColors.Paper:Parent.BackColor);
             if(r.Width<4||r.Height<4)return;
-            Color fill=Primary?MiniColors.Blend(MiniColors.Green,MiniColors.Deep,glow):MiniColors.Blend(Dashed?MiniColors.Mint:MiniColors.Card,Color.FromArgb(209,239,224),glow);
+            Color fill=Primary?MiniColors.Blend(MiniColors.Current.Primary,MiniColors.Deep,glow):MiniColors.Blend(Dashed?MiniColors.Mint:MiniColors.Card,MiniColors.Current.Hover,glow);
             if(!Enabled)fill=MiniColors.Paper;
             else if(down)fill=MiniColors.Blend(fill,MiniColors.Deep,0.14);
-            Color text=Enabled?(Primary?Color.White:MiniColors.Ink):MiniColors.Muted;
+            Color text=Enabled?(Primary?MiniColors.Current.PrimaryText:MiniColors.Ink):MiniColors.Muted;
             var box=new RectangleF(1,1,r.Width-3,r.Height-3);
             MiniColors.Frame(g,box,(Dashed?MiniColors.CardRadius:MiniColors.Radius)*s,Quiet?MiniColors.Blend(MiniColors.Paper,MiniColors.Mint,glow):fill,
                 Quiet||Primary&&Enabled?(Color?)null:MiniColors.Line);
             if(Dashed)
             {
                 using(var path=MiniColors.Shape(box,MiniColors.CardRadius*s))
-                using(var pen=new Pen(MiniColors.Blend(Color.FromArgb(177,218,198),MiniColors.Green,glow),1.1f*s))
+                using(var pen=new Pen(MiniColors.Blend(MiniColors.Current.Dashed,MiniColors.Green,glow),1.1f*s))
                 {pen.DashStyle=DashStyle.Dash;g.DrawPath(pen,path);}
                 int center=r.Width/2, icon=(int)(25*s);
                 if(IconOnly)
                 {
                     int edge=(int)(48*s),size=(int)(28*s),middle=r.Height/2;
-                    MiniColors.Frame(g,new RectangleF(center-edge/2f,middle-edge/2f,edge,edge),14*s,Color.White);
+                    MiniColors.Frame(g,new RectangleF(center-edge/2f,middle-edge/2f,edge,edge),14*s,MiniColors.Card);
                     MiniColors.Icon(g,center-size/2,middle-size/2,size,"upload",Enabled?MiniColors.Green:MiniColors.Muted);
                     if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(r,-5,-5),MiniColors.Green,fill);
                     return;
                 }
                 int top=Math.Max(0,(r.Height-(int)(102*s))/2);
-                MiniColors.Frame(g,new RectangleF(center-19*s,top+12*s,38*s,38*s),12*s,Color.White);
+                MiniColors.Frame(g,new RectangleF(center-19*s,top+12*s,38*s,38*s),12*s,MiniColors.Card);
                 MiniColors.Icon(g,center-icon/2,top+(int)(18*s),icon,"upload",MiniColors.Green);
                 using(var title=MiniColors.Font(MiniColors.Hero,FontStyle.Bold))
                 using(var hint=MiniColors.Font(MiniColors.Caption))
@@ -210,7 +242,7 @@ namespace MinioDropLink
         internal void ShowToast(Form owner,string message,bool warn,Rectangle bounds)
         {
             Text=message;AccessibleName=message;warning=warn;animate=MiniMotion.Allowed;
-            BackColor=warning?Color.FromArgb(255,242,230):Color.FromArgb(220,244,230);
+            ApplyAppearance();
             Bounds=bounds;baseTop=Top;began=clock.ElapsedMilliseconds;
             using(var path=MiniColors.Shape(new RectangleF(0,0,Width,Height),(float)(Height*.43)))
             {var old=Region;Region=new Region(path);if(old!=null)old.Dispose();}
@@ -218,6 +250,11 @@ namespace MinioDropLink
             if(!Visible)Show(owner);
             Invalidate();timer.Start();
             if(IsHandleCreated)NotifyWinEvent(0x8019,Handle,-4,0);
+        }
+        internal void ApplyAppearance()
+        {
+            BackColor=warning?(MiniColors.IsDark?Color.FromArgb(76,52,42):Color.FromArgb(255,242,230)):MiniColors.Current.Toast;
+            ForeColor=warning?MiniColors.Warn:MiniColors.Ink;Invalidate();
         }
         void UpdateToast()
         {
@@ -238,7 +275,7 @@ namespace MinioDropLink
         protected override void OnPaint(PaintEventArgs e)
         {
             using(var font=MiniColors.Font(MiniColors.Body,FontStyle.Bold))
-                TextRenderer.DrawText(e.Graphics,Text,font,ClientRectangle,warning?MiniColors.Warn:MiniColors.Deep,
+                TextRenderer.DrawText(e.Graphics,Text,font,ClientRectangle,ForeColor,
                     TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
         }
         protected override void Dispose(bool d){if(d)timer.Dispose();base.Dispose(d);}

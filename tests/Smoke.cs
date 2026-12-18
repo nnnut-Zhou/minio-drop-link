@@ -154,13 +154,20 @@ internal static class Smoke
     {
         System.Windows.Forms.Application.EnableVisualStyles();
         System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
+        bool systemDark=false;
+        MainWindow.TestSystemDark=()=>systemDark;
         Directory.CreateDirectory(output);
         using(var first=new MainWindow(true,()=>ClosePreference.Exit))
         {
             first.Show();PumpMini();
+            Check(!first.TestDark&&TemplateStore.Load().Theme==ThemePreference.System,"legacy theme must follow the system");
             Check(first.TestIconOnly&&!first.TestQueueVisible&&first.TestDestination=="设置上传目标","first launch was not clear or compact");
             CaptureMini(first,Path.Combine(output,"13-mini-first-run.png"));
             first.TestOpenUpload();PumpMini();Check(first.TestSettingsVisible,"first upload did not lead to settings");
+            systemDark=true;first.TestThemeBroadcast();PumpMini();Check(first.TestDark,"system appearance notification did not switch the palette");
+            CaptureMini(first,Path.Combine(output,"15-dark-follow-settings.png"));
+            first.TestTheme(ThemePreference.Light);PumpMini();Check(!first.TestDark,"explicit light must override dark OS mode");
+            first.TestTheme(ThemePreference.System);systemDark=false;first.TestThemeBroadcast();PumpMini();Check(!first.TestDark,"system light notification did not switch back");
         }
         var book=TemplateStore.Load();
         book.SaveNamed("示例模板",new Profile("https://lan.example.invalid","https://downloads.example.invalid","example-key","not-a-real-secret","field-media","surveys/2026"));
@@ -235,8 +242,53 @@ internal static class Smoke
                 MiniMotion.TestAnimate=null;
             }
         }
+        VerifyDark(temp,output);
+        MainWindow.TestSystemDark=null;
         Console.WriteLine("PASS: aligned peer controls and surfaces, long filenames and multi-row queue, retry/close dialog, 125% and 150% simulated layout scale.");
         Console.WriteLine("PASS: compact real WinForms layout, target summary, settings drawer open/close and rendered upload/success states (synthetic job).");
+    }
+
+    static void VerifyDark(string temp,string output)
+    {
+        using(var window=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            window.Show();PumpMini();window.TestTheme(ThemePreference.Dark);PumpMini();
+            Check(window.TestDark&&TemplateStore.Load().Theme==ThemePreference.Dark,"explicit dark was not persisted");
+            CaptureMini(window,Path.Combine(output,"16-dark-home.png"));
+            MiniMotion.TestAnimate=false;window.TestToggleSettings(true);PumpMini();
+            Check(window.TestAlignedDrawer(),"dark theme disrupted settings");
+            CaptureMini(window,Path.Combine(output,"17-dark-settings.png"));
+            window.TestToggleSettings(false);PumpMini();
+            MiniMotion.TestAnimate=null;
+            var sample=NewFixture(Path.Combine(temp,"深色预览 样例航拍.mp4"),10*1024*1024);
+            var next=NewFixture(Path.Combine(temp,"待处理的长文件名 历年样例拼接与校对.zip"),131072);
+            window.PreviewUpload(sample,next);PumpMini();
+            Check(window.TestLiveVisible&&window.TestAlignedMain(),"dark upload panel not visible");
+            CaptureMini(window,Path.Combine(output,"18-dark-upload.png"));
+            window.PreviewSuccess();window.PreviewToast();PumpMini();
+            Check(window.TestToast&&window.TestRowCopy,"dark clipboard confirmation not visible");
+            CaptureMini(window,Path.Combine(output,"19-dark-copy.png"),window.PreviewToastWindow);
+            window.PreviewProblem();PumpMini();
+            Check(window.TestRowRetry,"dark error does not expose signing-only retry");
+            CaptureMini(window,Path.Combine(output,"20-dark-error.png"));
+            var dialogPath=Path.Combine(output,"21-dark-close.png");
+            window.PreviewCloseDialog(dialog=>CaptureMini(dialog,dialogPath));
+            Check(File.Exists(dialogPath),"dark confirmation dialog was not rendered");
+        }
+        using(var reopened=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            reopened.Scale(new System.Drawing.SizeF(1.5f,1.5f));reopened.Show();PumpMini();
+            Check(reopened.TestDark&&reopened.TestAlignedMain(),"persisted dark or simulated 150% scaling failed");
+            CaptureMini(reopened,Path.Combine(output,"22-dark-150-home.png"));
+            MiniMotion.TestAnimate=false;reopened.TestToggleSettings(true);PumpMini();
+            Check(reopened.TestAlignedDrawer(),"dark 150% settings layout failed");
+            CaptureMini(reopened,Path.Combine(output,"23-dark-150-settings.png"));
+            MiniMotion.TestAnimate=null;
+            reopened.TestTheme(ThemePreference.Light);PumpMini();Check(!reopened.TestDark,"explicit light failed after dark restart");
+        }
+        using(var light=new MainWindow(true,()=>ClosePreference.Exit))
+        {light.Show();PumpMini();Check(!light.TestDark&&TemplateStore.Load().Theme==ThemePreference.Light,"light was not persisted");}
+        Console.WriteLine("PASS: persisted System/Light/Dark, simulated Windows theme notification, native dark states, and aligned 150% layout.");
     }
 
     static void PumpMini()
