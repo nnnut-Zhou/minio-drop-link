@@ -14,7 +14,9 @@ namespace MinioDropLink
         internal static readonly Color Paper=Color.FromArgb(245,248,246), Card=Color.White, Ink=Color.FromArgb(17,42,35),
             Muted=Color.FromArgb(75,98,90), Line=Color.FromArgb(219,231,225), Mint=Color.FromArgb(230,246,237),
             Green=Color.FromArgb(9,106,75), Deep=Color.FromArgb(3,74,52), Warn=Color.FromArgb(163,69,25);
-        internal static Font Font(float points,FontStyle style=FontStyle.Regular){return new Font("Microsoft YaHei UI",points,style);}
+        internal const float Caption=8.5f, Body=9.5f, Section=10.5f, Hero=14f;
+        internal const int Radius=10, CardRadius=14, IconEdge=32, Gap=8, ActionWidth=98;
+        internal static Font Font(float points,FontStyle style=FontStyle.Regular,bool latin=false){return new Font(latin?"Segoe UI":"Microsoft YaHei UI",points,style);}
         internal static GraphicsPath Shape(RectangleF box,float r)
         {
             var p=new GraphicsPath();
@@ -50,6 +52,36 @@ namespace MinioDropLink
         }
     }
 
+    internal static class MiniBrand
+    {
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
+        internal static Icon TrayIcon()
+        {
+            try
+            {
+                using(var bitmap=new Bitmap(32,32))
+                using(var g=Graphics.FromImage(bitmap))
+                {
+                    g.SmoothingMode=SmoothingMode.AntiAlias;
+                    MiniColors.Frame(g,new RectangleF(1,1,30,30),9,MiniColors.Green);
+                    MiniColors.Icon(g,6,6,20,"upload",Color.White);
+                    IntPtr pointer=bitmap.GetHicon();
+                    try{return (Icon)Icon.FromHandle(pointer).Clone();}
+                    finally{DestroyIcon(pointer);}
+                }
+            }
+            catch{return (Icon)SystemIcons.Application.Clone();}
+        }
+    }
+
+    internal sealed class MiniMenuPalette:ProfessionalColorTable
+    {
+        public override Color MenuBorder {get{return MiniColors.Line;}}
+        public override Color MenuItemBorder {get{return MiniColors.Line;}}
+        public override Color MenuItemSelected {get{return MiniColors.Mint;}}
+        public override Color ToolStripDropDownBackground {get{return MiniColors.Card;}}
+    }
+
     internal static class MiniMotion
     {
         [DllImport("user32.dll")] static extern bool SystemParametersInfo(int a,int b,out int value,int f);
@@ -65,6 +97,20 @@ namespace MinioDropLink
         internal static double Ease(double t){t=Math.Min(Math.Max(t,0),1);return 1-Math.Pow(1-t,3);}
     }
 
+    internal sealed class MiniSurface : Panel
+    {
+        internal int Radius=MiniColors.CardRadius;
+        internal bool Field;
+        internal MiniSurface(){SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);BackColor=MiniColors.Card;}
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            var g=e.Graphics;g.Clear(Parent==null?MiniColors.Paper:Parent.BackColor);
+            if(Width<3||Height<3)return;
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            MiniColors.Frame(g,new RectangleF(1,1,Width-3,Height-3),Radius*MiniColors.Scale(g),BackColor,Field&&ContainsFocus?MiniColors.Green:MiniColors.Line);
+        }
+    }
+
     internal sealed class MiniButton : Button
     {
         internal bool Primary,Dashed,Hot;
@@ -77,7 +123,7 @@ namespace MinioDropLink
         internal MiniButton(string text)
         {
             Text=text;AccessibleName=text;FlatStyle=FlatStyle.Flat;UseVisualStyleBackColor=false;
-            FlatAppearance.BorderSize=0;Margin=new Padding(0);Font=MiniColors.Font(9,FontStyle.Bold);
+            FlatAppearance.BorderSize=0;Margin=new Padding(0);Font=MiniColors.Font(MiniColors.Body,FontStyle.Bold);
             SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
             Cursor=Cursors.Hand;
             timer.Tick+=(s,e)=>{double t=MiniMotion.Ease((time.ElapsedMilliseconds-began)/140d);glow=from+((hover||Hot?1:0)-from)*t;
@@ -99,20 +145,21 @@ namespace MinioDropLink
             else if(down)fill=MiniColors.Blend(fill,MiniColors.Deep,0.14);
             Color text=Enabled?(Primary?Color.White:MiniColors.Ink):MiniColors.Muted;
             var box=new RectangleF(1,1,r.Width-3,r.Height-3);
-            MiniColors.Frame(g,box,(Dashed?18:10)*s,fill,Primary&&Enabled?(Color?)null:MiniColors.Line);
+            MiniColors.Frame(g,box,(Dashed?MiniColors.CardRadius:MiniColors.Radius)*s,fill,Primary&&Enabled?(Color?)null:MiniColors.Line);
             if(Dashed)
             {
-                using(var path=MiniColors.Shape(box,18*s))
+                using(var path=MiniColors.Shape(box,MiniColors.CardRadius*s))
                 using(var pen=new Pen(MiniColors.Blend(Color.FromArgb(177,218,198),MiniColors.Green,glow),1.1f*s))
                 {pen.DashStyle=DashStyle.Dash;g.DrawPath(pen,path);}
                 int center=r.Width/2, icon=(int)(25*s);
-                MiniColors.Frame(g,new RectangleF(center-19*s,12*s,38*s,38*s),12*s,Color.White);
-                MiniColors.Icon(g,center-icon/2,(int)(18*s),icon,"upload",MiniColors.Green);
-                using(var title=MiniColors.Font(13,FontStyle.Bold))
-                using(var hint=MiniColors.Font(8.5f))
+                int top=Math.Max(0,(r.Height-(int)(102*s))/2);
+                MiniColors.Frame(g,new RectangleF(center-19*s,top+12*s,38*s,38*s),12*s,Color.White);
+                MiniColors.Icon(g,center-icon/2,top+(int)(18*s),icon,"upload",MiniColors.Green);
+                using(var title=MiniColors.Font(MiniColors.Hero,FontStyle.Bold))
+                using(var hint=MiniColors.Font(MiniColors.Caption))
                 {
-                    TextRenderer.DrawText(g,Text,title,new Rectangle(4,(int)(55*s),r.Width-8,(int)(25*s)),text,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
-                    TextRenderer.DrawText(g,Subtitle,hint,new Rectangle(4,(int)(82*s),r.Width-8,(int)(18*s)),MiniColors.Muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+                    TextRenderer.DrawText(g,Text,title,new Rectangle(4,top+(int)(55*s),r.Width-8,(int)(25*s)),text,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+                    TextRenderer.DrawText(g,Subtitle,hint,new Rectangle(4,top+(int)(82*s),r.Width-8,(int)(18*s)),MiniColors.Muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
                 }
             }
             else if(Glyph!=null)MiniColors.Icon(g,(r.Width-(int)(18*s))/2,(r.Height-(int)(18*s))/2,18*s,Glyph,text);

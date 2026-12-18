@@ -163,6 +163,7 @@ internal static class Smoke
             window.Show();PumpMini();
             Check(window.ClientSize.Width<=550&&window.ClientSize.Height<=650,"window became oversized at the runner DPI");
             Check(window.TestDestination.Contains("field-media/surveys/2026"),"hidden settings do not identify destination");
+            Check(window.TestAlignedMain(),"main cards/actions lost their shared grid");
             Console.WriteLine(window.TestLayoutDescription);
             CaptureMini(window,Path.Combine(output,"01-mini-home.png"));
             MiniMotion.TestAnimate=true;
@@ -180,6 +181,7 @@ internal static class Smoke
             Check(milliseconds>=150&&milliseconds<1000,"settings took an unexpected time");
             Console.WriteLine("PASS: "+motion.Count+" native settings animation ticks, "+milliseconds+" ms (without screenshot interference).");
             Check(window.TestSettingsVisible,"settings panel did not fully open");
+            Check(window.TestAlignedDrawer(),"settings inputs/actions lost their shared grid");
             CaptureMini(window,Path.Combine(output,"02-mini-settings.png"));
             MiniMotion.TestAnimate=false;
             window.TestToggleSettings(false);
@@ -187,11 +189,31 @@ internal static class Smoke
             MiniMotion.TestAnimate=null;PumpMini();
             Check(!window.TestSettingsVisible,"settings panel did not close");
             var fixture=NewFixture(Path.Combine(temp,"样例航拍.mp4"),10*1024*1024);
-            window.PreviewUpload(fixture);PumpMini();
+            var longName=NewFixture(Path.Combine(temp,"城南调查区 住宅周边正射影像 地块北侧 低空航拍拼接与校对 第二批成果_2026_12_18.zip"),16384);
+            var next=NewFixture(Path.Combine(temp,"补充拍摄点位清单.csv"),32768);
+            window.PreviewUpload(fixture,longName,next);PumpMini();
+            Check(window.TaskCount==3,"preview queue lacks multiple rows");
             CaptureMini(window,Path.Combine(output,"03-mini-upload.png"));
             window.PreviewSuccess();PumpMini();
             CaptureMini(window,Path.Combine(output,"04-mini-complete.png"));
+            window.PreviewProblem();PumpMini();
+            CaptureMini(window,Path.Combine(output,"05-mini-error.png"));
+            var closeImage=Path.Combine(output,"06-mini-close.png");
+            window.PreviewCloseDialog(dialog=>CaptureMini(dialog,closeImage));
+            Check(File.Exists(closeImage),"native first-close dialog was not captured");
         }
+        foreach(float scale in new[]{1.25f,1.5f})
+        {
+            using(var scaled=new MainWindow(true,()=>ClosePreference.Exit))
+            {
+                scaled.Scale(new System.Drawing.SizeF(scale,scale));scaled.Show();PumpMini();
+                Check(scaled.TestAlignedMain(),"main grid did not survive "+scale+"x simulated layout scale");
+                MiniMotion.TestAnimate=false;scaled.TestToggleSettings(true);PumpMini();
+                Check(scaled.TestAlignedDrawer(),"settings grid did not survive "+scale+"x simulated layout scale");
+                MiniMotion.TestAnimate=null;
+            }
+        }
+        Console.WriteLine("PASS: aligned peer controls and surfaces, long filenames and multi-row queue, retry/close dialog, 125% and 150% simulated layout scale.");
         Console.WriteLine("PASS: compact real WinForms layout, target summary, settings drawer open/close and rendered upload/success states (synthetic job).");
     }
 
@@ -200,7 +222,7 @@ internal static class Smoke
         var t=Stopwatch.StartNew();
         while(t.ElapsedMilliseconds<410){System.Windows.Forms.Application.DoEvents();Thread.Sleep(12);}
     }
-    static void CaptureMini(MainWindow window,string path)
+    static void CaptureMini(System.Windows.Forms.Form window,string path)
     {
         using(var bitmap=new System.Drawing.Bitmap(window.Width,window.Height))
         {

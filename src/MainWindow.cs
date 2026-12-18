@@ -91,7 +91,7 @@ namespace MinioDropLink
         readonly MiniMeter activity=new MiniMeter{Dock=DockStyle.Fill};
         readonly MiniButton loadFiles=new MiniButton("选文件"), start=new MiniButton("继续待办"), stop=new MiniButton("取消批次"),
             copy=new MiniButton("复制链接"), signAgain=new MiniButton("重新签名"), background=new MiniButton("转入后台"), save=new MiniButton("保存模板");
-        readonly NotifyIcon tray=new NotifyIcon{Text="MinioDropLink",Icon=SystemIcons.Application};
+        readonly NotifyIcon tray=new NotifyIcon{Text="MinioDropLink"};
         readonly List<UploadJob> jobs=new List<UploadJob>();
         readonly string executable=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"mc.exe");
         readonly bool workerSafe;
@@ -121,11 +121,13 @@ namespace MinioDropLink
             start.Click+=async(s,e)=>await RunUploads();
             signAgain.Click+=async(s,e)=>await RunOne();
             background.Click+=(s,e)=>EnterBackground();
-            var trayMenu=new ContextMenuStrip();
+            var trayImage=MiniBrand.TrayIcon();tray.Icon=trayImage;
+            var trayMenu=new ContextMenuStrip{ShowImageMargin=false,Font=MiniColors.Font(MiniColors.Body),ForeColor=MiniColors.Ink,
+                BackColor=MiniColors.Card,Renderer=new ToolStripProfessionalRenderer(new MiniMenuPalette())};
             trayMenu.Items.Add("退出",null,(s,e)=>ExitFromTray());
             tray.ContextMenuStrip=trayMenu;
             tray.DoubleClick+=(s,e)=>ShowFromTray();
-            FormClosed+=(s,e)=>{tray.Visible=false;tray.Dispose();trayMenu.Dispose();};
+            FormClosed+=(s,e)=>{tray.Visible=false;tray.Dispose();trayImage.Dispose();trayMenu.Dispose();};
             stop.Click+=(s,e)=>{if(running!=null){running.Cancel();status.Text="正在取消当前批次。";}};
             copy.Click+=(s,e)=>{var j=Selected();if(j!=null&&j.Link!=null)PutClipboard(j.Link);};
             FormClosing+=HandleClose;
@@ -142,23 +144,20 @@ namespace MinioDropLink
             RefreshControls();
         }
 
+        Form BuildCloseChoice()
+        {
+            string taskNote=running!=null?"退出会停止正在进行的上传或签名。":"退出后不保留本次任务。";
+            return MiniChoice("退出，还是转入后台？",taskNote+"\r\n选项会记住，以后可在设置中修改。",new[]{
+                new MiniButton("取消"){DialogResult=DialogResult.Cancel},
+                new MiniButton("退出软件"){DialogResult=DialogResult.Yes},
+                new MiniButton("转入后台"){DialogResult=DialogResult.No,Primary=true}
+            });
+        }
+
         ClosePreference? ShowCloseChoice()
         {
-            using(var dialog=new Form{Text="关闭 MinioDropLink",StartPosition=FormStartPosition.CenterParent,
-                FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false,
-                AutoScaleMode=AutoScaleMode.Dpi,AutoScaleDimensions=new SizeF(96,96),BackColor=MiniColors.Paper,ClientSize=new Size(398,187)})
+            using(var dialog=BuildCloseChoice())
             {
-                var layout=Grid(1,3);layout.Padding=new Padding(18,12,18,14);Rows(layout,38,-1,38);
-                Place(layout,TextLabel("退出，还是转入后台？",14,MiniColors.Ink,true),0,0);
-                string taskNote=running!=null?"退出会停止正在进行的上传或签名。":"退出后不保留本次任务。";
-                var note=TextLabel(taskNote+"\r\n选项会记住，以后可在设置中修改。",9,MiniColors.Muted);
-                Place(layout,note,0,1);
-                var options=Grid(4,1);Cols(options,-1,80,92,100);
-                var cancel=new MiniButton("取消"){DialogResult=DialogResult.Cancel,Margin=new Padding(4,0,4,0)};
-                var bg=new MiniButton("转入后台"){DialogResult=DialogResult.No,Primary=true,Margin=new Padding(5,0,0,0)};
-                var exit=new MiniButton("退出软件"){DialogResult=DialogResult.Yes,Margin=new Padding(4,0,4,0)};
-                Place(options,cancel,1,0);Place(options,exit,2,0);Place(options,bg,3,0);
-                Place(layout,options,0,2);dialog.Controls.Add(layout);dialog.CancelButton=cancel;dialog.ActiveControl=cancel;
                 var answer=dialog.ShowDialog(this);
                 if(answer==DialogResult.Yes)return ClosePreference.Exit;
                 if(answer==DialogResult.No)return ClosePreference.Background;
@@ -267,8 +266,7 @@ namespace MinioDropLink
             {
                 string name=TemplateBook.CheckedName(templates.Text);Profile p=CurrentProfile();
                 var previous=state.Find(name);
-                if(previous!=null && MessageBox.Show(this,"更新这个模板？已排队的任务仍使用各自的原配置。","更新模板",
-                    MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+                if(previous!=null && !Decide("更新模板？","已排队的任务仍使用各自原有的上传目标和凭据。","更新模板"))return;
                 state.SaveNamed(name,p);TemplateStore.Save(state);RefreshTemplates(state.SelectedTemplate);status.Text="模板已保护保存。";
             }
             catch(ArgumentException e){status.Text=e.Message;}
@@ -339,6 +337,7 @@ namespace MinioDropLink
         void Caption(UploadJob j,string detail)
         {
             j.Detail=detail;RefreshRow(j);
+            status.ForeColor=j.Phase==JobPhase.Uncertain||j.Phase==JobPhase.SourceChanged||(j.Phase==JobPhase.Uploaded&&!String.IsNullOrEmpty(detail))?MiniColors.Warn:MiniColors.Muted;
             status.Text=UploadJob.Label(j.Phase)+" · "+Path.GetFileName(j.FilePath)+(String.IsNullOrEmpty(detail)?"":" · "+detail);
         }
         void Advance(UploadJob j,JobPhase phase,string detail)
@@ -374,8 +373,7 @@ namespace MinioDropLink
         {
             string address=p.Upload.GetLeftPart(UriPartial.Authority);
             if(p.Upload.Scheme=="https"||trustedHttp.Contains(address))return true;
-            if(MessageBox.Show(this,"内网入口 "+address+" 使用 HTTP，不加密传输。确认在获准的可信内网继续？",
-                "确认内网连接",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return false;
+            if(!Decide("确认内网连接","内网入口 "+address+" 使用 HTTP，不加密传输。\r\n请只在获准的可信内网继续。","继续上传"))return false;
             trustedHttp.Add(address);return true;
         }
         async Task<bool> VerifyBinary()
