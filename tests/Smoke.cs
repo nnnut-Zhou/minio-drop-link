@@ -166,6 +166,9 @@ internal static class Smoke
             Check(window.TestAlignedMain(),"main cards/actions lost their shared grid");
             Console.WriteLine(window.TestLayoutDescription);
             CaptureMini(window,Path.Combine(output,"01-mini-home.png"));
+            window.TestDropHighlight(true);PumpMini();
+            CaptureMini(window,Path.Combine(output,"07-mini-drag-hover.png"));
+            window.TestDropHighlight(false);PumpMini();
             MiniMotion.TestAnimate=true;
             var motion=new List<double>();var timing=Stopwatch.StartNew();
             window.TestSlideFrame=position=>motion.Add(position);
@@ -210,6 +213,7 @@ internal static class Smoke
                 Check(scaled.TestAlignedMain(),"main grid did not survive "+scale+"x simulated layout scale");
                 MiniMotion.TestAnimate=false;scaled.TestToggleSettings(true);PumpMini();
                 Check(scaled.TestAlignedDrawer(),"settings grid did not survive "+scale+"x simulated layout scale");
+                CaptureMini(scaled,Path.Combine(output,scale<1.4f?"08-mini-125-layout.png":"09-mini-150-layout.png"));
                 MiniMotion.TestAnimate=null;
             }
         }

@@ -86,7 +86,7 @@ namespace MinioDropLink
             uiTips.SetToolTip(settingsButton,"设置  ·  Ctrl+,");uiTips.SetToolTip(minimizeButton,"最小化");uiTips.SetToolTip(closeButton,"关闭");
             viewport=new Panel{Margin=new Padding(0),BackColor=MiniColors.Paper};
             home=new Panel{BackColor=MiniColors.Paper,TabStop=false};
-            drawer=new Panel{BackColor=MiniColors.Paper,TabStop=false,Visible=false};
+            drawer=new Panel{BackColor=MiniColors.Paper,TabStop=false,Enabled=false};
             viewport.Controls.Add(home);viewport.Controls.Add(drawer);drawer.BringToFront();
             BuildHome();BuildDrawer();
             Place(outer,top,0,0);Place(outer,viewport,0,1);
@@ -215,7 +215,8 @@ namespace MinioDropLink
             foreach(var action in actions)
             {
                 action.Margin=new Padding(0,4,0,4);Place(options,action,col,0);col+=2;
-                if(action.DialogResult==DialogResult.Cancel){dialog.CancelButton=action;dialog.ActiveControl=action;}
+                if(action.DialogResult==DialogResult.Cancel){dialog.CancelButton=action;
+                    dialog.Shown+=(sender,args)=>action.Focus();}
             }
             Place(layout,options,0,2);dialog.Controls.Add(layout);return dialog;
         }
@@ -277,8 +278,7 @@ namespace MinioDropLink
             settingsButton.AccessibleName=show?"收起设置":"打开设置";
             settingsButton.Highlight(show);
             settingsFrom=settingsPosition;
-            drawer.BringToFront();
-            drawer.Visible=true;home.Visible=true;
+            drawer.Enabled=true;home.Visible=true;
             settingsStarted=slideClock.ElapsedMilliseconds;
             if(!MiniMotion.Allowed){settingsPosition=show?1:0;EndSlide();}else slideTimer.Start();
         }
@@ -294,7 +294,7 @@ namespace MinioDropLink
         }
         void EndSlide()
         {
-            slideTimer.Stop();PlacePages();drawer.Visible=settingsOpen;home.Visible=!settingsOpen;
+            slideTimer.Stop();PlacePages();drawer.Enabled=settingsOpen;home.Visible=!settingsOpen;
             if(settingsOpen)templates.Focus();else settingsButton.Focus();
         }
         void PlacePages()
@@ -325,6 +325,7 @@ namespace MinioDropLink
                 Math.Abs(lastSetting.PointToScreen(Point.Empty).X+lastSetting.Width-(save.PointToScreen(Point.Empty).X+save.Width))<=2;
         }
         internal string TestLayoutDescription {get{return "header="+settingsButton.Bounds+" viewport="+viewport.Bounds+" target="+targetPath.Bounds+" progress="+activity.Bounds;}}
+        internal void TestDropHighlight(bool value){drop.Highlight(value);}
         internal void TestToggleSettings(bool value){ToggleSettings(value);}
         internal bool TestSettingsVisible{get{return settingsOpen&&drawer.Visible&&!home.Visible;}}
         internal string TestDestination{get{return targetPath.Text;}}
