@@ -19,8 +19,10 @@ $out = Join-Path $root 'out'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $engine = Join-Path $root 'src\Engine.cs'
 $templates = Join-Path $root 'src\Templates.cs'
+$miniLook = Join-Path $root 'src\MiniLook.cs'
+$miniWindow = Join-Path $root 'src\MiniWindow.cs'
 $app = Join-Path $out 'MinioDropLink.exe'
-& $csc @common '/target:winexe' ("/out:" + $app) $engine $templates (Join-Path $root 'src\MainWindow.cs')
+& $csc @common '/target:winexe' ("/out:" + $app) $engine $templates $miniLook $miniWindow (Join-Path $root 'src\MainWindow.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 Copy-Item (Join-Path $root 'src\App.config') ($app + '.config') -Force
 if ($Test) {
@@ -28,7 +30,7 @@ if ($Test) {
     $smoke = Join-Path $out 'Smoke.exe'
     & $csc @common '/target:exe' ("/out:" + $mock) (Join-Path $root 'tests\FakeMc.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Fake mc build failed.' }
-    & $csc @common '/target:exe' '/define:TEST' '/main:Smoke' ("/out:" + $smoke) $engine $templates (Join-Path $root 'src\MainWindow.cs') (Join-Path $root 'tests\Smoke.cs')
+    & $csc @common '/target:exe' '/define:TEST' '/main:Smoke' ("/out:" + $smoke) $engine $templates $miniLook $miniWindow (Join-Path $root 'src\MainWindow.cs') (Join-Path $root 'tests\Smoke.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Smoke test build failed.' }
     & $smoke $mock
     if ($LASTEXITCODE -ne 0) { throw 'Smoke test failed.' }

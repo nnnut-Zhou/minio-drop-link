@@ -35,12 +35,14 @@ namespace MinioDropLink
         public ProfileRecord Profile { get; set; }
     }
     public enum ClosePreference { Ask, Exit, Background }
+    public enum ThemePreference { System, Light, Dark }
 
     public sealed class TemplateBook
     {
         public int Version { get; set; }
         public string SelectedTemplate { get; set; }
         public ClosePreference CloseBehavior { get; set; }
+        public ThemePreference Theme { get; set; }
         public List<NamedTemplate> Templates { get; set; }
         internal const int Limit=50;
         internal NamedTemplate Find(string name)
@@ -87,6 +89,7 @@ namespace MinioDropLink
                 if(d==null||d.Version!=1||!Enum.IsDefined(typeof(ClosePreference),d.CloseBehavior)||d.Templates==null||d.Templates.Count>TemplateBook.Limit||
                     d.Templates.Select(x=>x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=d.Templates.Count)
                     throw new IOException("模板文件不合法。");
+                if(!Enum.IsDefined(typeof(ThemePreference),d.Theme))d.Theme=ThemePreference.System;
                 foreach(var t in d.Templates){TemplateBook.CheckedName(t.Name);t.Profile.ToProfile();}
                 return d;
             }

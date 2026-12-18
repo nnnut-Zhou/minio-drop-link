@@ -43,6 +43,7 @@ internal static class Smoke
         {
             StoragePaths.TestRoot=Path.Combine(temp,"protected-state");
             StoragePaths.Sweep();
+            if(args.Length==2&&args[0]=="--visual"){VisualMini(temp,args[1]);return 0;}
             if(args.Length==3&&args[0]=="--real")return RealClient(temp,args[1],args[2]);
             FakeClient(temp,args[0]);
             return 0;
@@ -80,6 +81,7 @@ internal static class Smoke
             Check(a.TaskCount==0,"new GUI did not start clean");
             a.EnterBackground();System.Windows.Forms.Application.DoEvents();
             Check(!a.Visible&&a.TrayIsVisible,"explicit tray hide failed");
+            Check(!a.CanAutoCopy,"background upload or sign retry must not overwrite the clipboard");
             a.ShowFromTray();System.Windows.Forms.Application.DoEvents();
             Check(a.Visible&&!a.TrayIsVisible,"tray restore failed");
             a.ExitFromTray();Check(a.IsDisposed,"explicit tray Exit wasn't a real exit");
@@ -147,6 +149,175 @@ internal static class Smoke
             }
         }
         Console.WriteLine("PASS: DPAPI named templates/migration, WinForms hide/show, first-close dismissal and remembered choice, true tray exit, empty jobs on reopen, numeric mc progress, failed upload, sign-only retry, cancellation and Windows child cleanup.");
+    }
+
+    static void VisualMini(string temp,string output)
+    {
+        System.Windows.Forms.Application.EnableVisualStyles();
+        System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
+        bool systemDark=false;
+        MainWindow.TestSystemDark=()=>systemDark;
+        Directory.CreateDirectory(output);
+        using(var first=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            first.Show();PumpMini();
+            Check(!first.TestDark&&TemplateStore.Load().Theme==ThemePreference.System,"legacy theme must follow the system");
+            Check(first.TestIconOnly&&!first.TestQueueVisible&&first.TestDestination=="设置上传目标","first launch was not clear or compact");
+            CaptureMini(first,Path.Combine(output,"13-mini-first-run.png"));
+            first.TestOpenUpload();PumpMini();Check(first.TestSettingsVisible,"first upload did not lead to settings");
+            systemDark=true;first.TestThemeBroadcast();PumpMini();Check(first.TestDark,"system appearance notification did not switch the palette");
+            CaptureMini(first,Path.Combine(output,"15-dark-follow-settings.png"));
+            first.TestTheme(ThemePreference.Light);PumpMini();Check(!first.TestDark,"explicit light must override dark OS mode");
+            first.TestTheme(ThemePreference.System);systemDark=false;first.TestThemeBroadcast();PumpMini();Check(!first.TestDark,"system light notification did not switch back");
+        }
+        var book=TemplateStore.Load();
+        book.SaveNamed("示例模板",new Profile("https://lan.example.invalid","https://downloads.example.invalid","example-key","not-a-real-secret","field-media","surveys/2026"));
+        TemplateStore.Save(book);
+        Directory.CreateDirectory(output);
+        using(var window=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            window.Show();PumpMini();
+            Check(window.ClientSize.Width<=550&&window.Height<=240,"idle window should have no reserved queue or progress area");
+            Check(window.TestIconOnly&&!window.TestQueueVisible&&!window.TestLiveVisible,"idle view contains visible upload text, list, or progress");
+            Check(window.TestDestination.Contains("field-media/surveys/2026"),"hidden settings do not identify destination");
+            Check(window.TestAlignedMain(),"main cards/actions lost their shared grid");
+            Console.WriteLine(window.TestLayoutDescription);
+            CaptureMini(window,Path.Combine(output,"01-mini-home.png"));
+            window.TestDropHighlight(true);PumpMini();
+            CaptureMini(window,Path.Combine(output,"07-mini-drag-hover.png"));
+            window.TestDropHighlight(false);PumpMini();
+            MiniMotion.TestAnimate=true;
+            var motion=new List<double>();var timing=Stopwatch.StartNew();
+            window.TestSlideFrame=position=>motion.Add(position);
+            window.TestToggleSettings(true);
+            while(!window.TestSettingsVisible&&timing.ElapsedMilliseconds<2500)
+            {
+                System.Windows.Forms.Application.DoEvents();Thread.Sleep(3);
+            }
+            long milliseconds=timing.ElapsedMilliseconds;
+            window.TestSlideFrame=null;
+            Check(motion.Count(x=>x>0&&x<1)>=3,"insufficient genuine timer frames during the uninstrumented paint");
+            Check(motion.Zip(motion.Skip(1),(left,right)=>right>=left).All(x=>x),"settings slide reversed unexpectedly");
+            Check(milliseconds>=150&&milliseconds<1000,"settings took an unexpected time");
+            Console.WriteLine("PASS: "+motion.Count+" native settings animation ticks, "+milliseconds+" ms (without screenshot interference).");
+            Check(window.TestSettingsVisible,"settings panel did not fully open");
+            Check(window.TestAlignedDrawer(),"settings inputs/actions lost their shared grid");
+            CaptureMini(window,Path.Combine(output,"02-mini-settings.png"));
+            MiniMotion.TestAnimate=false;
+            window.TestToggleSettings(false);
+            Check(!window.TestSettingsVisible,"reduced motion must close without a transition");
+            MiniMotion.TestAnimate=null;PumpMini();
+            Check(!window.TestSettingsVisible,"settings panel did not close");
+            var fixture=NewFixture(Path.Combine(temp,"样例航拍.mp4"),10*1024*1024);
+            var longName=NewFixture(Path.Combine(temp,"城南调查区 住宅周边正射影像 地块北侧 低空航拍拼接与校对 第二批成果_2026_12_18.zip"),16384);
+            var next=NewFixture(Path.Combine(temp,"补充拍摄点位清单.csv"),32768);
+            window.PreviewUpload(fixture,longName,next);PumpMini();
+            Check(window.Height<400,"batch window reserved blank space");
+            Check(window.TaskCount==3&&window.TestQueueVisible&&window.TestLiveVisible,"preview queue lacks live upload rows");
+            Check(window.TestThreeCompleteRows,"three preview rows should fit without clipping");
+            CaptureMini(window,Path.Combine(output,"03-mini-upload.png"));
+            window.PreviewSuccess();PumpMini();
+            Check(window.TestRowCopy&&!window.TestLiveVisible,"copy must appear only on the completed row; hide transfer meter");
+            CaptureMini(window,Path.Combine(output,"04-mini-complete.png"));
+            window.PreviewToast();PumpMini();Check(window.TestToast,"copy feedback must float without a permanent label");
+            CaptureMini(window,Path.Combine(output,"12-mini-copy-toast.png"),window.PreviewToastWindow);
+            PumpMini();PumpMini();PumpMini();PumpMini();Check(!window.TestToast,"copy toast did not fade away");
+            window.PreviewProblem();PumpMini();
+            Check(window.TestRowRetry&&!window.TestRowCopy&&!window.TestLiveVisible,"a signing failure should only offer sign retry");
+            CaptureMini(window,Path.Combine(output,"05-mini-error.png"));
+            var closeImage=Path.Combine(output,"06-mini-close.png");
+            window.PreviewCloseDialog(dialog=>CaptureMini(dialog,closeImage));
+            Check(File.Exists(closeImage),"native first-close dialog was not captured");
+        }
+        foreach(float scale in new[]{1.25f,1.5f})
+        {
+            using(var scaled=new MainWindow(true,()=>ClosePreference.Exit))
+            {
+                scaled.Scale(new System.Drawing.SizeF(scale,scale));scaled.Show();PumpMini();
+                Console.WriteLine("Simulated scale "+scale+": "+scaled.TestLayoutDescription);
+                Check(scaled.TestAlignedMain(),"main grid did not survive "+scale+"x simulated layout scale");
+                CaptureMini(scaled,Path.Combine(output,scale<1.4f?"10-mini-125-home.png":"11-mini-150-home.png"));
+                MiniMotion.TestAnimate=false;scaled.TestToggleSettings(true);PumpMini();
+                Check(scaled.TestAlignedDrawer(),"settings grid did not survive "+scale+"x simulated layout scale");
+                CaptureMini(scaled,Path.Combine(output,scale<1.4f?"08-mini-125-layout.png":"09-mini-150-layout.png"));
+                MiniMotion.TestAnimate=null;
+            }
+        }
+        VerifyDark(temp,output);
+        MainWindow.TestSystemDark=null;
+        Console.WriteLine("PASS: aligned peer controls and surfaces, long filenames and multi-row queue, retry/close dialog, 125% and 150% simulated layout scale.");
+        Console.WriteLine("PASS: compact real WinForms layout, target summary, settings drawer open/close and rendered upload/success states (synthetic job).");
+    }
+
+    static void VerifyDark(string temp,string output)
+    {
+        using(var window=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            window.Show();PumpMini();MiniMotion.TestAnimate=false;window.TestToggleSettings(true);PumpMini();
+            Check(window.TestThemeMenu(ThemePreference.Dark),"dark theme menu selection failed");
+            window.TestToggleSettings(false);MiniMotion.TestAnimate=null;PumpMini();
+            Check(window.TestDark&&TemplateStore.Load().Theme==ThemePreference.Dark,"explicit dark was not persisted");
+            CaptureMini(window,Path.Combine(output,"16-dark-home.png"));
+            MiniMotion.TestAnimate=false;window.TestToggleSettings(true);PumpMini();
+            Check(window.TestAlignedDrawer(),"dark theme disrupted settings");
+            CaptureMini(window,Path.Combine(output,"17-dark-settings.png"));
+            window.TestToggleSettings(false);PumpMini();
+            MiniMotion.TestAnimate=null;
+            var sample=NewFixture(Path.Combine(temp,"深色预览 样例航拍.mp4"),10*1024*1024);
+            var next=NewFixture(Path.Combine(temp,"待处理的长文件名 历年样例拼接与校对.zip"),131072);
+            window.PreviewUpload(sample,next);PumpMini();
+            Check(window.TestLiveVisible&&window.TestAlignedMain(),"dark upload panel not visible");
+            CaptureMini(window,Path.Combine(output,"18-dark-upload.png"));
+            window.PreviewSuccess();window.PreviewToast();PumpMini();
+            Check(window.TestToast&&window.TestRowCopy,"dark clipboard confirmation not visible");
+            CaptureMini(window,Path.Combine(output,"19-dark-copy.png"),window.PreviewToastWindow);
+            window.PreviewProblem();PumpMini();
+            Check(window.TestRowRetry,"dark error does not expose signing-only retry");
+            CaptureMini(window,Path.Combine(output,"20-dark-error.png"));
+            var dialogPath=Path.Combine(output,"21-dark-close.png");
+            window.PreviewCloseDialog(dialog=>CaptureMini(dialog,dialogPath));
+            Check(File.Exists(dialogPath),"dark confirmation dialog was not rendered");
+        }
+        using(var reopened=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            reopened.Scale(new System.Drawing.SizeF(1.5f,1.5f));reopened.Show();PumpMini();
+            Check(reopened.TestDark&&reopened.TestAlignedMain(),"persisted dark or simulated 150% scaling failed");
+            CaptureMini(reopened,Path.Combine(output,"22-dark-150-home.png"));
+            MiniMotion.TestAnimate=false;reopened.TestToggleSettings(true);PumpMini();
+            Check(reopened.TestAlignedDrawer(),"dark 150% settings layout failed");
+            CaptureMini(reopened,Path.Combine(output,"23-dark-150-settings.png"));
+            MiniMotion.TestAnimate=null;
+            reopened.TestTheme(ThemePreference.Light);PumpMini();Check(!reopened.TestDark,"explicit light failed after dark restart");
+        }
+        using(var light=new MainWindow(true,()=>ClosePreference.Exit))
+        {light.Show();PumpMini();Check(!light.TestDark&&TemplateStore.Load().Theme==ThemePreference.Light,"light was not persisted");}
+        Console.WriteLine("PASS: persisted System/Light/Dark, simulated Windows theme notification, native dark states, and aligned 150% layout.");
+    }
+
+    static void PumpMini()
+    {
+        var t=Stopwatch.StartNew();
+        while(t.ElapsedMilliseconds<410){System.Windows.Forms.Application.DoEvents();Thread.Sleep(12);}
+    }
+    static void CaptureMini(System.Windows.Forms.Form window,string path,System.Windows.Forms.Form floating=null)
+    {
+        using(var bitmap=new System.Drawing.Bitmap(window.Width,window.Height))
+        {
+            window.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,bitmap.Width,bitmap.Height));
+            Check(bitmap.GetPixel(16,16).ToArgb()!=0,"window bitmap was empty");
+            if(floating!=null)
+            {
+                var point=window.PointToClient(floating.Location);
+                using(var layer=new System.Drawing.Bitmap(floating.Width,floating.Height))
+                using(var g=System.Drawing.Graphics.FromImage(bitmap))
+                using(var clip=floating.Region.Clone())
+                {
+                    floating.DrawToBitmap(layer,new System.Drawing.Rectangle(0,0,layer.Width,layer.Height));
+                    clip.Translate(point.X,point.Y);g.SetClip(clip,System.Drawing.Drawing2D.CombineMode.Replace);g.DrawImageUnscaled(layer,point);
+                }
+            }
+            bitmap.Save(path,System.Drawing.Imaging.ImageFormat.Png);
+        }
     }
 
     static int RealClient(string temp,string exe,string endpoint)
