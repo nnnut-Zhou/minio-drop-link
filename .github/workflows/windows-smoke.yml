@@ -1,0 +1,39 @@
+name: Windows build and smoke
+on:
+  push:
+    branches: [feature/windows-first, feature/recovery-and-profiles]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: windows-verification-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build and test tray, templates and fake mc
+        shell: powershell
+        run: ./scripts/build.ps1 -Test
+      - name: Verify portable bundle and matching vendored source
+        shell: powershell
+        run: ./scripts/package.ps1 -OutputDirectory '${{ runner.temp }}/mdl-portable'
+  real-mc:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build offline test runner
+        shell: powershell
+        run: ./scripts/build.ps1 -Test
+      - name: Run pinned Windows mc on loopback
+        shell: powershell
+        run: |
+          $mc = Join-Path $env:RUNNER_TEMP 'mdl-official-mc.exe'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/minio/mc/releases/download/RELEASE.2025-08-13T08-35-41Z/mc.windows-amd64.RELEASE.2025-08-13T08-35-41Z.exe' -OutFile $mc
+          python ./tests/real_mc_loopback.py ./out/Smoke.exe $mc
+          if ($LASTEXITCODE -ne 0) { throw 'Real pinned mc smoke failed.' }

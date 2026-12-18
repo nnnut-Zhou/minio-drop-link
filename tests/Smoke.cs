@@ -1,0 +1,165 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using MinioDropLink;
+
+internal static class Smoke
+{
+    sealed class ProgressLog : IProgress<McProgress>
+    {
+        public readonly List<McProgress> Items=new List<McProgress>();
+        public void Report(McProgress value){Items.Add(value);}
+    }
+    static void Check(bool condition,string label){if(!condition)throw new Exception(label);}
+    static void ExpectFailure(Action action)
+    {
+        try{action();throw new Exception("expected a safe mc failure");}catch(McFailure){}
+    }
+    static void ExpectCancel(Action action)
+    {
+        try{action();throw new Exception("expected cancellation");}catch(OperationCanceledException){}
+    }
+    static string NewFixture(string path,int bytes)
+    {
+        using(FileStream f=File.Create(path)){f.SetLength(bytes);}return path;
+    }
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        if(args.Length==3&&args[0]=="--worker")
+        {
+            if(!WorkerIsolation.Install())return 70;
+            using(var child=Process.Start(new ProcessStartInfo(args[1],"--linger"){UseShellExecute=false,CreateNoWindow=true}))
+            {
+                File.WriteAllText(args[2],child.Id.ToString());child.WaitForExit();return 71;
+            }
+        }
+        string temp=Path.Combine(Path.GetTempPath(),"mdl-recovery-qa-"+Guid.NewGuid().ToString("N"));
+        try
+        {
+            StoragePaths.TestRoot=Path.Combine(temp,"protected-state");
+            StoragePaths.Sweep();
+            if(args.Length==3&&args[0]=="--real")return RealClient(temp,args[1],args[2]);
+            FakeClient(temp,args[0]);
+            return 0;
+        }
+        finally{if(Directory.Exists(temp))Directory.Delete(temp,true);}
+    }
+
+    static void FakeClient(string temp,string exe)
+    {
+        string trace=Path.Combine(temp,"trace.txt");
+        string objectMark=Path.Combine(temp,"object.txt");
+        Environment.SetEnvironmentVariable("MDL_TEST_TRACE",trace);
+        Environment.SetEnvironmentVariable("MDL_TEST_OBJECT",objectMark);
+        var original=new Profile("http://internal.test:9000","https://public.test","test-access","fake@+%_secret","test-bucket","现场 资料");
+        var other=new Profile("https://other-lan.test","https://other-public.test","second-access","second-secret","other-bucket","另一个");
+        SettingsStore.Save(original);
+        var templates=TemplateStore.Load();
+        Check(templates.SelectedTemplate=="默认"&&templates.Find("默认").Profile.Secret==original.Secret,"v0.1 settings migration");
+        templates.SaveNamed("另一个模板",other);
+        TemplateStore.Save(templates);
+        templates=TemplateStore.Load();
+        Check(templates.SelectedTemplate=="另一个模板"&&templates.Templates.Count==2,"named template persistence");
+        Check(templates.Find("默认").Profile.Access==original.Access&&templates.Find("另一个模板").Profile.Access==other.Access,"independent profiles");
+        var ciphertext=File.ReadAllBytes(Path.Combine(StoragePaths.Root,"templates.dat"));
+        var raw=System.Text.Encoding.UTF8.GetString(ciphertext);
+        Check(!raw.Contains(original.Secret)&&!raw.Contains(other.Secret),"plaintext credentials on disk");
+
+        System.Windows.Forms.Application.EnableVisualStyles();
+        int prompts=0;
+        using(var a=new MainWindow(true,()=>{prompts++;return null;}))
+        {
+            a.Show();System.Windows.Forms.Application.DoEvents();
+            a.Close();System.Windows.Forms.Application.DoEvents();
+            Check(a.Visible&&prompts==1&&TemplateStore.Load().CloseBehavior==ClosePreference.Ask,"dismissed first close did not stay");
+            Check(a.TaskCount==0,"new GUI did not start clean");
+            a.EnterBackground();System.Windows.Forms.Application.DoEvents();
+            Check(!a.Visible&&a.TrayIsVisible,"explicit tray hide failed");
+            a.ShowFromTray();System.Windows.Forms.Application.DoEvents();
+            Check(a.Visible&&!a.TrayIsVisible,"tray restore failed");
+            a.ExitFromTray();Check(a.IsDisposed,"explicit tray Exit wasn't a real exit");
+        }
+        using(var b=new MainWindow(true,()=>{prompts++;return ClosePreference.Background;}))
+        {
+            b.Show();b.Close();System.Windows.Forms.Application.DoEvents();
+            Check(!b.Visible&&b.TrayIsVisible&&prompts==2&&TemplateStore.Load().CloseBehavior==ClosePreference.Background,
+                "first background close preference wasn't remembered");
+            b.ShowFromTray();b.Close();
+            Check(!b.Visible&&b.TrayIsVisible&&prompts==2,"remembered close should not ask again");
+            b.ExitFromTray();Check(b.IsDisposed,"tray Exit followed the background preference");
+        }
+        templates=TemplateStore.Load();
+        templates.CloseBehavior=ClosePreference.Exit;TemplateStore.Save(templates); // Equivalent to changing the global setting.
+        using(var reopened=new MainWindow(true,()=>{prompts++;return ClosePreference.Background;}))
+        {
+            Check(reopened.TaskCount==0,"a restarted GUI should have no tasks");
+            reopened.Show();reopened.Close();Check(reopened.IsDisposed&&prompts==2,"settings Exit did not really exit");
+        }
+
+        SynchronizationContext.SetSynchronizationContext(null);
+        var j=UploadJob.New(NewFixture(Path.Combine(temp,"中文 空格 # 试验.bin"),1048576),original,"默认");
+        Check(j.ObjectKey!=UploadJob.New(j.FilePath,original,"默认").ObjectKey,"unique key");
+        var runner=new McRunner(exe);
+        var frames=new ProgressLog();
+        Environment.SetEnvironmentVariable("MDL_FAIL_UPLOAD","1");
+        ExpectFailure(()=>runner.Upload(j.FilePath,original,j.ObjectKey,frames,CancellationToken.None).GetAwaiter().GetResult());
+        Environment.SetEnvironmentVariable("MDL_FAIL_UPLOAD",null);
+        Check(!File.Exists(objectMark),"mock upload failure recorded a success");
+        Check(frames.Items.Any(x=>x.Percent==25&&x.Speed=="2.00 MiB/s"&&x.Eta=="1s"),"CR-delimited progress transport");
+        Check(frames.Items.Any(x=>x.Percent==100&&x.Eta==""),"terminal progress frame absent");
+        Check(McProgress.Parse("error: some host, some key")==null,"non-numeric diagnostic parsed");
+        McProgress counted=McProgress.Parse("fixture : 512.00 KiB / 2.00 MiB 4.40 MiB/s");
+        Check(counted!=null&&counted.Approximate&&counted.Percent==25&&counted.Speed=="4.40 MiB/s"&&counted.Eta=="","optional native percent/ETA");
+        runner.Upload(j.FilePath,original,j.ObjectKey,null,CancellationToken.None).GetAwaiter().GetResult();
+        Environment.SetEnvironmentVariable("MDL_WRONG_URL","1");
+        ExpectFailure(()=>runner.Sign(j.Snapshot,j.ObjectKey,CancellationToken.None).GetAwaiter().GetResult());
+        Environment.SetEnvironmentVariable("MDL_WRONG_URL",null);
+        string signed=runner.Sign(j.Snapshot,j.ObjectKey,CancellationToken.None).GetAwaiter().GetResult();
+        Check(SignedLink.Valid(signed,original,j.ObjectKey),"signed outcome mismatch");
+        var rows=File.ReadAllLines(trace);
+        Check(rows.Count(x=>x=="sign|dlout/test-bucket/"+j.ObjectKey)==2&&
+              rows.Count(x=>x.StartsWith("cp|"))==2&&rows.All(x=>!x.Contains("other-bucket"))&&
+              rows[0].Contains("中文 空格 # 试验.bin"),"sign-only retry used wrong routing");
+        Check(!File.Exists(Path.Combine(StoragePaths.Root,"workspace-v2.dat")),"an upload queue was persisted");
+        using(var c=new CancellationTokenSource())
+        {
+            Environment.SetEnvironmentVariable("MDL_WAIT","1");c.CancelAfter(1300);
+            ExpectCancel(()=>runner.Upload(j.FilePath,original,j.ObjectKey,null,c.Token).GetAwaiter().GetResult());
+            Environment.SetEnvironmentVariable("MDL_WAIT",null);
+        }
+        Check(Directory.GetDirectories(StoragePaths.Sessions).Length==0,"mc temporary sessions were not cleaned");
+
+        string marker=Path.Combine(temp,"pid.txt");
+        string self=typeof(Smoke).Assembly.Location;
+        using(var worker=Process.Start(new ProcessStartInfo(self,"--worker "+McRunner.Quote(exe)+" "+McRunner.Quote(marker))
+            {UseShellExecute=false,CreateNoWindow=true}))
+        {
+            for(int i=0;i<80&&(!File.Exists(marker)||new FileInfo(marker).Length==0)&&!worker.HasExited;i++)Thread.Sleep(100);
+            Check(!worker.HasExited&&File.Exists(marker),"Windows job child wasn't started");
+            using(var child=Process.GetProcessById(Int32.Parse(File.ReadAllText(marker))))
+            {
+                worker.Kill();Check(worker.WaitForExit(5000)&&child.WaitForExit(5000),"orphan mc remained after abrupt GUI death");
+            }
+        }
+        Console.WriteLine("PASS: DPAPI named templates/migration, WinForms hide/show, first-close dismissal and remembered choice, true tray exit, empty jobs on reopen, numeric mc progress, failed upload, sign-only retry, cancellation and Windows child cleanup.");
+    }
+
+    static int RealClient(string temp,string exe,string endpoint)
+    {
+        var p=new Profile(endpoint,"https://public.test","fixture-key","fixture-secret","test-bucket","fixture");
+        string file=NewFixture(Path.Combine(temp,"合成 源.bin"),10*1024*1024);
+        var job=UploadJob.New(file,p,"fixture");
+        var client=new McRunner(exe);
+        var output=new ProgressLog();
+        client.Upload(file,p,job.ObjectKey,output,CancellationToken.None).GetAwaiter().GetResult();
+        Check(output.Items.Any(q=>q.Percent>0&&q.Percent<100&&!String.IsNullOrEmpty(q.Speed)),"real pinned mc emitted no intermediate progress/speed");
+        Check(output.Items.Any(q=>q.Approximate&&q.Percent>0&&q.Percent<100),"real pinned mc counters without native percent were not parsed");
+        Console.WriteLine("PASS: pinned Windows mc on loopback with throttled synthetic upload, live counters and speed through redirected stdout.");
+        return 0;
+    }
+}
