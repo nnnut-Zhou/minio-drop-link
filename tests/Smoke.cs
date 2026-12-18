@@ -166,15 +166,19 @@ internal static class Smoke
             Console.WriteLine(window.TestLayoutDescription);
             CaptureMini(window,Path.Combine(output,"01-mini-home.png"));
             MiniMotion.TestAnimate=true;
+            var motion=new List<double>();var timing=Stopwatch.StartNew();
+            window.TestSlideFrame=position=>motion.Add(position);
             window.TestToggleSettings(true);
-            var animation=Stopwatch.StartNew();
-            for(int i=0;i<7;i++)
+            while(!window.TestSettingsVisible&&timing.ElapsedMilliseconds<2500)
             {
-                while(animation.ElapsedMilliseconds<i*33){System.Windows.Forms.Application.DoEvents();Thread.Sleep(3);}
-                System.Windows.Forms.Application.DoEvents();
-                CaptureMini(window,Path.Combine(output,"move-"+i.ToString("00")+".png"));
+                System.Windows.Forms.Application.DoEvents();Thread.Sleep(3);
             }
-            PumpMini();
+            long milliseconds=timing.ElapsedMilliseconds;
+            window.TestSlideFrame=null;
+            Check(motion.Count(x=>x>0&&x<1)>=3,"insufficient genuine timer frames during the uninstrumented paint");
+            Check(motion.Zip(motion.Skip(1),(left,right)=>right>=left).All(x=>x),"settings slide reversed unexpectedly");
+            Check(milliseconds>=150&&milliseconds<1000,"settings took an unexpected time");
+            Console.WriteLine("PASS: "+motion.Count+" native settings animation ticks, "+milliseconds+" ms (without screenshot interference).");
             Check(window.TestSettingsVisible,"settings panel did not fully open");
             CaptureMini(window,Path.Combine(output,"02-mini-settings.png"));
             MiniMotion.TestAnimate=false;

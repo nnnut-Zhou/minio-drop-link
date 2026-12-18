@@ -222,15 +222,20 @@ namespace MinioDropLink
             settingsOpen=show;
             settingsButton.AccessibleName=show?"收起设置":"打开设置";
             settingsButton.Highlight(show);
-            settingsFrom=settingsPosition;settingsStarted=slideClock.ElapsedMilliseconds;
+            settingsFrom=settingsPosition;
             drawer.Visible=true;drawer.Enabled=show;home.Visible=true;home.Enabled=!show;
+            settingsStarted=slideClock.ElapsedMilliseconds;
             if(!MiniMotion.Allowed){settingsPosition=show?1:0;EndSlide();}else slideTimer.Start();
         }
         void MoveDrawer()
         {
             var t=MiniMotion.Ease((slideClock.ElapsedMilliseconds-settingsStarted)/190d);
             settingsPosition=settingsFrom+((settingsOpen?1:0)-settingsFrom)*t;
-            PlacePages();if(t>=1)EndSlide();
+            PlacePages();
+#if TEST
+            if(TestSlideFrame!=null)TestSlideFrame(settingsPosition);
+#endif
+            if(t>=1)EndSlide();
         }
         void EndSlide()
         {
@@ -245,6 +250,7 @@ namespace MinioDropLink
             drawer.Bounds=new Rectangle(width-displacement,0,width,height);
         }
 #if TEST
+        internal Action<double> TestSlideFrame;
         internal string TestLayoutDescription {get{return "header="+settingsButton.Bounds+" viewport="+viewport.Bounds+" target="+targetPath.Bounds+" progress="+activity.Bounds;}}
         internal void TestToggleSettings(bool value){ToggleSettings(value);}
         internal bool TestSettingsVisible{get{return settingsOpen&&drawer.Visible&&!home.Visible;}}
