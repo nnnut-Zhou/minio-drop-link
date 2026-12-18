@@ -81,24 +81,12 @@ namespace MinioDropLink
 
     internal static class MiniBrand
     {
-        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
-        internal static Icon TrayIcon()
+        internal static Icon ApplicationIcon()
         {
-            try
-            {
-                using(var bitmap=new Bitmap(32,32))
-                using(var g=Graphics.FromImage(bitmap))
-                {
-                    g.SmoothingMode=SmoothingMode.AntiAlias;
-                    MiniColors.Frame(g,new RectangleF(1,1,30,30),9,MiniColors.Brand);
-                    MiniColors.Icon(g,6,6,20,"upload",Color.White);
-                    IntPtr pointer=bitmap.GetHicon();
-                    try{return (Icon)Icon.FromHandle(pointer).Clone();}
-                    finally{DestroyIcon(pointer);}
-                }
-            }
-            catch{return (Icon)SystemIcons.Application.Clone();}
+            var icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            return icon??(Icon)SystemIcons.Application.Clone();
         }
+        internal static Icon TrayIcon(){return ApplicationIcon();}
     }
 
     internal sealed class MiniMenuPalette:ProfessionalColorTable
@@ -144,13 +132,13 @@ namespace MinioDropLink
             var g=e.Graphics;g.Clear(Parent==null?MiniColors.Paper:Parent.BackColor);
             if(Width<3||Height<3)return;
             g.SmoothingMode=SmoothingMode.AntiAlias;
-            MiniColors.Frame(g,new RectangleF(1,1,Width-3,Height-3),Radius*MiniColors.Scale(g),BackColor,Borderless?(Color?)null:Field&&ContainsFocus?MiniColors.Green:MiniColors.Line);
+            MiniColors.Frame(g,new RectangleF(1,1,Width-3,Height-3),Radius*DeviceDpi/96f,BackColor,Borderless?(Color?)null:Field&&ContainsFocus?MiniColors.Green:MiniColors.Line);
         }
     }
 
     internal class MiniButton : Button
     {
-        internal bool Primary,Dashed,Hot,IconOnly,Quiet,Inset;
+        internal bool Primary,Dashed,Hot,IconOnly,Quiet,Inset,DangerHover;
         internal string Glyph,Subtitle;
         bool hover,down;
         double glow,from;
@@ -174,13 +162,15 @@ namespace MinioDropLink
         protected override void OnMouseUp(MouseEventArgs e){down=false;Invalidate();base.OnMouseUp(e);}
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g=e.Graphics;var r=ClientRectangle;float s=MiniColors.Scale(g);g.SmoothingMode=SmoothingMode.AntiAlias;
+            var g=e.Graphics;var r=ClientRectangle;float s=DeviceDpi/96f;g.SmoothingMode=SmoothingMode.AntiAlias;
             g.Clear(Parent==null?MiniColors.Paper:Parent.BackColor);
             if(r.Width<4||r.Height<4)return;
             Color fill=Primary?MiniColors.Blend(MiniColors.Current.Primary,MiniColors.Deep,glow):MiniColors.Blend(Dashed?MiniColors.Mint:MiniColors.Card,MiniColors.Current.Hover,glow);
+            if(DangerHover&&Enabled)fill=MiniColors.Blend(MiniColors.Card,MiniColors.IsDark?Color.FromArgb(164,49,63):Color.FromArgb(187,40,56),glow);
             if(!Enabled)fill=MiniColors.Paper;
             else if(down)fill=MiniColors.Blend(fill,MiniColors.Deep,0.14);
             Color text=Enabled?(Primary?MiniColors.Current.PrimaryText:MiniColors.Ink):MiniColors.Muted;
+            if(DangerHover&&Enabled&&glow>0.35)text=Color.White;
             var box=new RectangleF(1,1,r.Width-3,r.Height-3);
             MiniColors.Frame(g,box,(Dashed?MiniColors.CardRadius:MiniColors.Radius)*s,(Quiet||Inset)?MiniColors.Blend(Inset&&Parent!=null?Parent.BackColor:MiniColors.Paper,MiniColors.Mint,glow):fill,
                 Quiet||Inset||Primary&&Enabled?(Color?)null:MiniColors.Line);
@@ -384,7 +374,7 @@ namespace MinioDropLink
             var g=e.Graphics;var size=ClientSize;g.Clear(Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
             if(size.Width<2||size.Height<2)return;
             var area=new RectangleF(0,0,size.Width-1,size.Height-1);
-            MiniColors.Frame(g,area,5*MiniColors.Scale(g),MiniColors.Line);
+            MiniColors.Frame(g,area,5*DeviceDpi/96f,MiniColors.Line);
             if(working&&indeterminate)
             {
                 float length=area.Width*.20f;

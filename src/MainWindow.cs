@@ -122,9 +122,9 @@ namespace MinioDropLink
             list.SelectedIndexChanged+=(s,e)=>RefreshControls();
             save.Click+=(s,e)=>SaveTemplate();
             var trayImage=MiniBrand.TrayIcon();tray.Icon=trayImage;
-            var trayMenu=new ContextMenuStrip{ShowImageMargin=false,Font=MiniColors.Font(MiniColors.Body),ForeColor=MiniColors.Ink,
+            var trayMenu=new ContextMenuStrip{ShowImageMargin=false,Padding=new Padding(5,4,5,4),MinimumSize=new Size(116,0),Font=MiniColors.Font(MiniColors.Body),ForeColor=MiniColors.Ink,
                 BackColor=MiniColors.Card,Renderer=new ToolStripProfessionalRenderer(new MiniMenuPalette())};
-            trayMenu.Items.Add("退出",null,(s,e)=>ExitFromTray());
+            trayMenu.Items.Add(new ToolStripMenuItem("退出",null,(s,e)=>ExitFromTray()){Padding=new Padding(8,5,8,5),AccessibleName="退出 MinioDropLink"});
             tray.ContextMenuStrip=trayMenu;appearanceTrayMenu=trayMenu;
             tray.DoubleClick+=(s,e)=>ShowFromTray();
             FormClosed+=(s,e)=>{tray.Visible=false;tray.Dispose();trayImage.Dispose();trayMenu.Dispose();};
@@ -277,7 +277,7 @@ namespace MinioDropLink
 
         void OnDragEnter(object sender,DragEventArgs e)
         {
-            e.Effect=CanAdd&&e.Data!=null&&e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
+            e.Effect=CanAdd&&HasTemplate&&e.Data!=null&&e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
             drop.Highlight(e.Effect==DragDropEffects.Copy);
         }
         async void AddDrop(object sender,DragEventArgs e)
@@ -317,7 +317,7 @@ namespace MinioDropLink
         void RefreshControls()
         {
             bool idle=running==null&&!writeFault;
-            drop.Enabled=CanAdd;
+            drop.Enabled=CanAdd&&HasTemplate;
             save.Enabled=templates.Enabled=idle;
             closeBehavior.Enabled=themePicker.Enabled=state!=null&&!writeFault;
             stop.Enabled=running!=null&&!running.IsCancellationRequested&&!writeFault;

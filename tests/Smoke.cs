@@ -162,7 +162,7 @@ internal static class Smoke
         {
             first.Show();PumpMini();
             Check(!first.TestDark&&TemplateStore.Load().Theme==ThemePreference.System,"legacy theme must follow the system");
-            Check(first.TestIconOnly&&!first.TestQueueVisible&&first.TestDestination=="设置上传目标","first launch was not clear or compact");
+            Check(first.TestSetupOnly&&!first.TestQueueVisible,"first launch was not clear or compact");
             CaptureMini(first,Path.Combine(output,"13-mini-first-run.png"));
             first.TestOpenUpload();PumpMini();Check(first.TestSettingsVisible,"first upload did not lead to settings");
             systemDark=true;first.TestThemeBroadcast();PumpMini();Check(first.TestDark,"system appearance notification did not switch the palette");
@@ -202,6 +202,7 @@ internal static class Smoke
             Console.WriteLine("PASS: "+motion.Count+" native settings animation ticks, "+milliseconds+" ms (without screenshot interference).");
             Check(window.TestSettingsVisible,"settings panel did not fully open");
             Check(window.TestAlignedDrawer(),"settings inputs/actions lost their shared grid");
+            Check(window.TestFieldInset,"native edit is not centered or overruns its frame");
             CaptureMini(window,Path.Combine(output,"02-mini-settings.png"));
             MiniMotion.TestAnimate=false;
             window.TestToggleSettings(false);
@@ -233,7 +234,7 @@ internal static class Smoke
         {
             using(var scaled=new MainWindow(true,()=>ClosePreference.Exit))
             {
-                scaled.Scale(new System.Drawing.SizeF(scale,scale));scaled.Show();PumpMini();
+                scaled.TestVirtualDpi=(int)(96*scale);scaled.Scale(new System.Drawing.SizeF(scale,scale));scaled.Show();PumpMini();
                 Console.WriteLine("Simulated scale "+scale+": "+scaled.TestLayoutDescription);
                 Check(scaled.TestAlignedMain(),"main grid did not survive "+scale+"x simulated layout scale");
                 CaptureMini(scaled,Path.Combine(output,scale<1.4f?"10-mini-125-home.png":"11-mini-150-home.png"));
@@ -242,6 +243,19 @@ internal static class Smoke
                 CaptureMini(scaled,Path.Combine(output,scale<1.4f?"08-mini-125-layout.png":"09-mini-150-layout.png"));
                 MiniMotion.TestAnimate=null;
             }
+        }
+        var left=new System.Drawing.Rectangle(-1200,60,780,360);
+        var clamped=MainWindow.FitInWorkArea(new System.Drawing.Rectangle(-600,300,60,100),left,new System.Drawing.Size(896,1104));
+        Check(left.Contains(clamped)&&clamped.Height==left.Height&&clamped.Width==left.Width,"negative-origin monitor work-area clamp failed");
+        using(var small=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            small.TestWorkArea=new System.Drawing.Rectangle(30,40,772,370);
+            small.Show();PumpMini();MiniMotion.TestAnimate=false;small.TestToggleSettings(true);PumpMini();
+            Check(small.TestWorkArea.Value.Contains(small.Bounds),"settings crossed the constrained work area");
+            CaptureMini(small,Path.Combine(output,"24-small-work-area.png"));
+            Check(small.TestScrollSave(),"settings Save not reachable in constrained window");
+            CaptureMini(small,Path.Combine(output,"25-small-work-area-save.png"));
+            MiniMotion.TestAnimate=null;
         }
         VerifyDark(temp,output);
         MainWindow.TestSystemDark=null;
@@ -280,7 +294,7 @@ internal static class Smoke
         }
         using(var reopened=new MainWindow(true,()=>ClosePreference.Exit))
         {
-            reopened.Scale(new System.Drawing.SizeF(1.5f,1.5f));reopened.Show();PumpMini();
+            reopened.TestVirtualDpi=144;reopened.Scale(new System.Drawing.SizeF(1.5f,1.5f));reopened.Show();PumpMini();
             Check(reopened.TestDark&&reopened.TestAlignedMain(),"persisted dark or simulated 150% scaling failed");
             CaptureMini(reopened,Path.Combine(output,"22-dark-150-home.png"));
             MiniMotion.TestAnimate=false;reopened.TestToggleSettings(true);PumpMini();

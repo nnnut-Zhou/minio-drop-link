@@ -27,13 +27,13 @@ jobs:
         shell: powershell
         run: ./scripts/build.ps1 -Test
       - name: Render native mini window for design review
-        if: github.ref == 'refs/heads/feature/mini-interface'
+        if: github.ref == 'refs/heads/feature/windows-desktop-quality'
         shell: powershell
         run: |
           ./out/Smoke.exe --visual (Join-Path $env:RUNNER_TEMP 'mini-ui-review')
           if ($LASTEXITCODE -ne 0) { throw 'Visual preview failed.' }
       - name: Stage screenshots briefly
-        if: always() && github.ref == 'refs/heads/feature/mini-interface'
+        if: always() && github.ref == 'refs/heads/feature/windows-desktop-quality'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-mini-ui-review
