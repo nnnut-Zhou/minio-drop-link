@@ -1,0 +1,7 @@
+/out/
+/dist/
+*.exe
+*.zip
+*.sha256
+*.user
+*.pdb

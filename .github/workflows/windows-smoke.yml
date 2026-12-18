@@ -1,0 +1,17 @@
+name: Windows build and smoke
+on:
+  push:
+    branches: [feature/windows-first]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build and run offline smoke tests
+        shell: powershell
+        run: ./scripts/build.ps1 -Test
