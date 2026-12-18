@@ -49,6 +49,7 @@ namespace MinioDropLink
         {
             var result=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=cols,RowCount=rows,
                 Margin=new Padding(0),Padding=new Padding(0),BackColor=MiniColors.Paper};
+            if(cols==1)result.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             if(rows==1)result.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             return result;
         }
