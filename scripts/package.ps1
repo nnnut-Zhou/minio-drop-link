@@ -18,6 +18,32 @@ $mcHash = 'c8db13ebeda31497f354c0e950809db0ae9b2a2a69b8afee68c128c37300c157'
 $binaryUrl = "https://github.com/minio/mc/releases/download/$release/mc.windows-amd64.$release.exe"
 $sourceUrl = "https://codeload.github.com/minio/mc/zip/$commit"
 $go = Get-Command go.exe -ErrorAction Stop
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function New-StableZip([string] $InputPath, [string] $Destination, [string] $EntryRoot = '') {
+    $rootPath = (Get-Item -LiteralPath $InputPath).FullName.TrimEnd('\') + '\'
+    [string[]] $paths = @([IO.Directory]::EnumerateFiles($rootPath, '*', [IO.SearchOption]::AllDirectories))
+    [Array]::Sort($paths,[StringComparer]::Ordinal)
+    $time = [DateTimeOffset]::new(2025,8,13,0,0,0,[TimeSpan]::Zero)
+    $stream = [IO.File]::Create($Destination)
+    try {
+        $zip = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create,$false)
+        try {
+            foreach ($path in $paths) {
+                $name = $EntryRoot + $path.Substring($rootPath.Length).Replace('\','/')
+                $entry = $zip.CreateEntry($name,[IO.Compression.CompressionLevel]::Optimal)
+                $entry.LastWriteTime = $time
+                $sourceStream = [IO.File]::OpenRead($path)
+                try {
+                    $output = $entry.Open()
+                    try { $sourceStream.CopyTo($output) } finally { $output.Dispose() }
+                } finally { $sourceStream.Dispose() }
+            }
+        } finally { $zip.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('minio-drop-package-' + [Guid]::NewGuid().ToString('N'))
 try {
     $null = New-Item -ItemType Directory -Path $stage
@@ -58,11 +84,10 @@ try {
     Copy-Item (Join-Path $root 'README.md') -Destination $appStage
     Copy-Item (Join-Path $root 'THIRD-PARTY-NOTICES.md') -Destination $appStage
     Copy-Item (Join-Path $sourceRoot 'LICENSE') -Destination (Join-Path $appStage 'MC-LICENSE.txt')
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
     $stagedApp = Join-Path $stage 'app.zip'
     $stagedSource = Join-Path $stage 'source.zip'
-    [IO.Compression.ZipFile]::CreateFromDirectory($appStage,$stagedApp,[IO.Compression.CompressionLevel]::Optimal,$false)
-    [IO.Compression.ZipFile]::CreateFromDirectory($sourceRoot,$stagedSource,[IO.Compression.CompressionLevel]::Optimal,$true)
+    New-StableZip $appStage $stagedApp
+    New-StableZip $sourceRoot $stagedSource ("mc-$commit/")
     # Do not leave a binary bundle as the only output if source packaging failed.
     Copy-Item -LiteralPath $stagedSource -Destination $sourceArchive
     Copy-Item -LiteralPath $stagedApp -Destination $portableArchive
