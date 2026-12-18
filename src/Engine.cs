@@ -58,13 +58,12 @@ namespace MinioDropLink
 
         public string RemoteAlias(string alias, string key) { return alias + "/" + Bucket + "/" + key; }
 
-        public string MakeObjectKey(string fullPath) { return MakeObjectKey(fullPath,Guid.NewGuid().ToString("N")); }
-        public string MakeObjectKey(string fullPath,string jobId)
+        public string MakeObjectKey(string fullPath)
         {
             string name = Path.GetFileName(fullPath);
             if (String.IsNullOrWhiteSpace(name) || name == "." || name == ".." || name.Any(Char.IsControl))
                 throw new ArgumentException("不能使用这个文件名。");
-            string key = (Prefix.Length == 0 ? "" : Prefix + "/") + jobId + "/" + name;
+            string key = (Prefix.Length == 0 ? "" : Prefix + "/") + Guid.NewGuid().ToString("N") + "/" + name;
             if (Encoding.UTF8.GetByteCount(key) > 1024) throw new ArgumentException("对象键超过 1024 字节。");
             return key;
         }
@@ -278,7 +277,7 @@ namespace MinioDropLink
     {
         readonly string executable;
         public McRunner(string executablePath) { executable = Path.GetFullPath(executablePath); }
-        enum Operation { Upload, Sign, Stat }
+        enum Operation { Upload, Sign }
 
         internal static string Quote(string argument)
         {
@@ -294,9 +293,9 @@ namespace MinioDropLink
             return b.Append('\\', slash * 2).Append('"').ToString();
         }
 
-        public async Task Upload(string source, Profile p, string key, string jobId, IProgress<McProgress> progress, CancellationToken cancel)
+        public async Task Upload(string source, Profile p, string key, IProgress<McProgress> progress, CancellationToken cancel)
         {
-            await Run(p, Operation.Upload, new [] {"cp","--attr","mdl-job="+jobId,Path.GetFullPath(source),p.RemoteAlias("dlin",key)}, progress, cancel);
+            await Run(p, Operation.Upload, new [] {"cp",Path.GetFullPath(source),p.RemoteAlias("dlin",key)}, progress, cancel);
         }
 
         public async Task<string> Sign(Profile p, string key, CancellationToken cancel)
@@ -310,25 +309,6 @@ namespace MinioDropLink
                 if(links.Length==1)return links[0];
             }
             throw new McFailure("签名链接未通过检查：应为配置的 HTTPS 公网 S3 地址和同一个对象。");
-        }
-
-        public async Task<bool> IsCommitted(Profile p, string key, string jobId, long length, CancellationToken cancel)
-        {
-            string output=await Run(p, Operation.Stat, new[]{"stat","--no-list",p.RemoteAlias("dlin",key)},null,cancel);
-            var records=ReadRecords(output);
-            if(records==null||records.Count!=1)return false;
-            var d=records[0];object size,meta;
-            long n;
-            if(Field(d,"status")!="success"||Field(d,"type")!="file"||
-                !d.TryGetValue("size",out size)||!(size is int||size is long)||
-                !Int64.TryParse(Convert.ToString(size,CultureInfo.InvariantCulture),NumberStyles.None,CultureInfo.InvariantCulture,out n)||
-                n!=length||!d.TryGetValue("metadata",out meta))return false;
-            var labels=meta as Dictionary<string,object>;
-            if(labels==null)return false;
-            var IDs=labels.Where(k=>String.Equals(k.Key,"X-Amz-Meta-Mdl-Job",StringComparison.OrdinalIgnoreCase)||
-                                String.Equals(k.Key,"Mdl-Job",StringComparison.OrdinalIgnoreCase))
-                        .Select(k=>k.Value as string).ToArray();
-            return IDs.Length==1&&String.Equals(IDs[0],jobId,StringComparison.Ordinal);
         }
 
         internal static string Field(Dictionary<string,object> d,string name)
@@ -414,8 +394,7 @@ namespace MinioDropLink
                             if(proc.ExitCode!=0)
                             {
                                 cancel.ThrowIfCancellationRequested();
-                                if(op==Operation.Stat)throw new McFailure("无法查证远端对象，可能尚未上传、没有读取权限或连接故障。");
-                                throw new McFailure(signing?"外网签名失败，请检查外网 S3 入口和读取权限。":"上传未能确认成功，请先查验远端。");
+                                throw new McFailure(signing?"外网签名失败，请检查外网 S3 入口和读取权限。":"上传未能确认成功，请检查内网 S3、Bucket 和写入权限。");
                             }
                         }
                     }

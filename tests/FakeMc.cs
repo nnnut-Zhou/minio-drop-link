@@ -13,39 +13,32 @@ internal static class FakeMc
         Console.OutputEncoding=new UTF8Encoding(false);
         string trace=Environment.GetEnvironmentVariable("MDL_TEST_TRACE");
         string marker=Environment.GetEnvironmentVariable("MDL_TEST_OBJECT");
-        int i=Array.FindIndex(args,x=>x=="cp"||x=="stat"||x=="share");
+        int i=Array.FindIndex(args,x=>x=="cp"||x=="share");
         if(i<0||trace==null||marker==null||args[0]!="--config-dir"||!Directory.Exists(args[1])||
             Environment.GetEnvironmentVariable("MC_UPDATE")!="off"||Environment.GetEnvironmentVariable("MINIO_UPDATE")!="off"||
             Environment.GetEnvironmentVariable("NO_PROXY")!="*")return 3;
-        bool cp=args[i]=="cp",stat=args[i]=="stat";
+        bool cp=args[i]=="cp";
         if(cp)
         {
-            if(args.Contains("--json")||args.Length!=i+5||args[i+1]!="--attr"||!args[i+2].StartsWith("mdl-job=")||
-                !File.Exists(args[i+3])||!args[i+4].StartsWith("dlin/test-bucket/"))return 4;
+            if(args.Contains("--json")||args.Length!=i+3||!File.Exists(args[i+1])||!args[i+2].StartsWith("dlin/test-bucket/"))return 4;
         }
         else if(!args.Contains("--json"))return 5;
-        string alias=Environment.GetEnvironmentVariable(cp||stat?"MC_HOST_dlin":"MC_HOST_dlout");
-        if(alias!=(cp||stat?"http://test-access:fake@+%_secret@internal.test:9000":"https://test-access:fake@+%_secret@public.test"))return 6;
-        if(Environment.GetEnvironmentVariable(cp||stat?"MC_HOST_dlout":"MC_HOST_dlin")!=null)return 6;
+        string alias=Environment.GetEnvironmentVariable(cp?"MC_HOST_dlin":"MC_HOST_dlout");
+        if(alias!=(cp?"http://test-access:fake@+%_secret@internal.test:9000":"https://test-access:fake@+%_secret@public.test"))return 6;
+        if(Environment.GetEnvironmentVariable(cp?"MC_HOST_dlout":"MC_HOST_dlin")!=null)return 6;
         if(Environment.GetEnvironmentVariable("MDL_WAIT")=="1")Thread.Sleep(30000);
         if(cp)
         {
-            string target=args[i+4];
-            File.AppendAllText(trace,"cp|"+args[i+3]+"|"+target+Environment.NewLine);
+            string target=args[i+2];
+            File.AppendAllText(trace,"cp|"+args[i+1]+"|"+target+Environment.NewLine);
             Console.Write("\r\u001b[32mfixture : 256.00 KiB / 1.00 MiB [=> ] 25.00% 2.00 MiB/s 1s\u001b[0m\r");
             Console.Write("\rfixture : 1.00 MiB / 1.00 MiB [==] 100.00% 4.00 MiB/s 2s\r");
             Console.Out.Flush();
-            File.WriteAllLines(marker,new[]{target,args[i+2].Substring("mdl-job=".Length),new FileInfo(args[i+3]).Length.ToString()});
-            return Environment.GetEnvironmentVariable("MDL_FAIL_AFTER_COMMIT")=="1"?9:0;
+            if(Environment.GetEnvironmentVariable("MDL_FAIL_UPLOAD")=="1")return 9;
+            File.WriteAllLines(marker,new[]{target});return 0;
         }
         var actual=File.ReadAllLines(marker);
         var json=new JavaScriptSerializer();
-        if(stat)
-        {
-            if(args.Length!=i+3||args[i+1]!="--no-list"||args[i+2]!=actual[0])return 8;
-            Console.WriteLine("{\n \"status\":\"success\",\n \"type\":\"file\",\n \"size\":"+actual[2]+",\n \"metadata\":{\"x-amz-meta-mdl-job\":"+json.Serialize(actual[1])+"}\n}");
-            return 0;
-        }
         string targetForShare="dlout/"+actual[0].Substring("dlin/".Length);
         if(args.Length!=i+5||args[i+1]!="download"||args[i+2]!="--expire"||args[i+3]!="24h"||args[i+4]!=targetForShare)return 10;
         string host=Environment.GetEnvironmentVariable("MDL_WRONG_URL")=="1"?"evil.test":"public.test";

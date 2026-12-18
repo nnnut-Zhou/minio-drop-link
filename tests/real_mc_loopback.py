@@ -49,7 +49,7 @@ class S3(BaseHTTPRequestHandler):
             self._reply(200, headers={"x-amz-bucket-region": "us-east-1"})
         elif path in self.objects:
             size, marker = self.objects[path]
-            self._reply(200, headers={"x-amz-meta-mdl-job": marker,
+            self._reply(200, headers={"x-amz-meta-mdl-job": marker or "fixture",
                                      "Last-Modified": formatdate(usegmt=True),
                                      "ETag": '"77ea0c2a31f3f019b1b127a1cc2a200a"',
                                      "Content-Type": "application/octet-stream"}, length=size)
@@ -60,7 +60,7 @@ class S3(BaseHTTPRequestHandler):
         path = unquote(urlsplit(self.path).path)
         raw_length = int(self.headers.get("Content-Length", "-1"))
         marker = self.headers.get("x-amz-meta-mdl-job")
-        if raw_length < 0 or not marker:
+        if raw_length < 0:
             self._error("InvalidRequest", 400)
             return
         todo = raw_length
