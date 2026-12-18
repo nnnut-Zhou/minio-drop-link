@@ -58,12 +58,13 @@ namespace MinioDropLink
 
         public string RemoteAlias(string alias, string key) { return alias + "/" + Bucket + "/" + key; }
 
-        public string MakeObjectKey(string fullPath)
+        public string MakeObjectKey(string fullPath) { return MakeObjectKey(fullPath,Guid.NewGuid().ToString("N")); }
+        public string MakeObjectKey(string fullPath,string jobId)
         {
             string name = Path.GetFileName(fullPath);
             if (String.IsNullOrWhiteSpace(name) || name == "." || name == ".." || name.Any(Char.IsControl))
                 throw new ArgumentException("不能使用这个文件名。");
-            string key = (Prefix.Length == 0 ? "" : Prefix + "/") + Guid.NewGuid().ToString("N") + "/" + name;
+            string key = (Prefix.Length == 0 ? "" : Prefix + "/") + jobId + "/" + name;
             if (Encoding.UTF8.GetByteCount(key) > 1024) throw new ArgumentException("对象键超过 1024 字节。");
             return key;
         }
@@ -234,10 +235,33 @@ namespace MinioDropLink
         public McFailure(string message) : base(message) { }
     }
 
+    internal sealed class McProgress
+    {
+        public double Percent;
+        public string Counters, Speed, Eta;
+        private static readonly Regex Ansi=new Regex(@"\x1B\[[0-?]*[ -/]*[@-~]",RegexOptions.CultureInvariant);
+        private const string Unit=@"(?:[KMGTPE](?:i)?B|B)";
+        private const string Qty=@"[0-9]+(?:\.[0-9]+)?";
+        private const string Duration=@"(?:[0-9]+(?:\.[0-9]+)?(?:ns|µs|us|ms|s|m|h|d))+";
+        private static readonly Regex Frame=new Regex(
+            @"(?<count>"+Qty+@"\s*"+Unit+@"\s*/\s*"+Qty+@"\s*"+Unit+@")\s*(?:\[[=> \-]*\]\s*)?(?<pct>"+Qty+@")%\s*(?:(?<speed>"+Qty+@"\s*"+Unit+@"/s)\s*)?(?<eta>"+Duration+@")?\s*$",
+            RegexOptions.CultureInvariant);
+        public static McProgress Parse(string line)
+        {
+            if(String.IsNullOrEmpty(line)||line.Length>4096)return null;
+            Match match=Frame.Match(Ansi.Replace(line,""));
+            double pc;
+            if(!match.Success||!Double.TryParse(match.Groups["pct"].Value,NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out pc)||pc<0||pc>100)return null;
+            return new McProgress{Percent=pc, Counters=match.Groups["count"].Value, Speed=match.Groups["speed"].Value,
+                Eta=pc>=100?"":match.Groups["eta"].Value};
+        }
+    }
+
     internal sealed class McRunner
     {
         readonly string executable;
         public McRunner(string executablePath) { executable = Path.GetFullPath(executablePath); }
+        enum Operation { Upload, Sign, Stat }
 
         internal static string Quote(string argument)
         {
@@ -253,126 +277,141 @@ namespace MinioDropLink
             return b.Append('\\', slash * 2).Append('"').ToString();
         }
 
-        public Task Upload(string source, Profile p, string key, CancellationToken cancel)
+        public async Task Upload(string source, Profile p, string key, string jobId, IProgress<McProgress> progress, CancellationToken cancel)
         {
-            return Run(p, false, new [] {"cp", Path.GetFullPath(source), p.RemoteAlias("dlin", key)}, key, cancel);
+            await Run(p, Operation.Upload, new [] {"cp","--attr","mdl-job="+jobId,Path.GetFullPath(source),p.RemoteAlias("dlin",key)}, progress, cancel);
         }
 
-        public Task<string> Sign(Profile p, string key, CancellationToken cancel)
+        public async Task<string> Sign(Profile p, string key, CancellationToken cancel)
         {
-            return Run(p, true, new [] {"share", "download", "--expire", "24h", p.RemoteAlias("dlout", key)}, key, cancel);
+            string output=await Run(p, Operation.Sign, new [] {"share","download","--expire","24h",p.RemoteAlias("dlout",key)}, null, cancel);
+            var records=ReadRecords(output);
+            if(records!=null)
+            {
+                var links=records.Where(j=>Field(j,"status")=="success")
+                    .Select(j=>Field(j,"share")).Where(s=>!String.IsNullOrEmpty(s)&&SignedLink.Valid(s,p,key)).ToArray();
+                if(links.Length==1)return links[0];
+            }
+            throw new McFailure("签名链接未通过检查：应为配置的 HTTPS 公网 S3 地址和同一个对象。");
         }
 
-        internal static string ReadShareOutput(string output, Profile p, string key)
+        public async Task<bool> IsCommitted(Profile p, string key, string jobId, long length, CancellationToken cancel)
         {
-            // Upstream share emits formatted (multiline) JSON, potentially alongside other JSON messages.
-            var json = new JavaScriptSerializer { MaxJsonLength=65536, RecursionLimit=16 };
-            int start=-1, depth=0, matches=0;
-            bool quoted=false, escaped=false;
-            string result=null;
+            string output=await Run(p, Operation.Stat, new[]{"stat","--no-list",p.RemoteAlias("dlin",key)},null,cancel);
+            var records=ReadRecords(output);
+            if(records==null||records.Count!=1)return false;
+            var d=records[0];object size,meta;
+            long n;
+            if(Field(d,"status")!="success"||Field(d,"type")!="file"||
+                !d.TryGetValue("size",out size)||!(size is int||size is long)||
+                !Int64.TryParse(Convert.ToString(size,CultureInfo.InvariantCulture),NumberStyles.None,CultureInfo.InvariantCulture,out n)||
+                n!=length||!d.TryGetValue("metadata",out meta))return false;
+            var labels=meta as Dictionary<string,object>;
+            if(labels==null)return false;
+            var IDs=labels.Where(k=>String.Equals(k.Key,"X-Amz-Meta-Mdl-Job",StringComparison.OrdinalIgnoreCase)||
+                                String.Equals(k.Key,"Mdl-Job",StringComparison.OrdinalIgnoreCase))
+                        .Select(k=>k.Value as string).ToArray();
+            return IDs.Length==1&&String.Equals(IDs[0],jobId,StringComparison.Ordinal);
+        }
+
+        internal static string Field(Dictionary<string,object> d,string name)
+        {object v;return d.TryGetValue(name,out v)?v as string:null;}
+
+        internal static List<Dictionary<string,object>> ReadRecords(string output)
+        {
+            if(String.IsNullOrEmpty(output))return null;
+            var json=new JavaScriptSerializer{MaxJsonLength=65536,RecursionLimit=16};
+            var list=new List<Dictionary<string,object>>();
+            int start=-1,depth=0;bool quoted=false,escaped=false;
             for(int i=0;i<output.Length;i++)
             {
                 char c=output[i];
-                if (depth==0)
-                {
-                    if(c=='{') {start=i;depth=1;}
-                    else if(!Char.IsWhiteSpace(c)) return null;
-                    continue;
-                }
+                if(depth==0){if(c=='{'){start=i;depth=1;}else if(!Char.IsWhiteSpace(c))return null;continue;}
                 if(quoted)
                 {
-                    if(escaped) {escaped=false;continue;}
-                    if(c=='\\') escaped=true;
-                    else if(c=='"')quoted=false;
-                    continue;
+                    if(escaped){escaped=false;continue;}
+                    if(c=='\\')escaped=true;else if(c=='"')quoted=false;continue;
                 }
-                if(c=='"') {quoted=true;continue;}
-                if(c=='{') {depth++;continue;}
+                if(c=='"'){quoted=true;continue;}
+                if(c=='{'){depth++;continue;}
                 if(c!='}'||--depth!=0)continue;
-                try
-                {
-                    var record=json.Deserialize<Dictionary<string, object>>(output.Substring(start,i-start+1));
-                    object status, share;
-                    if(record!=null&&record.TryGetValue("status",out status)&&Equals(status,"success")&&
-                        record.TryGetValue("share",out share)&&share is string&&SignedLink.Valid((string)share,p,key))
-                    { matches++;result=(string)share; }
-                }
+                try { var row=json.Deserialize<Dictionary<string,object>>(output.Substring(start,i-start+1));if(row==null)return null;list.Add(row); }
                 catch(InvalidOperationException){return null;}
                 catch(ArgumentException){return null;}
-                catch(UriFormatException){return null;}
             }
-            return depth==0&&matches==1?result:null;
+            return depth==0?list:null;
         }
 
-        Task<string> Run(Profile p, bool signing, string[] command, string key, CancellationToken cancel)
+        Task<string> Run(Profile p, Operation op, string[] command, IProgress<McProgress> progress, CancellationToken cancel)
         {
             return Task.Run(()=>{
                 cancel.ThrowIfCancellationRequested();
-                string scratch = StoragePaths.NewSession();
+                string scratch=StoragePaths.NewSession();
                 try
                 {
-                    var info = new ProcessStartInfo(executable) {
-                        WorkingDirectory = scratch, UseShellExecute = false, CreateNoWindow = true,
-                        RedirectStandardError = true, RedirectStandardOutput = true,
-                        StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+                    var info=new ProcessStartInfo(executable) {
+                        WorkingDirectory=scratch, UseShellExecute=false, CreateNoWindow=true,
+                        RedirectStandardError=true, RedirectStandardOutput=true,
+                        StandardOutputEncoding=Encoding.UTF8, StandardErrorEncoding=Encoding.UTF8
                     };
-                    var env = info.EnvironmentVariables;
-                    foreach (string n in env.Keys.Cast<string>().ToArray())
-                        if (n.StartsWith("MC_", StringComparison.OrdinalIgnoreCase) ||
-                            n.StartsWith("MINIO_", StringComparison.OrdinalIgnoreCase) ||
-                            n.EndsWith("_PROXY", StringComparison.OrdinalIgnoreCase))
-                            env.Remove(n);
-                    env["MC_UPDATE"] = "off";
-                    env["MINIO_UPDATE"] = "off";
-                    env["NO_PROXY"] = "*";
-                    env[signing ? "MC_HOST_dlout" : "MC_HOST_dlin"] = p.HostVariable(signing ? p.Download : p.Upload);
-                    info.Arguments = String.Join(" ", new[] {"--config-dir", scratch, "--json", "--no-color", "--disable-pager"}.Concat(command).Select(Quote));
+                    var env=info.EnvironmentVariables;
+                    foreach(string name in env.Keys.Cast<string>().ToArray())
+                        if(name.StartsWith("MC_",StringComparison.OrdinalIgnoreCase)||
+                            name.StartsWith("MINIO_",StringComparison.OrdinalIgnoreCase)||
+                            name.EndsWith("_PROXY",StringComparison.OrdinalIgnoreCase))env.Remove(name);
+                    env["MC_UPDATE"]="off";env["MINIO_UPDATE"]="off";env["NO_PROXY"]="*";
+                    bool signing=op==Operation.Sign, numericProgress=op==Operation.Upload;
+                    env[signing?"MC_HOST_dlout":"MC_HOST_dlin"]=p.HostVariable(signing?p.Download:p.Upload);
+                    var flags=new List<string>{"--config-dir",scratch,"--no-color","--disable-pager"};
+                    if(!numericProgress)flags.Add("--json");
+                    info.Arguments=String.Join(" ",flags.Concat(command).Select(Quote));
 
-                    var output = new StringBuilder();
-                    bool overflow = false;
-                    using (var proc = new Process { StartInfo = info })
+                    var output=new StringBuilder();bool overflow=false;
+                    using(var proc=new Process{StartInfo=info})
                     {
-                        // mc diagnostics can contain URLs or secrets; never log or display raw output.
-                        proc.ErrorDataReceived += (sender, args) => { };
-                        proc.OutputDataReceived += (sender, args) =>
-                        {
-                            if (!signing || args.Data==null || overflow) return;
-                            if (output.Length + args.Data.Length > 65536) { overflow=true;output.Clear();return; }
+                        // Redact by construction: no original output leaves these readers.
+                        proc.ErrorDataReceived+=(sender,args)=>{};
+                        proc.OutputDataReceived+=(sender,args)=>{
+                            if(numericProgress)
+                            {
+                                if(progress!=null)
+                                {
+                                    var parsed=McProgress.Parse(args.Data);
+                                    if(parsed!=null)progress.Report(parsed);
+                                }
+                                return;
+                            }
+                            if(args.Data==null||overflow)return;
+                            if(output.Length+args.Data.Length>65536){overflow=true;output.Clear();return;}
                             output.AppendLine(args.Data);
                         };
                         cancel.ThrowIfCancellationRequested();
-                        proc.Start();
-                        proc.BeginOutputReadLine(); proc.BeginErrorReadLine();
-                        using (cancel.Register(()=>{
-                            try { if (!proc.HasExited) proc.Kill(); }
-                            catch (InvalidOperationException) {}
-                            catch (System.ComponentModel.Win32Exception) {}
+                        proc.Start();proc.BeginOutputReadLine();proc.BeginErrorReadLine();
+                        using(cancel.Register(()=>{
+                            try{if(!proc.HasExited)proc.Kill();}
+                            catch(InvalidOperationException){}
+                            catch(System.ComponentModel.Win32Exception){}
                         }))
                         {
                             proc.WaitForExit();
-                            if (proc.ExitCode != 0)
+                            if(proc.ExitCode!=0)
                             {
                                 cancel.ThrowIfCancellationRequested();
-                                throw new McFailure(signing ?
-                                    "外网签名失败。检查外网 S3 入口是否可达、Bucket 是否相同、凭据是否有读取权限。" :
-                                    "上传失败。检查内网 S3 入口、Bucket 和写入权限。");
+                                if(op==Operation.Stat)throw new McFailure("无法查证远端对象，可能尚未上传、没有读取权限或连接故障。");
+                                throw new McFailure(signing?"外网签名失败，请检查外网 S3 入口和读取权限。":"上传未能确认成功，请先查验远端。");
                             }
                         }
                     }
-                    if (!signing) return null;
-                    string link = overflow ? null : ReadShareOutput(output.ToString(), p, key);
-                    if (link==null)
-                        throw new McFailure("签名链接未通过检查：应为配置的 HTTPS 公网 S3 地址和同一个对象。");
-                    return link;
+                    return overflow?null:output.ToString();
                 }
                 finally
                 {
-                    // mc also records presigned links under --config-dir; destroy the private directory after each step.
-                    try { Directory.Delete(scratch, true); }
-                    catch (IOException) { throw new McFailure("临时记录未能清理。请关闭应用后重开，不要转发临时文件。"); }
-                    catch (UnauthorizedAccessException) { throw new McFailure("临时记录未能清理。请关闭应用后重开，不要转发临时文件。"); }
+                    try{Directory.Delete(scratch,true);}
+                    catch(IOException){}
+                    catch(UnauthorizedAccessException){}
+                    // A leftover private directory is swept at the next single-instance startup.
                 }
-            }, cancel);
+            },cancel);
         }
     }
 }

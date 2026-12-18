@@ -1,7 +1,7 @@
 name: Windows build and smoke
 on:
   push:
-    branches: [feature/windows-first]
+    branches: [feature/windows-first, feature/recovery-and-profiles]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -12,27 +12,16 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Build and run offline smoke tests
+      - name: Build and test restart, templates and fake mc
         shell: powershell
         run: ./scripts/build.ps1 -Test
-      - name: Verify the portable bundle and corresponding source
+      - name: Verify portable bundle and matching vendored source
+        shell: powershell
+        run: ./scripts/package.ps1 -OutputDirectory '${{ runner.temp }}/mdl-portable'
+      - name: Run pinned Windows mc against a local throttled S3 fixture
         shell: powershell
         run: |
-          $output = Join-Path $env:RUNNER_TEMP 'miniodroplink-pack'
-          ./scripts/package.ps1 -OutputDirectory $output
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $portable = Join-Path $output 'MinioDropLink-v0.1.0-windows-x64.zip'
-          $source = Join-Path $output 'mc-RELEASE.2025-08-13T08-35-41Z-corresponding-source.zip'
-          $zip = [IO.Compression.ZipFile]::OpenRead($portable)
-          try {
-            foreach ($name in 'MinioDropLink.exe','MinioDropLink.exe.config','mc.exe','MC-LICENSE.txt','THIRD-PARTY-NOTICES.md') {
-              if ($null -eq $zip.GetEntry($name)) { throw "Missing $name" }
-            }
-            if ($zip.GetEntry('FakeMc.exe') -or $zip.GetEntry('Smoke.exe')) { throw 'Unexpected QA binary' }
-            Write-Output "Portable: $((Get-Item $portable).Length) bytes; app exe: $($zip.GetEntry('MinioDropLink.exe').Length) bytes"
-          } finally { $zip.Dispose() }
-          $zip = [IO.Compression.ZipFile]::OpenRead($source)
-          try {
-            if (!($zip.Entries.FullName -match '/vendor/modules\.txt$')) { throw 'Missing vendored corresponding source' }
-            Write-Output "Corresponding source: $((Get-Item $source).Length) bytes"
-          } finally { $zip.Dispose() }
+          $out = Join-Path $env:RUNNER_TEMP 'mdl-real-mc'
+          Expand-Archive -LiteralPath (Join-Path $env:RUNNER_TEMP 'mdl-portable/MinioDropLink-v0.2.0-windows-x64.zip') -DestinationPath $out
+          python ./tests/real_mc_loopback.py ./out/Smoke.exe (Join-Path $out 'mc.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'Real pinned mc smoke failed.' }

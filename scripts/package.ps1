@@ -5,7 +5,7 @@ $root = Split-Path -Parent $PSScriptRoot
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $root 'dist' }
 $null = New-Item -ItemType Directory -Force -Path $OutputDirectory
 $OutputDirectory = (Get-Item -LiteralPath $OutputDirectory).FullName
-$portableArchive = Join-Path $OutputDirectory 'MinioDropLink-v0.1.0-windows-x64.zip'
+$portableArchive = Join-Path $OutputDirectory 'MinioDropLink-v0.2.0-windows-x64.zip'
 $sourceArchive = Join-Path $OutputDirectory 'mc-RELEASE.2025-08-13T08-35-41Z-corresponding-source.zip'
 foreach ($file in @($portableArchive,$sourceArchive)) {
     if ((Test-Path -LiteralPath $file) -or (Test-Path -LiteralPath ($file + '.sha256'))) {
