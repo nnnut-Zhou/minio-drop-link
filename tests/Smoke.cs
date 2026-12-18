@@ -154,6 +154,14 @@ internal static class Smoke
     {
         System.Windows.Forms.Application.EnableVisualStyles();
         System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
+        Directory.CreateDirectory(output);
+        using(var first=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            first.Show();PumpMini();
+            Check(first.TestIconOnly&&!first.TestQueueVisible&&first.TestDestination=="设置上传目标","first launch was not clear or compact");
+            CaptureMini(first,Path.Combine(output,"13-mini-first-run.png"));
+            first.TestOpenUpload();PumpMini();Check(first.TestSettingsVisible,"first upload did not lead to settings");
+        }
         var book=TemplateStore.Load();
         book.SaveNamed("示例模板",new Profile("https://lan.example.invalid","https://downloads.example.invalid","example-key","not-a-real-secret","field-media","surveys/2026"));
         TemplateStore.Save(book);
@@ -161,7 +169,8 @@ internal static class Smoke
         using(var window=new MainWindow(true,()=>ClosePreference.Exit))
         {
             window.Show();PumpMini();
-            Check(window.ClientSize.Width<=550&&window.ClientSize.Height<=650,"window became oversized at the runner DPI");
+            Check(window.ClientSize.Width<=550&&window.ClientSize.Height<=240,"idle window should have no reserved queue or progress area");
+            Check(window.TestIconOnly&&!window.TestQueueVisible&&!window.TestLiveVisible,"idle view contains visible upload text, list, or progress");
             Check(window.TestDestination.Contains("field-media/surveys/2026"),"hidden settings do not identify destination");
             Check(window.TestAlignedMain(),"main cards/actions lost their shared grid");
             Console.WriteLine(window.TestLayoutDescription);
@@ -195,12 +204,17 @@ internal static class Smoke
             var longName=NewFixture(Path.Combine(temp,"城南调查区 住宅周边正射影像 地块北侧 低空航拍拼接与校对 第二批成果_2026_12_18.zip"),16384);
             var next=NewFixture(Path.Combine(temp,"补充拍摄点位清单.csv"),32768);
             window.PreviewUpload(fixture,longName,next);PumpMini();
-            Check(window.TaskCount==3,"preview queue lacks multiple rows");
+            Check(window.TaskCount==3&&window.TestQueueVisible&&window.TestLiveVisible,"preview queue lacks live upload rows");
             Check(window.TestThreeCompleteRows,"three preview rows should fit without clipping");
             CaptureMini(window,Path.Combine(output,"03-mini-upload.png"));
             window.PreviewSuccess();PumpMini();
+            Check(window.TestRowCopy&&!window.TestLiveVisible,"copy must appear only on the completed row; hide transfer meter");
             CaptureMini(window,Path.Combine(output,"04-mini-complete.png"));
+            window.PreviewToast();PumpMini();Check(window.TestToast,"copy feedback must float without a permanent label");
+            CaptureMini(window,Path.Combine(output,"12-mini-copy-toast.png"));
+            PumpMini();PumpMini();PumpMini();PumpMini();Check(!window.TestToast,"copy toast did not fade away");
             window.PreviewProblem();PumpMini();
+            Check(window.TestRowRetry&&!window.TestRowCopy&&!window.TestLiveVisible,"a signing failure should only offer sign retry");
             CaptureMini(window,Path.Combine(output,"05-mini-error.png"));
             var closeImage=Path.Combine(output,"06-mini-close.png");
             window.PreviewCloseDialog(dialog=>CaptureMini(dialog,closeImage));

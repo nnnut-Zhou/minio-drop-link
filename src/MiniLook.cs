@@ -11,8 +11,8 @@ namespace MinioDropLink
 {
     internal static class MiniColors
     {
-        internal static readonly Color Paper=Color.FromArgb(245,248,246), Card=Color.White, Ink=Color.FromArgb(17,42,35),
-            Muted=Color.FromArgb(75,98,90), Line=Color.FromArgb(219,231,225), Mint=Color.FromArgb(230,246,237),
+        internal static readonly Color Paper=Color.FromArgb(250,252,251), Card=Color.White, Ink=Color.FromArgb(17,42,35),
+            Muted=Color.FromArgb(75,98,90), Line=Color.FromArgb(228,236,232), Mint=Color.FromArgb(237,249,242),
             Green=Color.FromArgb(9,106,75), Deep=Color.FromArgb(3,74,52), Warn=Color.FromArgb(163,69,25);
         internal const float Caption=8.5f, Body=9.5f, Section=10.5f, Hero=14f;
         internal const int Radius=10, CardRadius=14, IconEdge=32, Gap=8, ActionWidth=98;
@@ -45,6 +45,11 @@ namespace MinioDropLink
             else if(name=="minus"){g.DrawLine(p,6,12,18,12);}
             else if(name=="back"){g.DrawLine(p,7,12,17,12);g.DrawLines(p,new[]{new Point(12,7),new Point(7,12),new Point(12,17)});}
             else if(name=="check"){g.DrawLines(p,new[]{new Point(6,12),new Point(10,16),new Point(18,8)});}
+            else if(name=="copy"){g.DrawRectangle(p,9,8,10,12);g.DrawLines(p,new[]{new Point(6,16),new Point(5,16),new Point(5,4),new Point(15,4),new Point(15,5)});}
+            else if(name=="retry"){g.DrawArc(p,5,5,14,14,-35,288);g.DrawLines(p,new[]{new Point(13,4),new Point(19,6),new Point(18,11)});}
+            else if(name=="stop"){g.DrawRectangle(p,8,8,8,8);}
+            else if(name=="more"){g.DrawLines(p,new[]{new Point(7,10),new Point(12,15),new Point(17,10)});}
+            else if(name=="alert"){g.DrawLines(p,new[]{new Point(12,4),new Point(21,19),new Point(3,19),new Point(12,4)});g.DrawLine(p,12,9,12,13);g.DrawLine(p,12,16,12,16.1f);}
             else {g.DrawLines(p,new[]{new Point(5,14),new Point(5,19),new Point(19,19),new Point(19,14)});
                 g.DrawLine(p,12,14,12,5);g.DrawLines(p,new[]{new Point(8,9),new Point(12,5),new Point(16,9)});}
             }
@@ -100,20 +105,20 @@ namespace MinioDropLink
     internal sealed class MiniSurface : Panel
     {
         internal int Radius=MiniColors.CardRadius;
-        internal bool Field;
+        internal bool Field,Borderless;
         internal MiniSurface(){SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);BackColor=MiniColors.Card;}
         protected override void OnPaintBackground(PaintEventArgs e)
         {
             var g=e.Graphics;g.Clear(Parent==null?MiniColors.Paper:Parent.BackColor);
             if(Width<3||Height<3)return;
             g.SmoothingMode=SmoothingMode.AntiAlias;
-            MiniColors.Frame(g,new RectangleF(1,1,Width-3,Height-3),Radius*MiniColors.Scale(g),BackColor,Field&&ContainsFocus?MiniColors.Green:MiniColors.Line);
+            MiniColors.Frame(g,new RectangleF(1,1,Width-3,Height-3),Radius*MiniColors.Scale(g),BackColor,Borderless?(Color?)null:Field&&ContainsFocus?MiniColors.Green:MiniColors.Line);
         }
     }
 
     internal sealed class MiniButton : Button
     {
-        internal bool Primary,Dashed,Hot;
+        internal bool Primary,Dashed,Hot,IconOnly,Quiet;
         internal string Glyph,Subtitle;
         bool hover,down;
         double glow,from;
@@ -145,13 +150,22 @@ namespace MinioDropLink
             else if(down)fill=MiniColors.Blend(fill,MiniColors.Deep,0.14);
             Color text=Enabled?(Primary?Color.White:MiniColors.Ink):MiniColors.Muted;
             var box=new RectangleF(1,1,r.Width-3,r.Height-3);
-            MiniColors.Frame(g,box,(Dashed?MiniColors.CardRadius:MiniColors.Radius)*s,fill,Primary&&Enabled?(Color?)null:MiniColors.Line);
+            MiniColors.Frame(g,box,(Dashed?MiniColors.CardRadius:MiniColors.Radius)*s,Quiet?MiniColors.Blend(MiniColors.Paper,MiniColors.Mint,glow):fill,
+                Quiet||Primary&&Enabled?(Color?)null:MiniColors.Line);
             if(Dashed)
             {
                 using(var path=MiniColors.Shape(box,MiniColors.CardRadius*s))
                 using(var pen=new Pen(MiniColors.Blend(Color.FromArgb(177,218,198),MiniColors.Green,glow),1.1f*s))
                 {pen.DashStyle=DashStyle.Dash;g.DrawPath(pen,path);}
                 int center=r.Width/2, icon=(int)(25*s);
+                if(IconOnly)
+                {
+                    int edge=(int)(48*s),size=(int)(28*s),middle=r.Height/2;
+                    MiniColors.Frame(g,new RectangleF(center-edge/2f,middle-edge/2f,edge,edge),14*s,Color.White);
+                    MiniColors.Icon(g,center-size/2,middle-size/2,size,"upload",Enabled?MiniColors.Green:MiniColors.Muted);
+                    if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(r,-5,-5),MiniColors.Green,fill);
+                    return;
+                }
                 int top=Math.Max(0,(r.Height-(int)(102*s))/2);
                 MiniColors.Frame(g,new RectangleF(center-19*s,top+12*s,38*s,38*s),12*s,Color.White);
                 MiniColors.Icon(g,center-icon/2,top+(int)(18*s),icon,"upload",MiniColors.Green);
@@ -162,6 +176,11 @@ namespace MinioDropLink
                     TextRenderer.DrawText(g,Subtitle,hint,new Rectangle(4,top+(int)(82*s),r.Width-8,(int)(18*s)),MiniColors.Muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
                 }
             }
+            else if(Quiet)
+            {
+                TextRenderer.DrawText(g,Text,Font,new Rectangle(5,0,Math.Max(1,r.Width-(int)(31*s)),r.Height),text,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+                MiniColors.Icon(g,r.Width-(int)(23*s),(r.Height-(int)(16*s))/2,16*s,"more",MiniColors.Muted);
+            }
             else if(Glyph!=null)MiniColors.Icon(g,(r.Width-(int)(18*s))/2,(r.Height-(int)(18*s))/2,18*s,Glyph,text);
             else TextRenderer.DrawText(g,Text,Font,r,text,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
             if(Focused&&ShowFocusCues){var inner=Rectangle.Inflate(r,-(int)(5*s),-(int)(5*s));ControlPaint.DrawFocusRectangle(g,inner,text,fill);}
@@ -169,6 +188,59 @@ namespace MinioDropLink
         protected override void Dispose(bool disposing){if(disposing)timer.Dispose();base.Dispose(disposing);}
     }
 
+    internal sealed class MiniToast : Control
+    {
+        [DllImport("user32.dll")]static extern void NotifyWinEvent(uint kind,IntPtr window,int obj,int child);
+        readonly Timer timer=new Timer{Interval=16};
+        readonly Stopwatch clock=Stopwatch.StartNew();
+        long began;
+        double alpha=1;
+        int baseTop;
+        bool animate,warning;
+        internal MiniToast()
+        {
+            SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.SupportsTransparentBackColor,true);
+            SetStyle(ControlStyles.Selectable,false);
+            TabStop=false;Visible=false;BackColor=Color.Transparent;AccessibleRole=AccessibleRole.Alert;
+            timer.Tick+=(s,e)=>UpdateToast();
+        }
+        internal void ShowToast(string message,bool warn)
+        {
+            Text=message;AccessibleName=message;warning=warn;animate=MiniMotion.Allowed;
+            baseTop=Top;began=clock.ElapsedMilliseconds;alpha=animate?0:1;
+            Visible=true;BringToFront();Invalidate();timer.Start();
+            if(IsHandleCreated)NotifyWinEvent(0x8019,Handle,-4,0);
+        }
+        void UpdateToast()
+        {
+            long elapsed=clock.ElapsedMilliseconds-began;
+            if(elapsed>=1810){timer.Stop();Visible=false;return;}
+            if(animate)
+            {
+                alpha=elapsed<145?MiniMotion.Ease(elapsed/145d):elapsed>1630?Math.Max(0,(1810-elapsed)/180d):1;
+                Top=baseTop+(int)Math.Round(5*(1-alpha));
+                Invalidate();
+            }
+        }
+        protected override void WndProc(ref Message m)
+        {
+            if(m.Msg==0x0084){m.Result=new IntPtr(-1);return;}
+            base.WndProc(ref m);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if(alpha<=0||Width<3||Height<3)return;
+            var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+            Color background=Parent==null?MiniColors.Paper:Parent.BackColor;
+            Color fill=MiniColors.Blend(background,warning?Color.FromArgb(255,242,230):Color.FromArgb(220,244,230),alpha);
+            var p=new RectangleF(1,1,Width-3,Height-3);
+            MiniColors.Frame(g,p,(float)(Height*.43),fill);
+            using(var font=MiniColors.Font(MiniColors.Body,FontStyle.Bold))
+                TextRenderer.DrawText(g,Text,font,ClientRectangle,MiniColors.Blend(background,warning?MiniColors.Warn:MiniColors.Deep,alpha),
+                    TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+        }
+        protected override void Dispose(bool d){if(d)timer.Dispose();base.Dispose(d);}
+    }
     internal sealed class MiniMeter:Control
     {
         readonly Timer timer=new Timer{Interval=16};

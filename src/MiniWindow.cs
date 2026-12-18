@@ -12,7 +12,10 @@ namespace MinioDropLink
     internal sealed partial class MainWindow
     {
         Panel viewport,home,drawer;
-        Label targetName,targetPath,emptyList;
+        MiniButton targetPicker;
+        TableLayoutPanel homeLayout;
+        ContextMenuStrip templateMenu;
+        MiniToast toast;
         MiniButton settingsButton,closeButton,minimizeButton,settingsBack;
         MiniSurface queueCard,progressCard;
         Control firstSetting,lastSetting;
@@ -89,78 +92,134 @@ namespace MinioDropLink
             home=new Panel{BackColor=MiniColors.Paper,TabStop=false};
             drawer=new Panel{BackColor=MiniColors.Paper,TabStop=false,Enabled=false};
             viewport.Controls.Add(home);viewport.Controls.Add(drawer);drawer.BringToFront();
+            toast=new MiniToast();viewport.Controls.Add(toast);
             BuildHome();BuildDrawer();
             Place(outer,top,0,0);Place(outer,viewport,0,1);
             Controls.Add(outer);
             viewport.Resize+=(s,e)=>PlacePages();slideTimer.Tick+=(s,e)=>MoveDrawer();
-            Shown+=(s,e)=>PlacePages();
-            DpiChanged+=(s,e)=>BeginInvoke((Action)PlacePages);
-            FormClosed+=(s,e)=>{slideTimer.Dispose();uiTips.Dispose();};
+            Shown+=(s,e)=>{RefreshMini();PlacePages();};
+            DpiChanged+=(s,e)=>BeginInvoke((Action)(()=>{RefreshMini();PlacePages();}));
+            FormClosed+=(s,e)=>{slideTimer.Dispose();templateMenu.Dispose();uiTips.Dispose();};
             PlacePages();
         }
         void BuildHome()
         {
-            var layout=Grid(1,7);
-            Rows(layout,48,112,40,-1,44,68,32);
-            var destination=Grid(3,1);Cols(destination,-1,8,98);
-            var route=Grid(1,2);Rows(route,22,18);route.Padding=new Padding(0,4,0,4);
-            targetName=TextLabel("上传至 · 未配置模板",MiniColors.Body,MiniColors.Ink,true);
-            targetPath=TextLabel("从右上角设置上传目标",MiniColors.Caption,MiniColors.Muted);
-            Place(route,targetName,0,0);Place(route,targetPath,0,1);
-            loadFiles.Text="选文件";loadFiles.AccessibleName="选文件并开始上传";loadFiles.Margin=new Padding(0,8,0,8);
-            Place(destination,route,0,0);Place(destination,loadFiles,2,0);
-            Place(layout,destination,0,0);
-            drop.Text="拖入文件开始";drop.AccessibleName="拖入或选择文件开始上传";drop.Subtitle="上传后自动生成链接 · 有效 24 小时";
-            drop.Dashed=true;drop.Margin=new Padding(0,4,0,0);Place(layout,drop,0,1);
+            homeLayout=Grid(1,5);Rows(homeLayout,30,96,0,0,0);
+            targetPicker=new MiniButton(""){Quiet=true,AccessibleName="切换上传模板"};
+            templateMenu=new ContextMenuStrip{ShowImageMargin=false,Font=MiniColors.Font(MiniColors.Body),
+                Renderer=new ToolStripProfessionalRenderer(new MiniMenuPalette()),BackColor=MiniColors.Card,ForeColor=MiniColors.Ink};
+            targetPicker.Click+=(sender,args)=>ShowTemplates();
+            Place(homeLayout,targetPicker,0,0);
+            drop.Dashed=true;drop.IconOnly=true;drop.Margin=new Padding(0,4,0,0);
+            uiTips.SetToolTip(drop,"拖入文件，或单击选择");
+            Place(homeLayout,drop,0,1);
 
-            var queueHeading=Grid(3,1);Cols(queueHeading,-1,8,98);
-            var jobsLabel=TextLabel("本次任务",MiniColors.Section,MiniColors.Ink,true);
-            start.Text="继续待办";start.Margin=new Padding(0,4,0,4);
-            Place(queueHeading,jobsLabel,0,0);Place(queueHeading,start,2,0);Place(layout,queueHeading,0,2);
-            queueCard=new MiniSurface{Margin=new Padding(0,0,0,4),Padding=new Padding(8)};
-            list.BorderStyle=BorderStyle.None;list.Visible=false;list.BackColor=MiniColors.Card;list.ForeColor=MiniColors.Ink;
+            queueCard=new MiniSurface{Borderless=true,Margin=new Padding(0,8,0,0),Padding=new Padding(7)};
+            list.BorderStyle=BorderStyle.None;list.BackColor=MiniColors.Card;list.ForeColor=MiniColors.Ink;
             list.Font=MiniColors.Font(MiniColors.Body);list.Margin=new Padding(0);list.IntegralHeight=false;
             list.HorizontalScrollbar=false;list.DrawMode=DrawMode.OwnerDrawVariable;
             list.MeasureItem+=(s,e)=>e.ItemHeight=Math.Max(18,(int)(36*list.DeviceDpi/96f));
             list.DrawItem+=PaintJob;
             list.MouseMove+=(s,e)=>{
-                int row=list.IndexFromPoint(e.Location);if(row==hotRow)return;
+                int row=list.IndexFromPoint(e.Location);bool over=row>=0&&row<list.Items.Count&&e.X>=list.ClientSize.Width-42;
+                var job=row>=0&&row<list.Items.Count?list.Items[row] as UploadJob:null;
+                list.Cursor=over&&JobAction(job)!=null?Cursors.Hand:Cursors.Default;
+                if(row==hotRow)return;
                 int previous=hotRow;hotRow=row;
                 if(previous>=0&&previous<list.Items.Count)list.Invalidate(list.GetItemRectangle(previous));
-                if(row>=0&&row<list.Items.Count)
-                {list.Invalidate(list.GetItemRectangle(row));uiTips.SetToolTip(list,list.Items[row].ToString());}
+                if(job!=null)
+                {
+                    list.Invalidate(list.GetItemRectangle(row));string action=JobAction(job);
+                    uiTips.SetToolTip(list,job.ToString()+(action==null?"":action=="copy"?" · 点右侧图标复制链接":" · 点右侧图标重新签名"));
+                }
                 else uiTips.SetToolTip(list,"");
             };
             list.MouseLeave+=(s,e)=>{int old=hotRow;hotRow=-1;if(old>=0&&old<list.Items.Count)list.Invalidate(list.GetItemRectangle(old));};
-            emptyList=TextLabel("等待第一份文件",MiniColors.Body,MiniColors.Muted);emptyList.TextAlign=ContentAlignment.MiddleCenter;
-            emptyList.BackColor=MiniColors.Card;
-            queueCard.Controls.Add(list);queueCard.Controls.Add(emptyList);emptyList.BringToFront();
-            Place(layout,queueCard,0,3);
+            list.MouseUp+=async(s,e)=>{
+                int row=list.IndexFromPoint(e.Location);
+                if(e.Button==MouseButtons.Left&&row>=0&&row<list.Items.Count&&e.X>=list.ClientSize.Width-42)
+                    await ActOnJob(list.Items[row] as UploadJob);
+            };
+            list.KeyDown+=async(s,e)=>{
+                if(e.KeyCode!=Keys.Enter&&!(e.Control&&e.KeyCode==Keys.C&&JobAction(Selected())=="copy"))return;
+                e.Handled=true;e.SuppressKeyPress=true;await ActOnJob(Selected());
+            };
+            queueCard.Controls.Add(list);Place(homeLayout,queueCard,0,2);
 
-            var buttons=Grid(7,1);Cols(buttons,-1,8,-1,8,-1,8,-1);
-            foreach(int col in new[]{0,2,4,6})buttons.ColumnStyles[col].Width=25;
-            int n=0;
-            foreach(var button in new[]{copy,signAgain,stop,background})
-            {button.Margin=new Padding(0,6,0,6);Place(buttons,button,n,0);n+=2;}
-            copy.Text="复制链接";copy.Primary=true;
-            signAgain.Text="重新签名";signAgain.AccessibleName="仅重新签名，不重复上传";
-            stop.Text="取消批次";stop.AccessibleName="取消当前批次";
-            background.Text="转入后台";
-            Place(layout,buttons,0,4);
-
-            progressCard=new MiniSurface{Padding=new Padding(12,7,12,7),Margin=new Padding(0,4,0,0)};
-            var transfer=Grid(1,3);transfer.BackColor=MiniColors.Card;Rows(transfer,22,6,-1);
-            var progressLabel=TextLabel("传输进度",MiniColors.Section,MiniColors.Ink,true);
-            activity.Margin=new Padding(0);
-            Place(transfer,progressLabel,0,0);Place(transfer,activity,0,1);
-            meter.Font=MiniColors.Font(MiniColors.Caption);
-            meter.ForeColor=MiniColors.Muted;
+            progressCard=new MiniSurface{Borderless=true,Padding=new Padding(10,5,8,5),Margin=new Padding(0,8,0,0)};
+            var transfer=Grid(3,1);transfer.BackColor=MiniColors.Card;Cols(transfer,-1,8,32);
+            var stats=Grid(1,2);stats.BackColor=MiniColors.Card;Rows(stats,-1,6);
+            activity.Margin=new Padding(0);meter.Font=MiniColors.Font(MiniColors.Caption);meter.ForeColor=MiniColors.Muted;
             meter.TextChanged+=(s,e)=>uiTips.SetToolTip(meter,meter.Text);
-            Place(transfer,meter,0,2);progressCard.Controls.Add(transfer);Place(layout,progressCard,0,5);
+            Place(stats,meter,0,0);Place(stats,activity,0,1);Place(transfer,stats,0,0);
+            stop.Margin=new Padding(0,0,0,0);uiTips.SetToolTip(stop,"取消当前批次");
+            Place(transfer,stop,2,0);progressCard.Controls.Add(transfer);Place(homeLayout,progressCard,0,3);
             status.Font=MiniColors.Font(MiniColors.Caption);status.ForeColor=MiniColors.Muted;
-            status.TextChanged+=(s,e)=>uiTips.SetToolTip(status,status.Text);
-            Place(layout,status,0,6);home.Controls.Add(layout);
-            uiTips.SetToolTip(start,"继续本次尚未上传的文件");
+            status.TextChanged+=(s,e)=>{uiTips.SetToolTip(status,status.Text);RefreshMini();};
+            Place(homeLayout,status,0,4);home.Controls.Add(homeLayout);
+        }
+
+        int Logical(int n)
+        {
+            double ratio=ClientSize.Width>0?ClientSize.Width/448d:1;
+            return (int)Math.Round(n*ratio);
+        }
+        void RefreshMini()
+        {
+            if(homeLayout==null||queueCard==null||progressCard==null||IsDisposed)return;
+            int count=Math.Min(3,jobs.Count);
+            bool live=running!=null,notice=!String.IsNullOrEmpty(status.Text);
+            int queue=count==0?0:23+36*count;
+            int liveHeight=live?50:0,noticeHeight=notice?25:0;
+            homeLayout.RowStyles[2].Height=Logical(queue);
+            homeLayout.RowStyles[3].Height=Logical(liveHeight);
+            homeLayout.RowStyles[4].Height=Logical(noticeHeight);
+            queueCard.Visible=count>0;progressCard.Visible=live;activity.Visible=live&&progressVisible;
+            var stats=meter.Parent as TableLayoutPanel;
+            if(stats!=null)stats.RowStyles[1].Height=live&&progressVisible?Logical(6):0;
+            status.Visible=notice;
+            if(!settingsOpen&&!slideTimer.Enabled)ResizeMini(false);
+        }
+        void ResizeMini(bool settings)
+        {
+            int desired=settings?Logical(552):Logical(202)+
+                (int)homeLayout.RowStyles[2].Height+(int)homeLayout.RowStyles[3].Height+(int)homeLayout.RowStyles[4].Height;
+            if(ClientSize.Height!=desired)ClientSize=new Size(ClientSize.Width,desired);
+        }
+        void FlashCopy(bool unavailable=false)
+        {
+            if(!Visible||toast==null)return;
+            int width=Logical(unavailable?158:91);
+            toast.Bounds=new Rectangle((viewport.Width-width)/2,Logical(33),width,Logical(30));
+            toast.ShowToast(unavailable?"暂时无法复制":"已复制",unavailable);
+        }
+        string JobAction(UploadJob j)
+        {
+            if(j==null||running!=null||writeFault)return null;
+            if(j.Link!=null)return "copy";
+            if(j.Phase==JobPhase.Uploaded&&workerSafe)return "retry";
+            return null;
+        }
+        async System.Threading.Tasks.Task ActOnJob(UploadJob job)
+        {
+            string action=JobAction(job);
+            if(action=="copy")PutClipboard(job.Link);
+            else if(action=="retry")await RunOne(job);
+        }
+        void ShowTemplates()
+        {
+            if(running!=null||state==null||!HasTemplate){ToggleSettings(true);return;}
+            templateMenu.Items.Clear();
+            foreach(var template in state.Templates)
+            {
+                var record=template;
+                var p=record.Profile.ToProfile();
+                var item=new ToolStripMenuItem(record.Name+"  ·  "+p.Bucket){Checked=String.Equals(state.SelectedTemplate,record.Name,StringComparison.OrdinalIgnoreCase)};
+                item.Click+=(s,e)=>{templates.Text=record.Name;SwitchTemplate();};
+                templateMenu.Items.Add(item);
+            }
+            templateMenu.Items.Add("管理模板",null,(s,e)=>ToggleSettings(true));
+            templateMenu.Show(targetPicker,new Point(0,targetPicker.Height));
         }
         void BuildDrawer()
         {
@@ -240,52 +299,59 @@ namespace MinioDropLink
         }
         void SetRoute()
         {
-            if(targetName==null)return;
-            string bucketName=bucket.Text.Trim(), template=templates.Text.Trim();
-            targetName.Text="上传至 · "+(String.IsNullOrEmpty(bucketName)?"未配置模板":(String.IsNullOrEmpty(template)?"未命名模板":template));
-            Uri endpoint;
-            string host=Uri.TryCreate(upload.Text,UriKind.Absolute,out endpoint)?endpoint.Authority:"";
-            string keyPrefix=prefix.Text.Trim().Trim('/');
-            targetPath.Text=String.IsNullOrEmpty(bucketName)?"从右上角设置上传目标":
-                bucketName+(String.IsNullOrEmpty(keyPrefix)?"":"/"+keyPrefix)+(String.IsNullOrEmpty(host)?"":"  ·  "+host);
-            uiTips.SetToolTip(targetName,targetName.Text+"  →  "+targetPath.Text);
-            uiTips.SetToolTip(targetPath,targetName.Text+"  →  "+targetPath.Text);
+            if(targetPicker==null)return;
+            var record=state==null?null:state.Find(state.SelectedTemplate);
+            if(record==null){targetPicker.Text="设置上传目标";uiTips.SetToolTip(targetPicker,"先选择或保存上传模板");return;}
+            var p=record.Profile.ToProfile();
+            string path=p.Bucket+(String.IsNullOrEmpty(p.Prefix)?"":"/"+p.Prefix);
+            targetPicker.Text=record.Name+"  ·  "+path;
+            targetPicker.AccessibleName="上传目标："+targetPicker.Text;
+            uiTips.SetToolTip(targetPicker,record.Name+"  ·  "+p.Upload.Authority+"/"+path);
         }
         void PaintJob(object sender,DrawItemEventArgs e)
         {
             if(e.Index<0||e.Index>=list.Items.Count)return;
             var j=(UploadJob)list.Items[e.Index];var g=e.Graphics;float scale=MiniColors.Scale(g);
-            bool selected=(e.State&DrawItemState.Selected)!=0, hovered=e.Index==hotRow;
-            bool issue=j.Phase==JobPhase.Uncertain||j.Phase==JobPhase.SourceChanged||(j.Phase==JobPhase.Uploaded&&!String.IsNullOrEmpty(j.Detail));
-            Color badge=j.Phase==JobPhase.Complete||j.Phase==JobPhase.Uploading?MiniColors.Green:issue?MiniColors.Warn:MiniColors.Muted;
-            Color badgeBack=issue?Color.FromArgb(255,239,225):MiniColors.Mint;
-            using(var b=new SolidBrush(MiniColors.Card))g.FillRectangle(b,e.Bounds);
+            bool selected=(e.State&DrawItemState.Selected)!=0,hovered=e.Index==hotRow;
+            string action=JobAction(j);
+            bool issue=j.Phase==JobPhase.Uncertain||j.Phase==JobPhase.SourceChanged||
+                (j.Phase==JobPhase.Uploaded&&!String.IsNullOrEmpty(j.Detail));
+            string glyph=action??(issue?"alert":j.Phase==JobPhase.Uploading?"upload":j.Phase==JobPhase.Complete?"check":null);
+            Color accent=issue?MiniColors.Warn:MiniColors.Green;
+            using(var brush=new SolidBrush(MiniColors.Card))g.FillRectangle(brush,e.Bounds);
             g.SmoothingMode=SmoothingMode.AntiAlias;
-            if(selected||hovered)MiniColors.Frame(g,new RectangleF(e.Bounds.Left,e.Bounds.Top+scale,e.Bounds.Width-1,e.Bounds.Height-2*scale),
-                MiniColors.Radius*scale,selected?MiniColors.Mint:MiniColors.Paper,selected?(Color?)MiniColors.Line:null);
-            int tx=e.Bounds.Left+(int)(36*scale);
-            MiniColors.Frame(g,new RectangleF(e.Bounds.Left+4*scale,e.Bounds.Top+5*scale,25*scale,25*scale),8*scale,selected?MiniColors.Card:badgeBack);
-            MiniColors.Icon(g,e.Bounds.Left+(int)(8*scale),e.Bounds.Top+(int)(9*scale),17*scale,j.Phase==JobPhase.Complete?"check":"upload",badge);
-            using(var font=MiniColors.Font(MiniColors.Body,FontStyle.Bold))
+            if(selected||hovered)
+                MiniColors.Frame(g,new RectangleF(e.Bounds.Left,e.Bounds.Top+scale,e.Bounds.Width-1,e.Bounds.Height-2*scale),
+                    MiniColors.Radius*scale,selected?MiniColors.Mint:MiniColors.Paper);
+            int x=e.Bounds.Left+(int)(8*scale), iconX=e.Bounds.Right-(int)(32*scale);
+            int right=glyph==null?e.Bounds.Right-(int)(7*scale):iconX;
+            int w=Math.Max(1,right-x-(int)(5*scale));
+            using(var text=MiniColors.Font(MiniColors.Body))
             using(var small=MiniColors.Font(MiniColors.Caption))
             {
-                string summary=UploadJob.Label(j.Phase),secondary=j.Template+(String.IsNullOrEmpty(j.Detail)?"":"  ·  "+j.Detail);
-                int pillWidth=TextRenderer.MeasureText(g,summary,small,new Size(Int32.MaxValue,Int32.MaxValue),TextFormatFlags.NoPadding).Width+(int)(14*scale);
-                int pillX=e.Bounds.Right-pillWidth-(int)(6*scale);
-                int w=Math.Max(1,pillX-tx-(int)(6*scale));
-                var pill=new Rectangle(pillX,e.Bounds.Top+(int)(8*scale),pillWidth,(int)(20*scale));
-                MiniColors.Frame(g,pill,pill.Height/2f,selected?MiniColors.Card:badgeBack);
-                TextRenderer.DrawText(g,summary,small,pill,badge,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding);
-                TextRenderer.DrawText(g,Path.GetFileName(j.FilePath),font,new Rectangle(tx,e.Bounds.Top+(int)(1*scale),w,(int)(18*scale)),MiniColors.Ink,TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
-                TextRenderer.DrawText(g,secondary,small,new Rectangle(tx,e.Bounds.Top+(int)(18*scale),w,(int)(16*scale)),MiniColors.Muted,TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
+                if(issue||j.Phase==JobPhase.Skipped)
+                {
+                    TextRenderer.DrawText(g,Path.GetFileName(j.FilePath),text,new Rectangle(x,e.Bounds.Top+(int)(2*scale),w,(int)(17*scale)),MiniColors.Ink,
+                        TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
+                    string reason=j.Phase==JobPhase.Skipped?"未上传":String.IsNullOrEmpty(j.Detail)?UploadJob.Label(j.Phase):j.Detail;
+                    TextRenderer.DrawText(g,reason,small,new Rectangle(x,e.Bounds.Top+(int)(19*scale),w,(int)(15*scale)),issue?MiniColors.Warn:MiniColors.Muted,
+                        TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
+                }
+                else TextRenderer.DrawText(g,Path.GetFileName(j.FilePath),text,new Rectangle(x,e.Bounds.Top,w,e.Bounds.Height),MiniColors.Ink,
+                    TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
             }
-            if(selected&&(e.State&DrawItemState.Focus)!=0)
-                ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(e.Bounds,-3,-2),MiniColors.Green,MiniColors.Mint);
+            if(glyph!=null)
+            {
+                if(action!=null)MiniColors.Frame(g,new RectangleF(iconX,e.Bounds.Top+5*scale,26*scale,26*scale),8*scale,selected?MiniColors.Card:MiniColors.Mint);
+                MiniColors.Icon(g,iconX+(int)(4*scale),e.Bounds.Top+(int)(9*scale),18*scale,glyph,accent);
+            }
+            if(selected&&(e.State&DrawItemState.Focus)!=0)ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(e.Bounds,-3,-2),MiniColors.Green,MiniColors.Mint);
         }
         void ToggleSettings(bool show)
         {
             if(settingsOpen==show)return;
             settingsOpen=show;
+            if(show)ResizeMini(true);
             settingsButton.AccessibleName=show?"收起设置":"打开设置";
             settingsButton.Highlight(show);
             settingsFrom=settingsPosition;
@@ -306,7 +372,7 @@ namespace MinioDropLink
         void EndSlide()
         {
             slideTimer.Stop();PlacePages();drawer.Enabled=settingsOpen;home.Visible=!settingsOpen;
-            if(settingsOpen)settingsBack.Focus();else settingsButton.Focus();
+            if(settingsOpen)settingsBack.Focus();else{ResizeMini(false);settingsButton.Focus();}
         }
         void PlacePages()
         {
@@ -321,38 +387,43 @@ namespace MinioDropLink
         internal Action<double> TestSlideFrame;
         internal bool TestAlignedMain()
         {
-            var cards=new Control[]{drop,queueCard,progressCard};
-            var buttons=new Control[]{copy,signAgain,stop,background};
-            int width=cards[0].Width,left=cards[0].PointToScreen(Point.Empty).X;
-            return Math.Abs(width-viewport.ClientSize.Width)<=2&&
-                cards.All(x=>Math.Abs(width-x.Width)<=2&&Math.Abs(left-x.PointToScreen(Point.Empty).X)<=2)&&
-                buttons.All(x=>Math.Abs(x.Width-copy.Width)<=2&&Math.Abs(x.Height-copy.Height)<=2)&&
-                Math.Abs(left+width-(background.PointToScreen(Point.Empty).X+background.Width))<=2&&
+            int expected=viewport.ClientSize.Width,left=drop.PointToScreen(Point.Empty).X;
+            return Math.Abs(drop.Width-expected)<=2&&Math.Abs(targetPicker.Width-expected)<=2&&
+                (!queueCard.Visible||Math.Abs(queueCard.Width-expected)<=2&&Math.Abs(left-queueCard.PointToScreen(Point.Empty).X)<=2)&&
+                (!progressCard.Visible||Math.Abs(progressCard.Width-expected)<=2)&&
                 Math.Abs(settingsButton.Height-closeButton.Height)<=2&&Math.Abs(settingsButton.Width-minimizeButton.Width)<=2;
         }
+        internal bool TestIconOnly {get{return drop.IconOnly&&drop.Text==""&&drop.AccessibleName.Length>0;}}
+        internal bool TestQueueVisible {get{return queueCard.Visible;}}
+        internal bool TestLiveVisible {get{return progressCard.Visible&&activity.Visible;}}
+        internal void PreviewToast(){FlashCopy();}
+        internal bool TestToast {get{return toast.Visible&&String.IsNullOrEmpty(status.Text);}}
+        internal bool TestRowCopy {get{return JobAction(Selected())=="copy";}}
+        internal bool TestRowRetry {get{return JobAction(Selected())=="retry";}}
         internal bool TestAlignedDrawer()
         {
             return Math.Abs(firstSetting.Width-lastSetting.Width)<=2&&Math.Abs(firstSetting.Height-lastSetting.Height)<=2&&
                 Math.Abs(firstSetting.PointToScreen(Point.Empty).X-lastSetting.PointToScreen(Point.Empty).X)<=2&&
                 Math.Abs(lastSetting.PointToScreen(Point.Empty).X+lastSetting.Width-(save.PointToScreen(Point.Empty).X+save.Width))<=2;
         }
-        internal string TestLayoutDescription {get{return "header="+settingsButton.Bounds+" viewport="+viewport.Bounds+" target="+targetPath.Bounds+" progress="+activity.Bounds+" grid="+String.Join(", ",new Control[]{drop,queueCard,progressCard,copy,signAgain,stop,background}.Select(x=>x.Bounds.ToString()));}}
+        internal string TestLayoutDescription {get{return "header="+settingsButton.Bounds+" viewport="+viewport.Bounds+" target="+targetPicker.Bounds+" progress="+activity.Bounds+" grid="+String.Join(", ",new Control[]{drop,queueCard,progressCard}.Select(x=>x.Bounds.ToString()));}}
         internal bool TestThreeCompleteRows {get{return list.Items.Count>=3&&list.GetItemRectangle(2).Bottom<=list.ClientSize.Height+1;}}
+        internal void TestOpenUpload(){drop.PerformClick();}
         internal void TestDropHighlight(bool value){drop.Highlight(value);}
         internal void TestToggleSettings(bool value){ToggleSettings(value);}
         internal bool TestSettingsVisible{get{return settingsOpen&&drawer.Visible&&!home.Visible;}}
-        internal string TestDestination{get{return targetPath.Text;}}
+        internal string TestDestination{get{return targetPicker.Text;}}
         internal void PreviewUpload(params string[] paths)
         {
             AddFiles(paths);var job=Selected();
             running=new System.Threading.CancellationTokenSource();
-            Advance(job,JobPhase.Uploading,null);RefreshControls();Busy("等待 mc 返回实时进度…");
+            Advance(job,JobPhase.Uploading,null);RefreshControls();Busy("等待进度…",true);
             DisplayProgress(job,McProgress.Parse("fixture : 6.20 MiB / 10.00 MiB 2.40 MiB/s"));
         }
         internal void PreviewProblem()
         {
-            var job=Selected();job.Link=null;activity.Set(true);activity.Set(false);
-            Advance(job,JobPhase.Uploaded,"签名失败 · 可以单独重试");if(running!=null)FinishRun();else RefreshControls();
+            var job=Selected();job.Link=null;
+            Advance(job,JobPhase.Uploaded,"签名失败；无需重新上传");if(running!=null)FinishRun();else RefreshControls();
         }
         internal void PreviewCloseDialog(Action<Form> snapshot)
         {
@@ -364,9 +435,8 @@ namespace MinioDropLink
         }
         internal void PreviewSuccess()
         {
-            var job=Selected();Advance(job,JobPhase.Complete,null);activity.Confirmed();
-            job.Link="https://example.invalid/test";FinishRun();
-            status.Text="已复制 1 个链接。";
+            foreach(var job in jobs){Advance(job,JobPhase.Complete,null);job.Link="https://example.invalid/test";}
+            FinishRun();
         }
 #endif
     }
