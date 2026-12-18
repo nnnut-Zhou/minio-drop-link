@@ -98,7 +98,7 @@ namespace MinioDropLink
         void BuildHome()
         {
             var layout=Grid(1,7);
-            Rows(layout,48,116,40,-1,44,68,36);
+            Rows(layout,48,112,40,-1,44,68,32);
             var destination=Grid(3,1);Cols(destination,-1,8,98);
             var route=Grid(1,2);Rows(route,22,18);route.Padding=new Padding(0,4,0,4);
             targetName=TextLabel("上传至 · 未配置模板",MiniColors.Body,MiniColors.Ink,true);
@@ -118,7 +118,7 @@ namespace MinioDropLink
             list.BorderStyle=BorderStyle.None;list.Visible=false;list.BackColor=MiniColors.Card;list.ForeColor=MiniColors.Ink;
             list.Font=MiniColors.Font(MiniColors.Body);list.Margin=new Padding(0);list.IntegralHeight=false;
             list.HorizontalScrollbar=false;list.DrawMode=DrawMode.OwnerDrawVariable;
-            list.MeasureItem+=(s,e)=>e.ItemHeight=Math.Max(18,(int)(40*list.DeviceDpi/96f));
+            list.MeasureItem+=(s,e)=>e.ItemHeight=Math.Max(18,(int)(36*list.DeviceDpi/96f));
             list.DrawItem+=PaintJob;
             list.MouseMove+=(s,e)=>{
                 int row=list.IndexFromPoint(e.Location);if(row==hotRow)return;
@@ -174,7 +174,7 @@ namespace MinioDropLink
             AddMiniSetting(grid,4,"Access Key",access);
             AddMiniSetting(grid,5,"Secret Key",secret);
             AddMiniSetting(grid,6,"Bucket",bucket);
-            AddMiniSetting(grid,7,"对象前缀（可空）",prefix);
+            AddMiniSetting(grid,7,"对象前缀",prefix);uiTips.SetToolTip(prefix,"可留空，文件会上传到 Bucket 下。");
             lastSetting=AddMiniSetting(grid,8,"点击 × 时",closeBehavior);
             var foot=Grid(3,1);Cols(foot,-1,8,98);save.Primary=true;save.Margin=new Padding(0,6,0,6);
             var hint=TextLabel("密钥由当前 Windows 用户保护",MiniColors.Caption,MiniColors.Muted);
@@ -205,13 +205,20 @@ namespace MinioDropLink
         Form MiniChoice(string title,string detail,MiniButton[] actions)
         {
             var dialog=new Form{Text="MinioDropLink",StartPosition=FormStartPosition.CenterParent,
-                FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false,
-                AutoScaleMode=AutoScaleMode.Dpi,AutoScaleDimensions=new SizeF(96,96),BackColor=MiniColors.Paper,ClientSize=new Size(416,190)};
-            var layout=Grid(1,3);layout.Padding=new Padding(16,12,16,16);Rows(layout,44,-1,40);
-            Place(layout,TextLabel(title,MiniColors.Hero,MiniColors.Ink,true),0,0);
+                FormBorderStyle=FormBorderStyle.None,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false,
+                AutoScaleMode=AutoScaleMode.Dpi,AutoScaleDimensions=new SizeF(96,96),BackColor=MiniColors.Paper,ClientSize=new Size(416,186)};
+            dialog.HandleCreated+=(sender,args)=>{try{int rounded=2;DwmSetWindowAttribute(dialog.Handle,33,ref rounded,4);}
+                catch(DllNotFoundException){}catch(EntryPointNotFoundException){}};
+            var surface=new MiniSurface{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,16)};
+            var layout=Grid(1,3);layout.BackColor=MiniColors.Card;Rows(layout,44,-1,40);
+            var header=Grid(3,1);header.BackColor=MiniColors.Card;Cols(header,-1,8,32);
+            var heading=TextLabel(title,MiniColors.Hero,MiniColors.Ink,true);
+            heading.MouseDown+=(sender,args)=>{if(args.Button==MouseButtons.Left){ReleaseCapture();SendMessage(dialog.Handle,0x00A1,new IntPtr(2),IntPtr.Zero);}};
+            var cancelIcon=IconButton("关闭此提示","close");cancelIcon.Margin=new Padding(0,6,0,6);cancelIcon.DialogResult=DialogResult.Cancel;
+            Place(header,heading,0,0);Place(header,cancelIcon,2,0);Place(layout,header,0,0);
             var note=TextLabel(detail,MiniColors.Body,MiniColors.Muted);note.Margin=new Padding(0,0,0,8);
             Place(layout,note,0,1);
-            var options=Grid(7,1);Cols(options,-1,98,8,98,8,98,0);
+            var options=Grid(7,1);options.BackColor=MiniColors.Card;Cols(options,-1,98,8,98,8,98,0);
             int col=7-2*actions.Length;
             foreach(var action in actions)
             {
@@ -219,7 +226,7 @@ namespace MinioDropLink
                 if(action.DialogResult==DialogResult.Cancel){dialog.CancelButton=action;
                     dialog.Shown+=(sender,args)=>action.Focus();}
             }
-            Place(layout,options,0,2);dialog.Controls.Add(layout);return dialog;
+            Place(layout,options,0,2);surface.Controls.Add(layout);dialog.Controls.Add(surface);return dialog;
         }
         bool Decide(string title,string detail,string action)
         {
@@ -254,8 +261,8 @@ namespace MinioDropLink
             if(selected||hovered)MiniColors.Frame(g,new RectangleF(e.Bounds.Left,e.Bounds.Top+scale,e.Bounds.Width-1,e.Bounds.Height-2*scale),
                 MiniColors.Radius*scale,selected?MiniColors.Mint:MiniColors.Paper,selected?(Color?)MiniColors.Line:null);
             int tx=e.Bounds.Left+(int)(36*scale);
-            MiniColors.Frame(g,new RectangleF(e.Bounds.Left+4*scale,e.Bounds.Top+7*scale,25*scale,25*scale),8*scale,selected?MiniColors.Card:badgeBack);
-            MiniColors.Icon(g,e.Bounds.Left+(int)(8*scale),e.Bounds.Top+(int)(11*scale),17*scale,j.Phase==JobPhase.Complete?"check":"upload",badge);
+            MiniColors.Frame(g,new RectangleF(e.Bounds.Left+4*scale,e.Bounds.Top+5*scale,25*scale,25*scale),8*scale,selected?MiniColors.Card:badgeBack);
+            MiniColors.Icon(g,e.Bounds.Left+(int)(8*scale),e.Bounds.Top+(int)(9*scale),17*scale,j.Phase==JobPhase.Complete?"check":"upload",badge);
             using(var font=MiniColors.Font(MiniColors.Body,FontStyle.Bold))
             using(var small=MiniColors.Font(MiniColors.Caption))
             {
@@ -263,11 +270,11 @@ namespace MinioDropLink
                 int pillWidth=TextRenderer.MeasureText(g,summary,small,new Size(Int32.MaxValue,Int32.MaxValue),TextFormatFlags.NoPadding).Width+(int)(14*scale);
                 int pillX=e.Bounds.Right-pillWidth-(int)(6*scale);
                 int w=Math.Max(1,pillX-tx-(int)(6*scale));
-                var pill=new Rectangle(pillX,e.Bounds.Top+(int)(10*scale),pillWidth,(int)(20*scale));
+                var pill=new Rectangle(pillX,e.Bounds.Top+(int)(8*scale),pillWidth,(int)(20*scale));
                 MiniColors.Frame(g,pill,pill.Height/2f,selected?MiniColors.Card:badgeBack);
                 TextRenderer.DrawText(g,summary,small,pill,badge,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding);
-                TextRenderer.DrawText(g,Path.GetFileName(j.FilePath),font,new Rectangle(tx,e.Bounds.Top+(int)(1*scale),w,(int)(20*scale)),MiniColors.Ink,TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
-                TextRenderer.DrawText(g,secondary,small,new Rectangle(tx,e.Bounds.Top+(int)(21*scale),w,(int)(17*scale)),MiniColors.Muted,TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g,Path.GetFileName(j.FilePath),font,new Rectangle(tx,e.Bounds.Top+(int)(1*scale),w,(int)(18*scale)),MiniColors.Ink,TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g,secondary,small,new Rectangle(tx,e.Bounds.Top+(int)(18*scale),w,(int)(16*scale)),MiniColors.Muted,TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
             }
             if(selected&&(e.State&DrawItemState.Focus)!=0)
                 ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(e.Bounds,-3,-2),MiniColors.Green,MiniColors.Mint);
@@ -326,6 +333,7 @@ namespace MinioDropLink
                 Math.Abs(lastSetting.PointToScreen(Point.Empty).X+lastSetting.Width-(save.PointToScreen(Point.Empty).X+save.Width))<=2;
         }
         internal string TestLayoutDescription {get{return "header="+settingsButton.Bounds+" viewport="+viewport.Bounds+" target="+targetPath.Bounds+" progress="+activity.Bounds+" grid="+String.Join(", ",new Control[]{drop,queueCard,progressCard,copy,signAgain,stop,background}.Select(x=>x.Bounds.ToString()));}}
+        internal bool TestThreeCompleteRows {get{return list.Items.Count>=3&&list.GetItemRectangle(2).Bottom<=list.ClientSize.Height+1;}}
         internal void TestDropHighlight(bool value){drop.Highlight(value);}
         internal void TestToggleSettings(bool value){ToggleSettings(value);}
         internal bool TestSettingsVisible{get{return settingsOpen&&drawer.Visible&&!home.Visible;}}

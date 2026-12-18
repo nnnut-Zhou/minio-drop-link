@@ -196,6 +196,7 @@ internal static class Smoke
             var next=NewFixture(Path.Combine(temp,"补充拍摄点位清单.csv"),32768);
             window.PreviewUpload(fixture,longName,next);PumpMini();
             Check(window.TaskCount==3,"preview queue lacks multiple rows");
+            Check(window.TestThreeCompleteRows,"three preview rows should fit without clipping");
             CaptureMini(window,Path.Combine(output,"03-mini-upload.png"));
             window.PreviewSuccess();PumpMini();
             CaptureMini(window,Path.Combine(output,"04-mini-complete.png"));
