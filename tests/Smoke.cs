@@ -77,7 +77,7 @@ internal static class Smoke
 
         var recovered=WorkspaceStore.Load();var r=recovered.Jobs.Single();
         Check(r.Phase==JobPhase.Uncertain&&recovered.SelectedTemplate=="另一个模板"&&recovered.Templates.Count==2,"crash restoration and template");
-        Check(r.Snapshot.Secret==original.Secret&&r.Snapshot.Download.Host=="public.test","snapshot drifted to selected template");
+        Check(r.Snapshot.Secret==original.Secret&&r.Snapshot.ToProfile().Download.Host=="public.test","snapshot drifted to selected template");
         Check(r.ObjectKey==j.ObjectKey&&r.Id==j.Id,"upload identity changed at restart");
         Check(File.ReadAllLines(trace).Length==1,"load performed network operations");
         Profile p=r.Snapshot.ToProfile();

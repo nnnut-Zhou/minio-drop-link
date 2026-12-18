@@ -95,7 +95,7 @@ namespace MinioDropLink
             stack.Controls.Add(settings,0,0);stack.Controls.Add(drop,0,1);stack.Controls.Add(list,0,2);
             stack.Controls.Add(actions,0,3);stack.Controls.Add(meter,0,4);stack.Controls.Add(activity,0,5);stack.Controls.Add(status,0,6);
             Controls.Add(stack);
-            DragEnter+=Enter;DragDrop+=AddDrop;drop.DragEnter+=Enter;drop.DragDrop+=AddDrop;
+            DragEnter+=OnDragEnter;DragDrop+=AddDrop;drop.DragEnter+=OnDragEnter;drop.DragDrop+=AddDrop;
             list.SelectedIndexChanged+=(s,e)=>RefreshControls();
             templates.SelectionChangeCommitted+=(s,e)=>SwitchTemplate();
             save.Click+=(s,e)=>SaveTemplate();
@@ -175,7 +175,7 @@ namespace MinioDropLink
             catch{Block("无法保存模板，操作已停止。");}
         }
 
-        void Enter(object sender,DragEventArgs e)
+        void OnDragEnter(object sender,DragEventArgs e)
         {
             e.Effect=running==null&&!writeFault&&e.Data!=null&&e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
         }
