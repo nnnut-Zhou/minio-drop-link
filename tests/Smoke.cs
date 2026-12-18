@@ -30,6 +30,17 @@ internal static class Smoke
     [STAThread]
     static int Main(string[] args)
     {
+        if(args.Length==3&&args[0]=="--installed-startup")
+        {
+            WindowsStartup.SetEnabled(args[2],args[1]=="on");
+            Check(WindowsStartup.IsEnabled(args[2])==(args[1]=="on"),"unexpected installed startup state");return 0;
+        }
+        if(args.Length==1&&args[0]=="--seed-installer-preferences")
+        {
+            var preferences=TemplateStore.Load();preferences.Theme=ThemePreference.Dark;
+            preferences.SaveNamed("测试模板",new Profile("https://local.example.invalid","https://signed.example.invalid","synthetic-key","synthetic-secret","sample-bucket",null));
+            TemplateStore.Save(preferences);return 0;
+        }
         if(args.Length==3&&args[0]=="--worker")
         {
             if(!WorkerIsolation.Install())return 70;
@@ -85,6 +96,12 @@ internal static class Smoke
             a.ShowFromTray();System.Windows.Forms.Application.DoEvents();
             Check(a.Visible&&!a.TrayIsVisible,"tray restore failed");
             a.ExitFromTray();Check(a.IsDisposed,"explicit tray Exit wasn't a real exit");
+        }
+        using(var startup=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            startup.PrepareQuietStartup();startup.Show();System.Windows.Forms.Application.DoEvents();
+            Check(!startup.Visible&&startup.TrayIsVisible&&startup.TaskCount==0,"login startup must stay in tray and not recreate a queue");
+            startup.ExitFromTray();
         }
         using(var b=new MainWindow(true,()=>{prompts++;return ClosePreference.Background;}))
         {

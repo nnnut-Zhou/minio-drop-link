@@ -215,7 +215,7 @@ namespace MinioDropLink
         void ResizeMini(bool settings)
         {
             if(fitting||!IsHandleCreated||IsDisposed||WindowState!=FormWindowState.Normal)return;
-            int desired=settings?Logical(552):Logical(76)+homeLayout.RowStyles.Cast<RowStyle>().Sum(x=>(int)x.Height);
+            int desired=settings?Logical(592):Logical(76)+homeLayout.RowStyles.Cast<RowStyle>().Sum(x=>(int)x.Height);
             Rectangle work=Screen.FromHandle(Handle).WorkingArea;
 #if TEST
             if(TestWorkArea.HasValue)work=TestWorkArea.Value;
@@ -264,8 +264,8 @@ namespace MinioDropLink
         }
         void BuildDrawer()
         {
-            var grid=Grid(3,12);Cols(grid,112,8,-1);
-            Rows(grid,44,40,40,40,40,40,40,40,40,40,44,-1);
+            var grid=Grid(3,13);Cols(grid,112,8,-1);
+            Rows(grid,44,40,40,40,40,40,40,40,40,40,40,44,-1);
             var head=Grid(3,1);Cols(head,32,8,-1);
             settingsBack=IconButton("返回上传","back");settingsBack.Margin=new Padding(0,6,0,6);settingsBack.Click+=(s,e)=>ToggleSettings(false);
             Place(head,settingsBack,0,0);var title=TextLabel("设置",MiniColors.Hero,MiniColors.Ink,true);Place(head,title,2,0);
@@ -282,15 +282,18 @@ namespace MinioDropLink
             AddMiniSetting(grid,7,"对象前缀",prefix);uiTips.SetToolTip(prefix,"可留空，文件会上传到 Bucket 下。");
             AddMiniSetting(grid,8,"点击 × 时",closeBehavior);
             themePicker.Items.AddRange(new object[]{"跟随系统","浅色","暗色"});
-            lastSetting=AddMiniSetting(grid,9,"外观",themePicker);
+            AddMiniSetting(grid,9,"外观",themePicker);
+            startupPicker.Items.AddRange(new object[]{"关闭","开启","仅安装版支持"});
+            lastSetting=AddMiniSetting(grid,10,"登录时启动",startupPicker);
+            uiTips.SetToolTip(startupPicker,"下次登录 Windows 时仅启动到托盘，不会恢复上传。");
             var foot=Grid(3,1);Cols(foot,-1,8,98);save.Primary=true;save.Margin=new Padding(0,6,0,6);
             var hint=TextLabel("密钥由当前 Windows 用户保护",MiniColors.Caption,MiniColors.Muted);
             Place(foot,hint,0,0);Place(foot,save,2,0);
-            Place(grid,foot,0,10);grid.SetColumnSpan(foot,3);
+            Place(grid,foot,0,11);grid.SetColumnSpan(foot,3);
             var info=TextLabel("",MiniColors.Caption,MiniColors.Muted);
             status.TextChanged+=(s,e)=>{info.Text=status.Text;uiTips.SetToolTip(info,info.Text);};
-            Place(grid,info,0,11);grid.SetColumnSpan(info,3);
-            settingsGrid=grid;grid.Dock=DockStyle.Top;grid.Height=Logical(476);drawer.Controls.Add(grid);
+            Place(grid,info,0,12);grid.SetColumnSpan(info,3);
+            settingsGrid=grid;grid.Dock=DockStyle.Top;grid.Height=Logical(516);drawer.Controls.Add(grid);
             foreach(var field in new Control[]{templates,bucket,prefix,upload})field.TextChanged+=(s,e)=>SetRoute();
         }
         MiniSurface AddMiniSetting(TableLayoutPanel t,int row,string name,Control value,bool templateEntry=false)
@@ -531,7 +534,7 @@ namespace MinioDropLink
             int displacement=(int)Math.Round(width*settingsPosition);
             var content=new Rectangle(0,0,width,height);
             if(home.Bounds!=content)home.Bounds=content;
-            settingsGrid.Height=Logical(476);
+            settingsGrid.Height=Logical(516);
             var sheet=new Rectangle(width-displacement,0,width,height);
             if(drawer.Bounds!=sheet)drawer.Bounds=sheet;
         }
