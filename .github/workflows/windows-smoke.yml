@@ -5,11 +5,15 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+concurrency:
+  group: windows-verification-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   smoke:
     runs-on: windows-2025
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Build and test tray, templates and fake mc
@@ -20,6 +24,7 @@ jobs:
         run: ./scripts/package.ps1 -OutputDirectory '${{ runner.temp }}/mdl-portable'
   real-mc:
     runs-on: windows-2025
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Build offline test runner

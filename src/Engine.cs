@@ -295,12 +295,12 @@ namespace MinioDropLink
 
         public async Task Upload(string source, Profile p, string key, IProgress<McProgress> progress, CancellationToken cancel)
         {
-            await Run(p, Operation.Upload, new [] {"cp",Path.GetFullPath(source),p.RemoteAlias("dlin",key)}, progress, cancel);
+            await Run(p, Operation.Upload, new [] {"cp",Path.GetFullPath(source),p.RemoteAlias("dlin",key)}, progress, cancel).ConfigureAwait(false);
         }
 
         public async Task<string> Sign(Profile p, string key, CancellationToken cancel)
         {
-            string output=await Run(p, Operation.Sign, new [] {"share","download","--expire","24h",p.RemoteAlias("dlout",key)}, null, cancel);
+            string output=await Run(p, Operation.Sign, new [] {"share","download","--expire","24h",p.RemoteAlias("dlout",key)}, null, cancel).ConfigureAwait(false);
             var records=ReadRecords(output);
             if(records!=null)
             {

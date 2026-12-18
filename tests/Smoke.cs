@@ -101,6 +101,7 @@ internal static class Smoke
             reopened.Show();reopened.Close();Check(reopened.IsDisposed&&prompts==2,"settings Exit did not really exit");
         }
 
+        SynchronizationContext.SetSynchronizationContext(null);
         var j=UploadJob.New(NewFixture(Path.Combine(temp,"中文 空格 # 试验.bin"),1048576),original,"默认");
         Check(j.ObjectKey!=UploadJob.New(j.FilePath,original,"默认").ObjectKey,"unique key");
         var runner=new McRunner(exe);
