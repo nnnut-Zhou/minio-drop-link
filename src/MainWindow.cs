@@ -79,19 +79,18 @@ namespace MinioDropLink
     }
     internal sealed class SourceChangedException : IOException {}
 
-    internal sealed class MainWindow : Form
+    internal sealed partial class MainWindow : Form
     {
         readonly TextBox upload=NewBox(), download=NewBox(), access=NewBox(), secret=NewBox(), bucket=NewBox(), prefix=NewBox();
         readonly ComboBox templates=new ComboBox{Dock=DockStyle.Fill,DropDownStyle=ComboBoxStyle.DropDown,MaxLength=40,AccessibleName="模板名称"};
         readonly ComboBox closeBehavior=new ComboBox{Dock=DockStyle.Fill,DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="窗口关闭行为"};
         readonly Label status=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft};
         readonly Label meter=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft};
-        readonly Label drop=new Label{Text="拖入文件开始，关闭软件会结束本次任务",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,
-            BackColor=Color.FromArgb(232,241,250),BorderStyle=BorderStyle.FixedSingle,AllowDrop=true};
-        readonly ListBox list=new ListBox{Dock=DockStyle.Fill,HorizontalScrollbar=true};
-        readonly ProgressBar activity=new ProgressBar{Dock=DockStyle.Fill,Style=ProgressBarStyle.Marquee,MarqueeAnimationSpeed=0,Visible=false};
-        readonly Button loadFiles=Button("选文件"), start=Button("上传待办"), stop=Button("取消当前批次"), copy=Button("复制链接"),
-            signAgain=Button("仅重新签名"), background=Button("转入后台"), save=Button("保存模板");
+        readonly MiniButton drop=new MiniButton("拖入文件开始"){AllowDrop=true};
+        readonly ListBox list=new ListBox{Dock=DockStyle.Fill,HorizontalScrollbar=true,AccessibleName="本次任务"};
+        readonly MiniMeter activity=new MiniMeter{Dock=DockStyle.Fill};
+        readonly MiniButton loadFiles=new MiniButton("选文件"), start=new MiniButton("继续待办"), stop=new MiniButton("取消批次"),
+            copy=new MiniButton("复制链接"), signAgain=new MiniButton("重新签名"), background=new MiniButton("转入后台"), save=new MiniButton("保存模板");
         readonly NotifyIcon tray=new NotifyIcon{Text="MinioDropLink",Icon=SystemIcons.Application};
         readonly List<UploadJob> jobs=new List<UploadJob>();
         readonly string executable=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"mc.exe");
@@ -103,51 +102,22 @@ namespace MinioDropLink
         readonly Func<ClosePreference?> askClose;
 
         static TextBox NewBox(){return new TextBox{Dock=DockStyle.Fill,MaxLength=3000};}
-        static Button Button(string text){return new Button{Text=text,AutoSize=true,MinimumSize=new Size(78,28)};}
 
         public MainWindow(bool workerSafe,Func<ClosePreference?> askClose=null)
         {
             this.workerSafe=workerSafe;
             this.askClose=askClose??ShowCloseChoice;
             Text="MinioDropLink";StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
-            ClientSize=new Size(866,620);MinimumSize=new Size(750,555);AllowDrop=true;
-            secret.UseSystemPasswordChar=true;
-            var stack=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=7,Padding=new Padding(12)};
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute,254));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute,49));
-            stack.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute,68));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute,24));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute,12));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute,30));
-            var settings=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=8};
-            settings.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,153));
-            settings.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            var templateRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Padding=new Padding(0),Margin=new Padding(0)};
-            templateRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            templateRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            templateRow.Controls.Add(templates,0,0);templateRow.Controls.Add(save,1,0);
-            AddSetting(settings,0,"选择或填写模板名称",templateRow);
-            AddSetting(settings,1,"内网 S3 上传地址",upload);
-            AddSetting(settings,2,"外网 HTTPS S3 地址",download);
-            AddSetting(settings,3,"Access Key",access);
-            AddSetting(settings,4,"Secret Key",secret);
-            AddSetting(settings,5,"Bucket",bucket);
-            AddSetting(settings,6,"对象前缀（可空）",prefix);
-            closeBehavior.Items.AddRange(new object[]{"询问","退出软件","转入后台"});
-            AddSetting(settings,7,"点击 × 时",closeBehavior);
+            AllowDrop=true;secret.UseSystemPasswordChar=true;
+            BuildMini();
+            DragEnter+=OnDragEnter;DragDrop+=AddDrop;DragLeave+=(s,e)=>drop.Highlight(false);
+            drop.DragEnter+=OnDragEnter;drop.DragDrop+=AddDrop;drop.DragLeave+=(s,e)=>drop.Highlight(false);
+            drop.Click+=(s,e)=>ChooseFiles();
             closeBehavior.SelectionChangeCommitted+=(sender,args)=>SaveCloseBehavior((ClosePreference)closeBehavior.SelectedIndex);
-            var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoScroll=true,WrapContents=true};
-            actions.Controls.AddRange(new Control[]{loadFiles,start,stop,signAgain,copy,background});
-            stack.Controls.Add(settings,0,0);stack.Controls.Add(drop,0,1);stack.Controls.Add(list,0,2);
-            stack.Controls.Add(actions,0,3);stack.Controls.Add(meter,0,4);stack.Controls.Add(activity,0,5);stack.Controls.Add(status,0,6);
-            Controls.Add(stack);
-            DragEnter+=OnDragEnter;DragDrop+=AddDrop;drop.DragEnter+=OnDragEnter;drop.DragDrop+=AddDrop;
             list.SelectedIndexChanged+=(s,e)=>RefreshControls();
             templates.SelectionChangeCommitted+=(s,e)=>SwitchTemplate();
             save.Click+=(s,e)=>SaveTemplate();
-            loadFiles.Click+=(s,e)=>{using(var dialog=new OpenFileDialog{Multiselect=true,CheckFileExists=true})
-                if(dialog.ShowDialog(this)==DialogResult.OK)AddFiles(dialog.FileNames);};
+            loadFiles.Click+=(s,e)=>ChooseFiles();
             start.Click+=async(s,e)=>await RunUploads();
             signAgain.Click+=async(s,e)=>await RunOne();
             background.Click+=(s,e)=>EnterBackground();
@@ -166,6 +136,7 @@ namespace MinioDropLink
                 closeBehavior.SelectedIndex=(int)state.CloseBehavior;
                 status.Text="下载链接有效 24 小时。";
                 if(!workerSafe)status.Text="当前环境不能安全约束子进程，未启用上传或签名。";
+                else if(state.Find(state.SelectedTemplate)==null)status.Text="设置上传目标后，即可拖入文件。";
             }
             catch { Block("无法读取本地模板。未覆盖原文件、未启动任何任务。"); }
             RefreshControls();
@@ -175,19 +146,19 @@ namespace MinioDropLink
         {
             using(var dialog=new Form{Text="关闭 MinioDropLink",StartPosition=FormStartPosition.CenterParent,
                 FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false,
-                ClientSize=new Size(460,139)})
+                AutoScaleMode=AutoScaleMode.Dpi,AutoScaleDimensions=new SizeF(96,96),BackColor=MiniColors.Paper,ClientSize=new Size(398,187)})
             {
-                var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Padding=new Padding(12)};
-                layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.Absolute,36));
-                string taskNote=running!=null?"退出会停止上传或签名。":"退出后不保留本次任务和链接。";
-                layout.Controls.Add(new Label{Dock=DockStyle.Fill,Text="退出软件，还是转入后台？\r\n"+taskNote+
-                    " 转入后台会保留本次任务，你可以从托盘打开。\r\n会记住选择，可在窗口的「点击 × 时」修改。"},0,0);
-                var options=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft};
-                var cancel=Button("取消");cancel.DialogResult=DialogResult.Cancel;
-                var bg=Button("转入后台");bg.DialogResult=DialogResult.No;
-                var exit=Button("退出软件");exit.DialogResult=DialogResult.Yes;
-                options.Controls.AddRange(new Control[]{cancel,bg,exit});
-                layout.Controls.Add(options,0,1);dialog.Controls.Add(layout);dialog.CancelButton=cancel;
+                var layout=Grid(1,3);layout.Padding=new Padding(18,12,18,14);Rows(layout,38,-1,38);
+                Place(layout,TextLabel("退出，还是转入后台？",14,MiniColors.Ink,true),0,0);
+                string taskNote=running!=null?"退出会停止正在进行的上传或签名。":"退出后不保留本次任务。";
+                var note=TextLabel(taskNote+"\r\n选项会记住，以后可在设置中修改。",9,MiniColors.Muted);
+                Place(layout,note,0,1);
+                var options=Grid(4,1);Cols(options,-1,80,92,100);
+                var cancel=new MiniButton("取消"){DialogResult=DialogResult.Cancel,Margin=new Padding(4,0,4,0)};
+                var bg=new MiniButton("转入后台"){DialogResult=DialogResult.No,Primary=true,Margin=new Padding(5,0,0,0)};
+                var exit=new MiniButton("退出软件"){DialogResult=DialogResult.Yes,Margin=new Padding(4,0,4,0)};
+                Place(options,cancel,1,0);Place(options,exit,2,0);Place(options,bg,3,0);
+                Place(layout,options,0,2);dialog.Controls.Add(layout);dialog.CancelButton=cancel;dialog.ActiveControl=cancel;
                 var answer=dialog.ShowDialog(this);
                 if(answer==DialogResult.Yes)return ClosePreference.Exit;
                 if(answer==DialogResult.No)return ClosePreference.Background;
@@ -254,12 +225,16 @@ namespace MinioDropLink
         internal bool TrayIsVisible{get{return tray.Visible;}}
         internal int TaskCount{get{return jobs.Count;}}
 
-        static void AddSetting(TableLayoutPanel grid,int row,string name,Control value)
+        async void ChooseFiles()
         {
-            grid.RowStyles.Add(new RowStyle(SizeType.Absolute,31));
-            grid.Controls.Add(new Label{Dock=DockStyle.Fill,Text=name,TextAlign=ContentAlignment.MiddleLeft},0,row);
-            if(!(value is TableLayoutPanel))value.AccessibleName=name;
-            grid.Controls.Add(value,1,row);
+            try{CurrentProfile();}
+            catch(ArgumentException){ToggleSettings(true);status.Text="请先配置上传和下载地址、密钥及目标 Bucket。";return;}
+            using(var dialog=new OpenFileDialog{Title="选择要上传的文件",Multiselect=true,CheckFileExists=true})
+            {
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                int before=jobs.Count;
+                if(AddFiles(dialog.FileNames)&&workerSafe)await RunUploads(jobs.Skip(before).ToArray());
+            }
         }
 
         void RefreshTemplates(string selected)
@@ -269,7 +244,7 @@ namespace MinioDropLink
             foreach(var t in state.Templates)templates.Items.Add(t.Name);
             templates.Text=selected??"默认";
             var record=state.Find(templates.Text);if(record!=null)Fill(record.Profile.ToProfile());
-            pickingTemplate=false;
+            pickingTemplate=false;SetRoute();
         }
         void Fill(Profile p)
         {
@@ -302,10 +277,12 @@ namespace MinioDropLink
 
         void OnDragEnter(object sender,DragEventArgs e)
         {
-            e.Effect=running==null&&!writeFault&&e.Data!=null&&e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
+            e.Effect=workerSafe&&running==null&&!writeFault&&e.Data!=null&&e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
+            drop.Highlight(e.Effect==DragDropEffects.Copy);
         }
         async void AddDrop(object sender,DragEventArgs e)
         {
+            drop.Highlight(false);
             if(running!=null||writeFault||e.Data==null)return;
             int before=jobs.Count;
             if(AddFiles(e.Data.GetData(DataFormats.FileDrop) as string[]??new string[0])&&workerSafe)
@@ -316,7 +293,7 @@ namespace MinioDropLink
             if(writeFault||state==null)return false;
             Profile p;string name;
             try{p=CurrentProfile();name=TemplateBook.CheckedName(templates.Text);}
-            catch(ArgumentException e){status.Text=e.Message;return false;}
+            catch(ArgumentException e){status.Text=e.Message;ToggleSettings(true);return false;}
             var added=new List<UploadJob>();int rejected=0;
             foreach(string file in files)
             {
@@ -343,15 +320,16 @@ namespace MinioDropLink
             bool idle=running==null&&!writeFault;
             bool active=idle&&workerSafe;
             UploadJob j=Selected();
-            loadFiles.Enabled=save.Enabled=templates.Enabled=idle;
+            drop.Enabled=loadFiles.Enabled=idle&&workerSafe;
+            save.Enabled=templates.Enabled=idle;
+            emptyList.Visible=jobs.Count==0;
             closeBehavior.Enabled=state!=null&&!writeFault;
             start.Enabled=active&&state!=null&&jobs.Any(x=>x.Phase==JobPhase.Queued);
              signAgain.Enabled=active&&j!=null&&(j.Phase==JobPhase.Uploaded||j.Phase==JobPhase.Complete);
              copy.Enabled=idle&&j!=null&&j.Link!=null;
              stop.Enabled=running!=null&&!writeFault;
             foreach(var val in new[]{upload,download,bucket,prefix,access,secret})val.Enabled=idle;
-            activity.Visible=running!=null;
-            if(running==null){activity.MarqueeAnimationSpeed=0;meter.Text="";}
+            if(running==null){activity.Set(false);meter.Text=activity.IsComplete?"上传与签名已完成":"待命";}
         }
         void RefreshRow(UploadJob j)
         {
@@ -380,16 +358,15 @@ namespace MinioDropLink
         }
         void Busy(string label)
         {
-            meter.Text=label;activity.Style=ProgressBarStyle.Marquee;activity.MarqueeAnimationSpeed=25;
+            meter.Text=label;activity.Set(true);
         }
         void DisplayProgress(UploadJob j,McProgress data)
         {
             if(running==null||j.Phase!=JobPhase.Uploading)return;
-            activity.Style=ProgressBarStyle.Continuous;
-            activity.Value=Math.Min(100,(int)data.Percent);
+            activity.Set(true,Math.Max(0,Math.Min(1,(double)data.Percent/100d)));
             meter.Text=data.Counters+" · "+(data.Approximate?"约 ":"")+data.Percent.ToString("0.##")+"%"+
                 (String.IsNullOrEmpty(data.Speed)?"":" · "+data.Speed)+
-                (String.IsNullOrEmpty(data.Eta)?(data.Percent<100?" · mc 未提供 ETA":""):" · 预计剩余 "+data.Eta)+
+                (String.IsNullOrEmpty(data.Eta)?"":" · 剩余 "+data.Eta)+
                 (data.Percent>=100?" · 等待服务端确认":"");
         }
 
@@ -465,7 +442,7 @@ namespace MinioDropLink
             {
                 string link=await runner.Sign(p,j.ObjectKey,cancellation);
                 Advance(j,JobPhase.Complete,null);
-                j.Link=link;return link;
+                j.Link=link;activity.Confirmed();return link;
             }
             catch(OperationCanceledException){Advance(j,JobPhase.Uploaded,"签名已取消，文件已上传；可以仅重签。");return null;}
             catch(Exception e){Advance(j,JobPhase.Uploaded,e is McFailure?e.Message:"签名失败，可以仅重签。");return null;}

@@ -43,6 +43,7 @@ internal static class Smoke
         {
             StoragePaths.TestRoot=Path.Combine(temp,"protected-state");
             StoragePaths.Sweep();
+            if(args.Length==2&&args[0]=="--visual"){VisualMini(temp,args[1]);return 0;}
             if(args.Length==3&&args[0]=="--real")return RealClient(temp,args[1],args[2]);
             FakeClient(temp,args[0]);
             return 0;
@@ -147,6 +148,49 @@ internal static class Smoke
             }
         }
         Console.WriteLine("PASS: DPAPI named templates/migration, WinForms hide/show, first-close dismissal and remembered choice, true tray exit, empty jobs on reopen, numeric mc progress, failed upload, sign-only retry, cancellation and Windows child cleanup.");
+    }
+
+    static void VisualMini(string temp,string output)
+    {
+        System.Windows.Forms.Application.EnableVisualStyles();
+        System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
+        var book=TemplateStore.Load();
+        book.SaveNamed("示例模板",new Profile("https://lan.example.invalid","https://downloads.example.invalid","example-key","not-a-real-secret","field-media","surveys/2026"));
+        TemplateStore.Save(book);
+        Directory.CreateDirectory(output);
+        using(var window=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            window.Show();PumpMini();
+            Check(window.ClientSize.Width<=550&&window.ClientSize.Height<=650,"window became oversized at the runner DPI");
+            Check(window.TestDestination.Contains("field-media/surveys/2026"),"hidden settings do not identify destination");
+            CaptureMini(window,Path.Combine(output,"01-mini-home.png"));
+            window.TestToggleSettings(true);PumpMini();
+            Check(window.TestSettingsVisible,"settings panel did not fully open");
+            CaptureMini(window,Path.Combine(output,"02-mini-settings.png"));
+            window.TestToggleSettings(false);PumpMini();
+            Check(!window.TestSettingsVisible,"settings panel did not close");
+            var fixture=NewFixture(Path.Combine(temp,"样例航拍.mp4"),10*1024*1024);
+            window.PreviewUpload(fixture);PumpMini();
+            CaptureMini(window,Path.Combine(output,"03-mini-upload.png"));
+            window.PreviewSuccess();PumpMini();
+            CaptureMini(window,Path.Combine(output,"04-mini-complete.png"));
+        }
+        Console.WriteLine("PASS: compact real WinForms layout, target summary, settings drawer open/close and rendered upload/success states (synthetic job).");
+    }
+
+    static void PumpMini()
+    {
+        var t=Stopwatch.StartNew();
+        while(t.ElapsedMilliseconds<410){System.Windows.Forms.Application.DoEvents();Thread.Sleep(12);}
+    }
+    static void CaptureMini(MainWindow window,string path)
+    {
+        using(var bitmap=new System.Drawing.Bitmap(window.Width,window.Height))
+        {
+            window.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,bitmap.Width,bitmap.Height));
+            Check(bitmap.GetPixel(16,16).ToArgb()!=0,"window bitmap was empty");
+            bitmap.Save(path,System.Drawing.Imaging.ImageFormat.Png);
+        }
     }
 
     static int RealClient(string temp,string exe,string endpoint)
