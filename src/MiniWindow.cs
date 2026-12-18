@@ -582,9 +582,10 @@ namespace MinioDropLink
         [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref TestGuiThreadInfo result);
         [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
         internal void TestCloseHover(bool hover){closeButton.Highlight(hover);}
-        internal ContextMenuStrip TestShowTrayContext()
+        internal MiniTrayMenu TestTrayContext{get{return (MiniTrayMenu)appearanceTrayMenu;}}
+        internal void TestShowTrayContext()
         {
-            appearanceTrayMenu.Show(this,new Point(18,42));return appearanceTrayMenu;
+            appearanceTrayMenu.Show(this,new Point(18,42));
         }
         internal void TestFocusEdit(){Activate();templates.Focus();templates.SelectionStart=templates.TextLength;}
         internal string TestCaretEvidence()

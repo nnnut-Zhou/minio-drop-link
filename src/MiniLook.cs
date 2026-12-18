@@ -107,6 +107,43 @@ namespace MinioDropLink
         public override Color SeparatorLight{get{return MiniColors.Card;}}
     }
 
+    internal sealed class MiniTrayMenu:ContextMenuStrip
+    {
+        internal MiniTrayMenu()
+        {
+            ShowImageMargin=false;Padding=new Padding(5,4,5,4);MinimumSize=new Size(116,0);
+            Font=MiniColors.Font(MiniColors.Body);ForeColor=MiniColors.Ink;BackColor=MiniColors.Card;
+            Renderer=new InkCenteredTrayRenderer();
+        }
+#if TEST
+        internal bool TestKey(Keys keys){return ProcessDialogKey(keys);}
+#endif
+    }
+    internal sealed class InkCenteredTrayRenderer:ToolStripProfessionalRenderer
+    {
+        internal InkCenteredTrayRenderer():base(new MiniMenuPalette()){}
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            if(String.IsNullOrEmpty(e.Text))return;
+            using(var ink=new GraphicsPath())
+            {
+                // Center the visible glyphs, not the font's ascent/descent line box.
+                float em=e.TextFont.SizeInPoints*e.Graphics.DpiY/72f;
+                ink.AddString(e.Text,e.TextFont.FontFamily,(int)e.TextFont.Style,em,PointF.Empty,StringFormat.GenericTypographic);
+                var bounds=ink.GetBounds();
+                if(bounds.IsEmpty){base.OnRenderItemText(e);return;}
+                var state=e.Graphics.Save();
+                try
+                {
+                    e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+                    e.Graphics.TranslateTransform(e.TextRectangle.Left-bounds.Left,(e.Item.Height-bounds.Height)*.5f-bounds.Top);
+                    using(var brush=new SolidBrush(e.TextColor))e.Graphics.FillPath(brush,ink);
+                }
+                finally{e.Graphics.Restore(state);}
+            }
+        }
+    }
+
     internal static class MiniMotion
     {
         [DllImport("user32.dll")] static extern bool SystemParametersInfo(int a,int b,out int value,int f);

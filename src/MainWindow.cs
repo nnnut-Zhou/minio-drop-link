@@ -132,8 +132,7 @@ namespace MinioDropLink
             list.SelectedIndexChanged+=(s,e)=>RefreshControls();
             save.Click+=(s,e)=>SaveTemplate();
             var trayImage=MiniBrand.TrayIcon();tray.Icon=trayImage;
-            var trayMenu=new ContextMenuStrip{ShowImageMargin=false,Padding=new Padding(5,4,5,4),MinimumSize=new Size(116,0),Font=MiniColors.Font(MiniColors.Body),ForeColor=MiniColors.Ink,
-                BackColor=MiniColors.Card,Renderer=new ToolStripProfessionalRenderer(new MiniMenuPalette())};
+            var trayMenu=new MiniTrayMenu();
             trayMenu.Items.Add(new ToolStripMenuItem("退出",null,(s,e)=>ExitFromTray()){Padding=new Padding(8,5,8,5),AccessibleName="退出 MinioDropLink"});
             tray.ContextMenuStrip=trayMenu;appearanceTrayMenu=trayMenu;
             tray.DoubleClick+=(s,e)=>ShowFromTray();

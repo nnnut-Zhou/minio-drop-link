@@ -256,9 +256,7 @@ internal static class Smoke
             var closeImage=Path.Combine(output,"06-mini-close.png");
             window.PreviewCloseDialog(dialog=>CaptureMini(dialog,closeImage));
             Check(File.Exists(closeImage),"native first-close dialog was not captured");
-            var trayPopup=window.TestShowTrayContext();PumpMini();
-            Check(trayPopup.Visible&&trayPopup.Items.Count==1&&trayPopup.Items[0].Text=="退出","unexpected app-owned tray menu");
-            CaptureMini(trayPopup,Path.Combine(output,"28-tray-context.png"));trayPopup.Close();
+            VerifyTrayMenu(window,output,"light",100);
         }
         foreach(float scale in new[]{1.25f,1.5f})
         {
@@ -288,6 +286,22 @@ internal static class Smoke
             MiniMotion.TestAnimate=null;
         }
         VerifyDark(temp,output);
+        foreach(var theme in new[]{ThemePreference.Light,ThemePreference.Dark})
+        foreach(int scale in new[]{125,150})
+        using(var trayWindow=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            trayWindow.Show();trayWindow.TestTheme(theme);PumpMini();
+            VerifyTrayMenu(trayWindow,output,theme==ThemePreference.Dark?"dark":"light",scale);
+        }
+        using(var trayWindow=new MainWindow(true,()=>ClosePreference.Background))
+        {
+            trayWindow.Show();PumpMini();trayWindow.TestShowTrayContext();PumpMini();
+            trayWindow.TestTrayContext.TestKey(System.Windows.Forms.Keys.Down);
+            Check(trayWindow.TestTrayContext.Items[0].Selected,"Down did not select the native Exit row");
+            trayWindow.TestTrayContext.TestKey(System.Windows.Forms.Keys.Enter);PumpMini();
+            Check(trayWindow.IsDisposed,"Enter on the tray menu did not really exit");
+            Console.WriteLine("PASS: native tray menu Down, Escape and Enter navigation.");
+        }
         MainWindow.TestSystemDark=null;
         Console.WriteLine("PASS: aligned peer controls and surfaces, long filenames and multi-row queue, retry/close dialog, 125% and 150% simulated layout scale.");
         Console.WriteLine("PASS: compact real WinForms layout, target summary, settings drawer open/close and rendered upload/success states (synthetic job).");
@@ -321,6 +335,7 @@ internal static class Smoke
             var dialogPath=Path.Combine(output,"21-dark-close.png");
             window.PreviewCloseDialog(dialog=>CaptureMini(dialog,dialogPath));
             Check(File.Exists(dialogPath),"dark confirmation dialog was not rendered");
+            VerifyTrayMenu(window,output,"dark",100);
         }
         using(var reopened=new MainWindow(true,()=>ClosePreference.Exit))
         {
@@ -336,6 +351,78 @@ internal static class Smoke
         using(var light=new MainWindow(true,()=>ClosePreference.Exit))
         {light.Show();PumpMini();Check(!light.TestDark&&TemplateStore.Load().Theme==ThemePreference.Light,"light was not persisted");}
         Console.WriteLine("PASS: persisted System/Light/Dark, simulated Windows theme notification, native dark states, and aligned 150% layout.");
+    }
+
+    static void VerifyTrayMenu(MainWindow window,string output,string theme,int scale)
+    {
+        var menu=window.TestTrayContext;
+        var current=menu.Renderer;
+        var palette=MiniColors.Current;
+        if(scale!=100)
+        {
+            // This changes the actual native menu font and raster size, not the monitor DPI.
+            menu.Font=MiniColors.Font(MiniColors.Body*scale/100f);
+        }
+        System.Windows.Forms.Cursor.Position=window.PointToScreen(new System.Drawing.Point(0,0));
+        menu.Renderer=new System.Windows.Forms.ToolStripProfessionalRenderer(new MiniMenuPalette());
+        window.TestShowTrayContext();PumpMini();
+        Check(menu.Visible&&menu.Items.Count==1&&menu.Items[0].Text=="退出","unexpected app-owned tray menu");
+        var name="tray-"+theme+"-"+scale;
+        CaptureTrayInk(menu,output,name+"-before",palette.Ink,palette.Card,false);
+        menu.Close();
+        menu.Renderer=current;
+        window.TestShowTrayContext();PumpMini();
+        CaptureTrayInk(menu,output,name+"-after",palette.Ink,palette.Card,true);
+        menu.TestKey(System.Windows.Forms.Keys.Down);PumpMini();
+        Check(menu.Items[0].Selected,"keyboard Down did not focus the real Exit item");
+        CaptureTrayInk(menu,output,name+"-keyboard",palette.Ink,palette.Mint,true);
+        menu.TestKey(System.Windows.Forms.Keys.Escape);PumpMini();
+        Check(!menu.Visible&&!window.IsDisposed,"Escape must close only the native menu");
+        window.TestShowTrayContext();PumpMini();
+        var row=menu.Items[0].Bounds;
+        System.Windows.Forms.Cursor.Position=menu.PointToScreen(new System.Drawing.Point(row.Left+row.Width/2,row.Top+row.Height/2));
+        PumpMini();
+        Check(menu.Items[0].Selected,"cursor hover did not highlight the real Exit item");
+        CaptureTrayInk(menu,output,name+"-hover",palette.Ink,palette.Mint,true);
+        menu.Close();PumpMini();
+    }
+
+    static int ColorDistance(System.Drawing.Color a,System.Drawing.Color b)
+    {
+        return Math.Abs(a.R-b.R)+Math.Abs(a.G-b.G)+Math.Abs(a.B-b.B);
+    }
+
+    static void CaptureTrayInk(MiniTrayMenu menu,string output,string name,System.Drawing.Color ink,System.Drawing.Color background,bool centered)
+    {
+        using(var bitmap=new System.Drawing.Bitmap(menu.Width,menu.Height))
+        {
+            var row=menu.Items[0].Bounds;
+            bool desktop=false;
+            try
+            {
+                using(var g=System.Drawing.Graphics.FromImage(bitmap))
+                    g.CopyFromScreen(menu.PointToScreen(System.Drawing.Point.Empty),System.Drawing.Point.Empty,bitmap.Size);
+                desktop=ColorDistance(bitmap.GetPixel(row.Left+row.Width/2,row.Top+row.Height/2),background)<=36;
+            }
+            catch(System.ComponentModel.Win32Exception){}
+            if(!desktop)menu.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,bitmap.Width,bitmap.Height));
+            int top=bitmap.Height,bottom=-1;
+            int tolerance=ColorDistance(ink,background)*45/100;
+            for(int y=Math.Max(2,row.Top);y<Math.Min(bitmap.Height-2,row.Bottom);y++)
+            for(int x=Math.Max(5,row.Left+3);x<Math.Min(bitmap.Width-2,row.Left+row.Width/2);x++)
+            {
+                if(ColorDistance(bitmap.GetPixel(x,y),ink)>tolerance)continue;
+                top=Math.Min(top,y);bottom=Math.Max(bottom,y);
+            }
+            Check(bottom-top>=7,"could not isolate visible Exit glyphs in "+name);
+            int above=top,below=bitmap.Height-1-bottom;
+            int rowAbove=top-row.Top,rowBelow=row.Bottom-1-bottom;
+            Console.WriteLine("{0}: {1} pixels above/below popup text {2}/{3}; row {4}/{5}; ink y={6}..{7}",
+                name,desktop?"screen":"native paint",above,below,rowAbove,rowBelow,top,bottom);
+            bitmap.Save(Path.Combine(output,name+".png"),System.Drawing.Imaging.ImageFormat.Png);
+            Check(!centered||(Math.Abs(above-below)<=2&&Math.Abs(rowAbove-rowBelow)<=2),
+                "visible tray glyphs are not vertically centered: "+name);
+        }
     }
 
     static void PumpMini()
