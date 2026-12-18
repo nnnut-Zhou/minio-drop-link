@@ -364,12 +364,14 @@ internal static class Smoke
             menu.Font=MiniColors.Font(MiniColors.Body*scale/100f);
         }
         System.Windows.Forms.Cursor.Position=window.PointToScreen(new System.Drawing.Point(0,0));
+        menu.MinimumSize=new System.Drawing.Size(116,0);
         menu.Renderer=new System.Windows.Forms.ToolStripProfessionalRenderer(new MiniMenuPalette());
         window.TestShowTrayContext();PumpMini();
         Check(menu.Visible&&menu.Items.Count==1&&menu.Items[0].Text=="退出","unexpected app-owned tray menu");
         var name="tray-"+theme+"-"+scale;
         CaptureTrayInk(menu,output,name+"-before",palette.Ink,palette.Card,false);
         menu.Close();
+        menu.MinimumSize=System.Drawing.Size.Empty;
         menu.Renderer=current;
         window.TestShowTrayContext();PumpMini();
         CaptureTrayInk(menu,output,name+"-after",palette.Ink,palette.Card,true);
@@ -420,6 +422,14 @@ internal static class Smoke
             Console.WriteLine("{0}: {1} pixels above/below popup text {2}/{3}; row {4}/{5}; ink y={6}..{7}",
                 name,desktop?"screen":"native paint",above,below,rowAbove,rowBelow,top,bottom);
             bitmap.Save(Path.Combine(output,name+".png"),System.Drawing.Imaging.ImageFormat.Png);
+            if(centered&&background==MiniColors.Current.Mint)
+            {
+                int y=row.Top+row.Height/2;
+                int left=Enumerable.Range(0,bitmap.Width).First(x=>ColorDistance(bitmap.GetPixel(x,y),background)<=14);
+                int right=bitmap.Width-1-Enumerable.Range(0,bitmap.Width).Last(x=>ColorDistance(bitmap.GetPixel(x,y),background)<=14);
+                Console.WriteLine("{0}: highlight pixels from left/right edge {1}/{2}",name,left,right);
+                Check(Math.Abs(left-right)<=3,"highlight does not span the full tray item: "+name);
+            }
             Check(!centered||(Math.Abs(above-below)<=2&&Math.Abs(rowAbove-rowBelow)<=2),
                 "visible tray glyphs are not vertically centered: "+name);
         }

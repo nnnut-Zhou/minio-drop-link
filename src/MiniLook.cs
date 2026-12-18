@@ -111,7 +111,7 @@ namespace MinioDropLink
     {
         internal MiniTrayMenu()
         {
-            ShowImageMargin=false;Padding=new Padding(5,4,5,4);MinimumSize=new Size(116,0);
+            ShowImageMargin=false;Padding=new Padding(5,4,5,4);
             Font=MiniColors.Font(MiniColors.Body);ForeColor=MiniColors.Ink;BackColor=MiniColors.Card;
             Renderer=new InkCenteredTrayRenderer();
         }
