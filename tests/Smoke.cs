@@ -37,6 +37,8 @@ internal static class Smoke
         }
         if(args.Length==1&&args[0]=="--seed-installer-preferences")
         {
+            Check(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true","requires a disposable CI account");
+            StoragePaths.TestRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MinioDropLink");
             var preferences=TemplateStore.Load();preferences.Theme=ThemePreference.Dark;
             preferences.SaveNamed("测试模板",new Profile("https://local.example.invalid","https://signed.example.invalid","synthetic-key","synthetic-secret","sample-bucket",null));
             TemplateStore.Save(preferences);return 0;
@@ -200,6 +202,9 @@ internal static class Smoke
             Check(window.TestAlignedMain(),"main cards/actions lost their shared grid");
             Console.WriteLine(window.TestLayoutDescription);
             CaptureMini(window,Path.Combine(output,"01-mini-home.png"));
+            MiniMotion.TestAnimate=false;window.TestCloseHover(true);PumpMini();
+            CaptureMini(window,Path.Combine(output,"26-close-red-hover.png"));
+            window.TestCloseHover(false);MiniMotion.TestAnimate=null;
             window.TestDropHighlight(true);PumpMini();
             CaptureMini(window,Path.Combine(output,"07-mini-drag-hover.png"));
             window.TestDropHighlight(false);PumpMini();
@@ -220,6 +225,11 @@ internal static class Smoke
             Check(window.TestSettingsVisible,"settings panel did not fully open");
             Check(window.TestAlignedDrawer(),"settings inputs/actions lost their shared grid");
             Check(window.TestFieldInset,"native edit is not centered or overruns its frame");
+            window.TestFocusEdit();PumpMini();
+            string caret=window.TestCaretEvidence();
+            Console.WriteLine(caret);
+            Check(!caret.StartsWith("FAIL:"),"native caret did not fit its input row");
+            CaptureMini(window,Path.Combine(output,"27-settings-caret.png"));
             CaptureMini(window,Path.Combine(output,"02-mini-settings.png"));
             MiniMotion.TestAnimate=false;
             window.TestToggleSettings(false);
@@ -246,6 +256,9 @@ internal static class Smoke
             var closeImage=Path.Combine(output,"06-mini-close.png");
             window.PreviewCloseDialog(dialog=>CaptureMini(dialog,closeImage));
             Check(File.Exists(closeImage),"native first-close dialog was not captured");
+            var trayPopup=window.TestShowTrayContext();PumpMini();
+            Check(trayPopup.Visible&&trayPopup.Items.Count==1&&trayPopup.Items[0].Text=="退出","unexpected app-owned tray menu");
+            CaptureMini(trayPopup,Path.Combine(output,"28-tray-context.png"));trayPopup.Close();
         }
         foreach(float scale in new[]{1.25f,1.5f})
         {
@@ -330,12 +343,12 @@ internal static class Smoke
         var t=Stopwatch.StartNew();
         while(t.ElapsedMilliseconds<410){System.Windows.Forms.Application.DoEvents();Thread.Sleep(12);}
     }
-    static void CaptureMini(System.Windows.Forms.Form window,string path,System.Windows.Forms.Form floating=null)
+    static void CaptureMini(System.Windows.Forms.Control window,string path,System.Windows.Forms.Form floating=null)
     {
         using(var bitmap=new System.Drawing.Bitmap(window.Width,window.Height))
         {
             window.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,bitmap.Width,bitmap.Height));
-            Check(bitmap.GetPixel(16,16).ToArgb()!=0,"window bitmap was empty");
+            Check(bitmap.GetPixel(Math.Min(16,bitmap.Width-1),Math.Min(16,bitmap.Height-1)).ToArgb()!=0,"window bitmap was empty");
             if(floating!=null)
             {
                 var point=window.PointToClient(floating.Location);

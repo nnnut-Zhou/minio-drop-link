@@ -46,7 +46,12 @@ try {
     Add-Type -AssemblyName System.Drawing
     $icon=[Drawing.Icon]::ExtractAssociatedIcon($app)
     if (!$icon) { throw 'No icon in the installed application PE.' }
-    $icon.Dispose()
+    $pixels=$icon.ToBitmap()
+    try{
+        $brand=$pixels.GetPixel([int]($pixels.Width/4),[int]($pixels.Height/2))
+        if([Math]::Abs($brand.R-9)+[Math]::Abs($brand.G-106)+[Math]::Abs($brand.B-75) -gt 18) { throw 'Extracted PE icon is not the branded artwork.' }
+        "PASS: Windows extracted branded PE icon $($pixels.Width)x$($pixels.Height)."
+    } finally {$pixels.Dispose();$icon.Dispose()}
     & $smoke --seed-installer-preferences
     if($LASTEXITCODE -ne 0 -or !(Test-Path $state)){throw 'Could not seed fake current-user preferences.'}
     $profileHash=(Get-FileHash $state).Hash

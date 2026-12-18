@@ -570,6 +570,35 @@ namespace MinioDropLink
         internal string TestLayoutDescription {get{return "header="+settingsButton.Bounds+" viewport="+viewport.Bounds+" target="+targetPicker.Bounds+" progress="+activity.Bounds+" grid="+String.Join(", ",new Control[]{drop,queueCard,progressCard}.Select(x=>x.Bounds.ToString()));}}
         internal bool TestThreeCompleteRows {get{return list.Items.Count>=3&&list.GetItemRectangle(2).Bottom<=list.ClientSize.Height+1;}}
         internal void TestOpenUpload(){if(HasTemplate)drop.PerformClick();else setupButton.PerformClick();}
+        [StructLayout(LayoutKind.Sequential)]
+        struct TestRect { internal int Left,Top,Right,Bottom; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct TestGuiThreadInfo
+        {
+            internal uint Size,Flags;
+            internal IntPtr Active,Focus,Capture,Menu,MoveSize,Caret;
+            internal TestRect CaretRect;
+        }
+        [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref TestGuiThreadInfo result);
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+        internal void TestCloseHover(bool hover){closeButton.Highlight(hover);}
+        internal ContextMenuStrip TestShowTrayContext()
+        {
+            appearanceTrayMenu.Show(this,new Point(18,42));return appearanceTrayMenu;
+        }
+        internal void TestFocusEdit(){Activate();templates.Focus();templates.SelectionStart=templates.TextLength;}
+        internal string TestCaretEvidence()
+        {
+            var info=new TestGuiThreadInfo{Size=(uint)Marshal.SizeOf(typeof(TestGuiThreadInfo))};
+            if(!GetGUIThreadInfo(GetCurrentThreadId(),ref info)||info.Caret!=templates.Handle)
+                return "LIMIT: the runner's native desktop did not expose the focused edit caret.";
+            var r=info.CaretRect;
+            var caret=templates.RectangleToScreen(new Rectangle(r.Left,r.Top,Math.Max(1,r.Right-r.Left),r.Bottom-r.Top));
+            var frame=firstSetting.RectangleToScreen(firstSetting.ClientRectangle);
+            double delta=Math.Abs((caret.Top+caret.Bottom-frame.Top-frame.Bottom)/2d);
+            return (frame.Contains(caret)&&delta<=Logical(4)?"PASS: ":"FAIL: ")+"real caret "+caret+
+                "; input "+frame+"; vertical centers differ by "+delta+" px.";
+        }
         internal bool TestSetupOnly{get{return setupButton.Visible&&!drop.Visible&&!targetPicker.Visible;}}
         internal bool TestScrollSave()
         {drawer.ScrollControlIntoView(save);return drawer.AutoScrollPosition.Y<0&&drawer.RectangleToScreen(drawer.ClientRectangle).Contains(save.RectangleToScreen(save.ClientRectangle));}
