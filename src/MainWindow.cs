@@ -267,9 +267,9 @@ namespace MinioDropLink
             if(running==null||j.Phase!=JobPhase.Uploading)return;
             activity.Style=ProgressBarStyle.Continuous;
             activity.Value=Math.Min(100,(int)data.Percent);
-            meter.Text=data.Counters+" · "+data.Percent.ToString("0.##")+"%"+
+            meter.Text=data.Counters+" · "+(data.Approximate?"约 ":"")+data.Percent.ToString("0.##")+"%"+
                 (String.IsNullOrEmpty(data.Speed)?"":" · "+data.Speed)+
-                (String.IsNullOrEmpty(data.Eta)?"":" · 预计剩余 "+data.Eta)+
+                (String.IsNullOrEmpty(data.Eta)?(data.Percent<100?" · mc 未提供 ETA":""):" · 预计剩余 "+data.Eta)+
                 (data.Percent>=100?" · 等待服务端确认":"");
         }
 
@@ -341,6 +341,7 @@ namespace MinioDropLink
 
         async Task<string> SignJob(UploadJob j,Profile p,McRunner runner,CancellationToken cancellation)
         {
+            j.Link=null;
             Advance(j,JobPhase.Signing,null);Busy("正在签名（此步骤没有传输进度）…");
             try
             {

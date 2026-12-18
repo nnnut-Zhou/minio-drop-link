@@ -238,22 +238,39 @@ namespace MinioDropLink
     internal sealed class McProgress
     {
         public double Percent;
+        public bool Approximate;
         public string Counters, Speed, Eta;
         private static readonly Regex Ansi=new Regex(@"\x1B\[[0-?]*[ -/]*[@-~]",RegexOptions.CultureInvariant);
         private const string Unit=@"(?:[KMGTPE](?:i)?B|B)";
         private const string Qty=@"[0-9]+(?:\.[0-9]+)?";
         private const string Duration=@"(?:[0-9]+(?:\.[0-9]+)?(?:ns|µs|us|ms|s|m|h|d))+";
         private static readonly Regex Frame=new Regex(
-            @"(?<count>"+Qty+@"\s*"+Unit+@"\s*/\s*"+Qty+@"\s*"+Unit+@")\s*(?:\[[=> \-]*\]\s*)?(?<pct>"+Qty+@")%\s*(?:(?<speed>"+Qty+@"\s*"+Unit+@"/s)\s*)?(?<eta>"+Duration+@")?\s*$",
+            @"(?<count>(?<done>"+Qty+@")\s*(?<doneUnit>"+Unit+@")\s*/\s*(?<total>"+Qty+@")\s*(?<totalUnit>"+Unit+@"))\s*(?:\[[=> \-]*\]\s*)?(?:(?<pct>"+Qty+@")%\s*)?(?:(?<speed>"+Qty+@"\s*"+Unit+@"/s)\s*)?(?<eta>"+Duration+@")?\s*$",
             RegexOptions.CultureInvariant);
+        private static double Bytes(Group amount,Group unit)
+        {
+            double n;
+            if(!Double.TryParse(amount.Value,NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out n))return 0;
+            string u=unit.Value;
+            int exponent=u=="B"?0:"KMGTPE".IndexOf(u[0])+1;
+            return n*Math.Pow(u.Contains("i")?1024.0:1000.0,exponent);
+        }
         public static McProgress Parse(string line)
         {
             if(String.IsNullOrEmpty(line)||line.Length>4096)return null;
             Match match=Frame.Match(Ansi.Replace(line,""));
+            if(!match.Success)return null;
             double pc;
-            if(!match.Success||!Double.TryParse(match.Groups["pct"].Value,NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out pc)||pc<0||pc>100)return null;
-            return new McProgress{Percent=pc, Counters=match.Groups["count"].Value, Speed=match.Groups["speed"].Value,
-                Eta=pc>=100?"":match.Groups["eta"].Value};
+            bool approx=!match.Groups["pct"].Success;
+            if(approx)
+            {
+                double all=Bytes(match.Groups["total"],match.Groups["totalUnit"]);
+                if(all<=0)return null;
+                pc=Math.Min(100,100*Bytes(match.Groups["done"],match.Groups["doneUnit"])/all);
+            }
+            else if(!Double.TryParse(match.Groups["pct"].Value,NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out pc)||pc<0||pc>100)return null;
+            return new McProgress{Percent=pc,Approximate=approx,Counters=match.Groups["count"].Value,
+                Speed=match.Groups["speed"].Value,Eta=pc>=100?"":match.Groups["eta"].Value};
         }
     }
 

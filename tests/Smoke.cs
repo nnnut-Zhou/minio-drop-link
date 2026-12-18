@@ -74,6 +74,8 @@ internal static class Smoke
         Check(frames.Items.Any(x=>x.Percent==25&&x.Speed=="2.00 MiB/s"&&x.Eta=="1s"),"real CR-delimited progress transport");
         Check(frames.Items.Any(x=>x.Percent==100&&x.Eta==""),"terminal progress isn't server confirmation");
         Check(McProgress.Parse("error: some host, some key")==null,"non-numeric diagnostic parsed");
+        McProgress counted=McProgress.Parse("fixture : 512.00 KiB / 2.00 MiB 4.40 MiB/s");
+        Check(counted!=null&&counted.Approximate&&counted.Percent==25&&counted.Speed=="4.40 MiB/s"&&counted.Eta=="","missing optional upstream percentage/ETA");
 
         var recovered=WorkspaceStore.Load();var r=recovered.Jobs.Single();
         Check(r.Phase==JobPhase.Uncertain&&recovered.SelectedTemplate=="另一个模板"&&recovered.Templates.Count==2,"crash restoration and template");
@@ -137,9 +139,9 @@ internal static class Smoke
         var output=new ProgressLog();
         client.Upload(file,p,job.ObjectKey,job.Id,output,CancellationToken.None).GetAwaiter().GetResult();
         Check(output.Items.Any(q=>q.Percent>0&&q.Percent<100&&!String.IsNullOrEmpty(q.Speed)),"real pinned mc emitted no intermediate progress/speed");
-        Check(output.Items.Any(q=>q.Percent>0&&q.Percent<100&&!String.IsNullOrEmpty(q.Eta)),"real pinned mc emitted no intermediate ETA");
+        Check(output.Items.Any(q=>q.Approximate&&q.Percent>0&&q.Percent<100),"real pinned mc counters without native percent were not parsed");
         Check(client.IsCommitted(p,job.ObjectKey,job.Id,job.Length,CancellationToken.None).GetAwaiter().GetResult(),"real pinned mc couldn't verify object metadata");
-        Console.WriteLine("PASS: pinned Windows mc on loopback with throttled synthetic upload, live progress/speed/ETA through stdout, and remote task ID via HEAD.");
+        Console.WriteLine("PASS: pinned Windows mc on loopback with throttled synthetic upload, live counters and speed through redirected stdout, and remote task ID via HEAD.");
         return 0;
     }
 }
