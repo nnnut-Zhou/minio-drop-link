@@ -244,9 +244,9 @@ internal static class Smoke
                 MiniMotion.TestAnimate=null;
             }
         }
-        var left=new System.Drawing.Rectangle(-1200,60,780,360);
-        var clamped=MainWindow.FitInWorkArea(new System.Drawing.Rectangle(-600,300,60,100),left,new System.Drawing.Size(896,1104));
-        Check(left.Contains(clamped)&&clamped.Height==left.Height&&clamped.Width==left.Width,"negative-origin monitor work-area clamp failed");
+        var leftMonitor=new System.Drawing.Rectangle(-1200,60,780,360);
+        var clamped=MainWindow.FitInWorkArea(new System.Drawing.Rectangle(-600,300,60,100),leftMonitor,new System.Drawing.Size(896,1104));
+        Check(leftMonitor.Contains(clamped)&&clamped.Height==leftMonitor.Height&&clamped.Width==leftMonitor.Width,"negative-origin monitor work-area clamp failed");
         using(var small=new MainWindow(true,()=>ClosePreference.Exit))
         {
             small.TestWorkArea=new System.Drawing.Rectangle(30,40,772,370);
