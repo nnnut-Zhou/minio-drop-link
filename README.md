@@ -1,41 +1,53 @@
 # MinioDropLink
 
-Windows x64 小工具：从内网往 MinIO 上传文件，再用外网 S3 域名为同一个对象生成 **24 小时下载链接**。桶保持私有。
+[English](README.en.md) · [![Windows build](https://github.com/nnnut-Zhou/minio-drop-link/actions/workflows/windows-smoke.yml/badge.svg?branch=main)](https://github.com/nnnut-Zhou/minio-drop-link/actions/workflows/windows-smoke.yml) · [Apache-2.0](LICENSE)
 
-## 使用（v0.3.0 预览）
+**给 Windows 的轻量 MinIO 拖放工具。** 通过一个 S3 地址上传文件，用另一个 S3 地址为同一对象签出 **24 小时下载链接**。桶可以保持私有。
 
-1. 从发布包解压到普通文件夹，保留 `MinioDropLink.exe`、`MinioDropLink.exe.config` 和随包的 `mc.exe` 在一起。无需安装，不依赖 PATH，不在运行时下载工具。
-2. 点上传图标或目标栏，首次选用「设置上传目标」，填写内网上传地址（如 `https://storage.lan:9000`）、外网 HTTPS 签名地址（如 `https://files.example.com`）、访问密钥、秘密密钥、Bucket 和可选前缀。地址必须是同一套存储的两个 S3 API 入口，不是 MinIO Console，也不带 Bucket 或路径。保存为命名模板。首页目标栏显示当前模板和 Bucket/前缀，点击可切换。仅保存过的模板会用于上传。
-3. 拖入一个或多个文件，或点击上传图标选择，有保存过的目标就会自动排队上传。首次使用未加密的内网 HTTP 地址时，仍会先确认。上传成功才签名；窗口在前台时，本批完成后自动复制一次成功链接；后台不占用剪贴板，回来后可点任务行尾图标复制。某个文件失败时，其他文件继续处理。如果已上传但签名失败，点该行重试图标即可，不会重新上传。复制成功只显示短暂浮窗，不会在窗口里展开签名链接。
+[下载 Windows x64 便携预览版 v0.3.0](https://github.com/nnnut-Zhou/minio-drop-link/releases/tag/v0.3.0)
 
-外网 S3 入口需要能从本机访问，并保留签名请求的域名、路径和查询串。用同一套最小权限密钥：内网上传需要对象写入和正常的 multipart 操作（大文件），外网签名需要读/查询目标对象和定位桶。没有通过 TLS 的内网 HTTP 只在可信且获准的网络里使用；公网上必须 HTTPS，并验证证书。知道有效链接的人即可下载，不要公开转发。工具不会调整桶权限。
+| 浅色主界面 | 暗色上传中 |
+| --- | --- |
+| ![Windows 上浅色主题的上传入口和目标模板](docs/images/v0.3-home-light.png) | ![Windows 上暗色主题的任务列表、上传进度和传输速度](docs/images/v0.3-upload-dark.png) |
 
-设置里的「外观」默认跟随 Windows 的应用模式，也可固定为浅色或暗色。外观独立于上传模板，切换即保存；Windows 的文件选择器仍使用系统外观。
+<sub>v0.3.0 Windows 实际渲染截图，使用合成文件和示例模板。</sub>
 
-设置可命名成模板，保存多个入口组合并切换。旧版单套设置会迁成「默认」。改变模板不会切换本次窗口里已加入任务的目标。
+## 三步开始
 
-文件直接交给原版 `mc.exe`。界面显示 mc 输出的已传量、总量与速度；若没有原生百分比，就按这两项计数显示约百分比。无 ETA 时不估算。进度到 100% 仍需等服务端确认；签名阶段不显示上传速度。
+1. 从 [Release](https://github.com/nnnut-Zhou/minio-drop-link/releases/tag/v0.3.0) 下载 `MinioDropLink-v0.3.0-windows-x64.zip`，解压后运行 `MinioDropLink.exe`。把随包的 `mc.exe` 和 `MinioDropLink.exe.config` 留在同一目录。不需要安装或修改 PATH。
+2. 打开设置，填写**上传地址**、**下载链接使用的 HTTPS 地址**、访问密钥、Bucket 和可选对象前缀，命名后保存模板。用下表核对两种地址。
+3. 拖入文件，或点击上传图标选择文件。前台完成后会复制成功链接；后台不动剪贴板，返回窗口可点击文件行末的复制图标。
 
-需要继续上传但暂时不用窗口时，把关闭行为选成「转入后台」，双击 Windows 托盘图标重新打开。第一次按 × 可选「退出软件」「转入后台」或取消；选择会记住，可在设置的「点击 × 时」改为询问、退出或转入后台。右键托盘图标选择「退出」总是真正退出，并取消正在运行的 mc。没有开机自启，不是 Windows 服务。
+### 两个地址，指向同一套存储
 
-**退出后没有任务恢复。** 不保存队列或签名链接。上传成功但签名失败时，在这次窗口里可点该行的重试图标，不会再上传。如果上传中断，请按需退出或将文件重新加入，新的任务使用新对象键，不会覆盖或清理此前的对象，也没有断点续传。工具只接收文件，不递归上传目录；暂不支持 STS 会话凭据或含冒号的秘密密钥。
+| v0.3.0 字段 | 用途 | 示例 |
+| --- | --- | --- |
+| 内网上传地址 | 本机实际上传文件的 S3 API 入口 | `https://storage.example.invalid:9000` |
+| 外网 HTTPS 地址 | 生成下载链接时签名用的 S3 API 入口，接收方也要能访问它 | `https://files.example.invalid` |
 
-只有命名模板、关闭偏好和外观设置会持久化，模板凭据用当前 Windows 账号的 DPAPI 保护，不放进命令行或日志。临时 mc 配置只在执行期间使用，正常结束清理，异常退出后的遗留目录会在下次启动时尝试清理。
+两个地址都只填域名和端口，不带 Bucket 或路径，也不是 MinIO Console。下载端点需保留签名请求的域名、路径和查询串；生成链接后不能再替换域名。上传使用 HTTP 时，软件会先确认；只应在可信且获准的内网这么用。
 
-## 开发、测试与打包
+## 日常使用与边界
 
-构建需要 Windows x64、Visual Studio Build Tools（Roslyn）和 .NET Framework 4.8 Targeting Pack。运行发布包只用系统 .NET Framework 4.8/4.8.1，不需开发工具。
+- **失败不挡住其他文件。** 文件已上传但签名失败时，可点击该行重试签名，不会重新上传。上传结果未确认时不要假设远端什么都没留下。
+- **后台处理。** 将关闭行为设为「转入后台」可继续本次任务，双击托盘图标回到窗口。右键托盘「退出」会停止任务；重开不会恢复队列或链接。v0.3.0 是便携版，不注册登录启动。
+- **外观。** 默认跟随 Windows 的应用模式，可在「设置 → 外观」固定为浅色或暗色。
+- **保护凭据和链接。** 仅模板和偏好持久化，凭据由当前 Windows 用户的 DPAPI 保护。使用最小权限密钥；能拿到有效链接的人可在有效期内下载。
+- **适用范围。** 支持选择多个文件，不处理目录、不做断点续传，也暂不支持 STS 会话凭据。
+
+## 校验与开发
+
+用发布页配套的 `.sha256` 对照下载文件的 SHA-256：
+
+```powershell
+Get-FileHash .\MinioDropLink-v0.3.0-windows-x64.zip -Algorithm SHA256
+```
+
+构建需要 Windows x64、Visual Studio Build Tools 和 .NET Framework 4.8 Targeting Pack；运行便携包无需开发工具。打包另需 Go。
 
 ```powershell
 powershell -NoProfile -File .\scripts\build.ps1 -Test
-```
-
-测试运行假的本地 `mc.exe`，不访问网络：检查 Windows 参数与 Unicode、两套 DPAPI 模板及旧配置迁移、窗口隐藏/打开及退出行为、内外 alias、同对象签名、取消和临时目录清理。CI 也用官方固定版 mc 在本地回环的模拟 S3 验证实际进度和速度。Windows CI 也会核验极简界面、浅色/暗色选择及模拟系统通知、复制浮窗和模拟缩放。真实 MinIO 权限、反向代理和多 GB 文件仍要在获准环境验收。
-
-```powershell
 powershell -NoProfile -File .\scripts\package.ps1
 ```
 
-仓库维护者可在主分支的 GitHub Actions 手动运行「Windows build and smoke」，勾选「生成 Release 资产（暂存 1 天）」；工作流只暂存四个已核验的文件，不会创建 Release。
-
-打包另外需要 Go（与上游 `go.mod` 相容），只在构建机联网：下载官方固定版本的 `mc.exe` 并匹配固定 SHA-256，再打包同一提交的上游及 Go 依赖源码。发布时把应用 ZIP、对应源码 ZIP 和各自 SHA-256 一起提供；请勿只重新分发 `mc.exe` 或只发应用 ZIP。参见 [第三方说明](THIRD-PARTY-NOTICES.md)。
+Windows CI 用合成数据验证窗口和队列，并使用固定版官方 `mc` 连本地模拟 S3 测试上传进度。未替你的真实 MinIO 验证权限、代理或大文件。项目许可见 [LICENSE](LICENSE)；打包的 `mc` 按其自身许可分发，见[第三方说明](THIRD-PARTY-NOTICES.md)和 Release 中的对应源码。
