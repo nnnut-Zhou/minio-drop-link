@@ -258,17 +258,18 @@ internal static class Smoke
             Check(File.Exists(closeImage),"native first-close dialog was not captured");
             VerifyTrayMenu(window,output,"light",100);
         }
-        foreach(float scale in new[]{1.25f,1.5f})
+        foreach(float scale in new[]{1.25f,1.5f,2f})
         {
             using(var scaled=new MainWindow(true,()=>ClosePreference.Exit))
             {
                 scaled.TestVirtualDpi=(int)(96*scale);scaled.Scale(new System.Drawing.SizeF(scale,scale));scaled.Show();PumpMini();
                 Console.WriteLine("Simulated scale "+scale+": "+scaled.TestLayoutDescription);
                 Check(scaled.TestAlignedMain(),"main grid did not survive "+scale+"x simulated layout scale");
-                CaptureMini(scaled,Path.Combine(output,scale<1.4f?"10-mini-125-home.png":"11-mini-150-home.png"));
+                CaptureMini(scaled,Path.Combine(output,scale<1.4f?"10-mini-125-home.png":scale<1.7f?"11-mini-150-home.png":"29-mini-200-home.png"));
                 MiniMotion.TestAnimate=false;scaled.TestToggleSettings(true);PumpMini();
                 Check(scaled.TestAlignedDrawer(),"settings grid did not survive "+scale+"x simulated layout scale");
-                CaptureMini(scaled,Path.Combine(output,scale<1.4f?"08-mini-125-layout.png":"09-mini-150-layout.png"));
+                CaptureMini(scaled,Path.Combine(output,scale<1.4f?"08-mini-125-layout.png":scale<1.7f?"09-mini-150-layout.png":"30-mini-200-settings.png"));
+                if(scale==2f)Check(scaled.TestFieldInset,"native edit overruns its field at simulated 200%");
                 MiniMotion.TestAnimate=null;
             }
         }
@@ -285,6 +286,7 @@ internal static class Smoke
             CaptureMini(small,Path.Combine(output,"25-small-work-area-save.png"));
             MiniMotion.TestAnimate=null;
         }
+        VerifyResponsiveQueue(temp,output);
         VerifyDark(temp,output);
         foreach(var theme in new[]{ThemePreference.Light,ThemePreference.Dark})
         foreach(int scale in new[]{125,150})
@@ -303,8 +305,28 @@ internal static class Smoke
             Console.WriteLine("PASS: native tray menu Down, Escape and Enter navigation.");
         }
         MainWindow.TestSystemDark=null;
-        Console.WriteLine("PASS: aligned peer controls and surfaces, long filenames and multi-row queue, retry/close dialog, 125% and 150% simulated layout scale.");
+        Console.WriteLine("PASS: aligned peer controls and surfaces, long filenames and multi-row queue, retry/close dialog, 125%, 150% and 200% simulated layout scale.");
         Console.WriteLine("PASS: compact real WinForms layout, target summary, settings drawer open/close and rendered upload/success states (synthetic job).");
+    }
+
+    static void VerifyResponsiveQueue(string temp,string output)
+    {
+        var sample=NewFixture(Path.Combine(temp,"队列按钮缩放验证.bin"),16384);
+        using(var window=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            window.Show();PumpMini();
+            window.PreviewUpload(sample);PumpMini();
+            Check(window.TestQueueActionGeometry(false),"active row must not expose a copy/retry hit target");
+            window.PreviewSuccess();PumpMini();
+            foreach(int dpi in new[]{96,120,144,192,96})
+            {
+                window.TestPreviewDpi(dpi);PumpMini();
+                Check(window.TestQueueActionGeometry(true),"copy icon hit area drifted after layout scale "+dpi);
+            }
+            window.PreviewProblem();PumpMini();
+            Check(window.TestQueueActionGeometry(true)&&window.TestRowRetry,"retry must use the same hit target");
+        }
+        Console.WriteLine("PASS: existing queue keeps native row heights and exact copy/retry hit areas during simulated 100/125/150/200/100% layout changes.");
     }
 
     static void VerifyDark(string temp,string output)

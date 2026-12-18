@@ -131,13 +131,13 @@ namespace MinioDropLink
             queueCard=new MiniSurface{Borderless=true,Margin=new Padding(0,8,0,0),Padding=new Padding(7)};
             list.BorderStyle=BorderStyle.None;list.BackColor=MiniColors.Card;list.ForeColor=MiniColors.Ink;
             list.Font=MiniColors.Font(MiniColors.Body);list.Margin=new Padding(0);list.IntegralHeight=false;
-            list.HorizontalScrollbar=false;list.DrawMode=DrawMode.OwnerDrawVariable;
-            list.MeasureItem+=(s,e)=>e.ItemHeight=Math.Max(18,(int)(36*list.DeviceDpi/96f));
+            list.HorizontalScrollbar=false;list.DrawMode=DrawMode.OwnerDrawFixed;
+            list.ItemHeight=Logical(36);
             list.DrawItem+=PaintJob;list.HandleCreated+=(s,e)=>ThemeNative(list);
             list.MouseMove+=(s,e)=>{
-                int row=list.IndexFromPoint(e.Location);bool over=row>=0&&row<list.Items.Count&&e.X>=list.ClientSize.Width-42;
+                int row=list.IndexFromPoint(e.Location);
                 var job=row>=0&&row<list.Items.Count?list.Items[row] as UploadJob:null;
-                list.Cursor=over&&JobAction(job)!=null?Cursors.Hand:Cursors.Default;
+                list.Cursor=QueueActionAt(e.Location)==null?Cursors.Default:Cursors.Hand;
                 if(row==hotRow)return;
                 int previous=hotRow;hotRow=row;
                 if(previous>=0&&previous<list.Items.Count)list.Invalidate(list.GetItemRectangle(previous));
@@ -150,9 +150,8 @@ namespace MinioDropLink
             };
             list.MouseLeave+=(s,e)=>{int old=hotRow;hotRow=-1;if(old>=0&&old<list.Items.Count)list.Invalidate(list.GetItemRectangle(old));};
             list.MouseUp+=async(s,e)=>{
-                int row=list.IndexFromPoint(e.Location);
-                if(e.Button==MouseButtons.Left&&row>=0&&row<list.Items.Count&&e.X>=list.ClientSize.Width-42)
-                    await ActOnJob(list.Items[row] as UploadJob);
+                if(e.Button==MouseButtons.Left)
+                    await ActOnJob(QueueActionAt(e.Location));
             };
             list.KeyDown+=async(s,e)=>{
                 if(e.KeyCode!=Keys.Enter&&!(e.Control&&e.KeyCode==Keys.C&&JobAction(Selected())=="copy"))return;
@@ -196,6 +195,8 @@ namespace MinioDropLink
         void RefreshMini()
         {
             if(homeLayout==null||queueCard==null||progressCard==null||IsDisposed)return;
+            int rowHeight=Math.Min(255,Logical(36));
+            if(list.ItemHeight!=rowHeight)list.ItemHeight=rowHeight;
             int count=Math.Min(3,jobs.Count);
             bool configured=HasTemplate,live=running!=null,notice=!String.IsNullOrEmpty(status.Text);
             int queue=count==0?0:23+36*count;
@@ -239,6 +240,19 @@ namespace MinioDropLink
             if(j.Link!=null)return "copy";
             if(j.Phase==JobPhase.Uploaded&&workerSafe)return "retry";
             return null;
+        }
+        Rectangle QueueActionBounds(Rectangle row)
+        {
+            int edge=Logical(26);
+            return new Rectangle(row.Right-Logical(32),row.Top+(row.Height-edge)/2,edge,edge);
+        }
+        UploadJob QueueActionAt(Point point)
+        {
+            if(!list.ClientRectangle.Contains(point))return null;
+            int row=list.IndexFromPoint(point);
+            if(row<0||row>=list.Items.Count||!QueueActionBounds(list.GetItemRectangle(row)).Contains(point))return null;
+            var job=list.Items[row] as UploadJob;
+            return JobAction(job)==null?null:job;
         }
         async System.Threading.Tasks.Task ActOnJob(UploadJob job)
         {
@@ -465,7 +479,7 @@ namespace MinioDropLink
         void PaintJob(object sender,DrawItemEventArgs e)
         {
             if(e.Index<0||e.Index>=list.Items.Count)return;
-            var j=(UploadJob)list.Items[e.Index];var g=e.Graphics;float scale=list.DeviceDpi/96f;
+            var j=(UploadJob)list.Items[e.Index];var g=e.Graphics;float scale=Logical(96)/96f;
             bool selected=(e.State&DrawItemState.Selected)!=0,hovered=e.Index==hotRow;
             string action=JobAction(j);
             bool issue=j.Phase==JobPhase.Uncertain||j.Phase==JobPhase.SourceChanged||
@@ -477,8 +491,9 @@ namespace MinioDropLink
             if(selected||hovered)
                 MiniColors.Frame(g,new RectangleF(e.Bounds.Left,e.Bounds.Top+scale,e.Bounds.Width-1,e.Bounds.Height-2*scale),
                     MiniColors.Radius*scale,selected?MiniColors.Mint:MiniColors.Paper);
-            int x=e.Bounds.Left+(int)(8*scale), iconX=e.Bounds.Right-(int)(32*scale);
-            int right=glyph==null?e.Bounds.Right-(int)(7*scale):iconX;
+            var iconBox=QueueActionBounds(e.Bounds);
+            int x=e.Bounds.Left+(int)(8*scale);
+            int right=glyph==null?e.Bounds.Right-(int)(7*scale):iconBox.Left;
             int w=Math.Max(1,right-x-(int)(5*scale));
             using(var text=MiniColors.Font(MiniColors.Body))
             using(var small=MiniColors.Font(MiniColors.Caption))
@@ -496,8 +511,9 @@ namespace MinioDropLink
             }
             if(glyph!=null)
             {
-                if(action!=null)MiniColors.Frame(g,new RectangleF(iconX,e.Bounds.Top+5*scale,26*scale,26*scale),8*scale,selected?MiniColors.Card:MiniColors.Mint);
-                MiniColors.Icon(g,iconX+(int)(4*scale),e.Bounds.Top+(int)(9*scale),18*scale,glyph,accent);
+                if(action!=null)MiniColors.Frame(g,iconBox,8*scale,selected?MiniColors.Card:MiniColors.Mint);
+                var art=Rectangle.Inflate(iconBox,-Logical(4),-Logical(4));
+                MiniColors.Icon(g,art.X,art.Y,art.Width,glyph,accent);
             }
             if(selected&&(e.State&DrawItemState.Focus)!=0)ControlPaint.DrawFocusRectangle(g,Rectangle.Inflate(e.Bounds,-3,-2),MiniColors.Green,MiniColors.Mint);
         }
@@ -569,6 +585,23 @@ namespace MinioDropLink
         }
         internal string TestLayoutDescription {get{return "header="+settingsButton.Bounds+" viewport="+viewport.Bounds+" target="+targetPicker.Bounds+" progress="+activity.Bounds+" grid="+String.Join(", ",new Control[]{drop,queueCard,progressCard}.Select(x=>x.Bounds.ToString()));}}
         internal bool TestThreeCompleteRows {get{return list.Items.Count>=3&&list.GetItemRectangle(2).Bottom<=list.ClientSize.Height+1;}}
+        internal bool TestQueueActionGeometry(bool enabled)
+        {
+            var row=list.GetItemRectangle(0);var action=QueueActionBounds(row);
+            if(row.Height!=Logical(36)||!row.Contains(action)||!list.ClientRectangle.Contains(action))return false;
+            int y=action.Top+action.Height/2;
+            return (QueueActionAt(new Point(action.Left+1,y))!=null)==enabled&&
+                (QueueActionAt(new Point(action.Right-1,y))!=null)==enabled&&
+                QueueActionAt(new Point(action.Left-1,y))==null&&
+                QueueActionAt(new Point(action.Right,y))==null&&
+                QueueActionAt(new Point(action.Left+1,action.Top-1))==null&&
+                QueueActionAt(new Point(action.Left+1,action.Bottom))==null;
+        }
+        internal void TestPreviewDpi(int dpi)
+        {
+            TestVirtualDpi=dpi;
+            RefreshMini();ResizeMini(settingsOpen);PlacePages();Invalidate(true);
+        }
         internal void TestOpenUpload(){if(HasTemplate)drop.PerformClick();else setupButton.PerformClick();}
         [StructLayout(LayoutKind.Sequential)]
         struct TestRect { internal int Left,Top,Right,Bottom; }
