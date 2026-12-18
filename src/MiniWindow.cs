@@ -92,6 +92,8 @@ namespace MinioDropLink
             Place(outer,top,0,0);Place(outer,viewport,0,1);
             Controls.Add(outer);
             viewport.Resize+=(s,e)=>PlacePages();slideTimer.Tick+=(s,e)=>MoveDrawer();
+            Shown+=(s,e)=>PlacePages();
+            DpiChanged+=(s,e)=>BeginInvoke((Action)PlacePages);
             FormClosed+=(s,e)=>{slideTimer.Dispose();uiTips.Dispose();};
             PlacePages();
         }
@@ -321,7 +323,8 @@ namespace MinioDropLink
             var cards=new Control[]{drop,queueCard,progressCard};
             var buttons=new Control[]{copy,signAgain,stop,background};
             int width=cards[0].Width,left=cards[0].PointToScreen(Point.Empty).X;
-            return cards.All(x=>Math.Abs(width-x.Width)<=2&&Math.Abs(left-x.PointToScreen(Point.Empty).X)<=2)&&
+            return Math.Abs(width-viewport.ClientSize.Width)<=2&&
+                cards.All(x=>Math.Abs(width-x.Width)<=2&&Math.Abs(left-x.PointToScreen(Point.Empty).X)<=2)&&
                 buttons.All(x=>Math.Abs(x.Width-copy.Width)<=2&&Math.Abs(x.Height-copy.Height)<=2)&&
                 Math.Abs(left+width-(background.PointToScreen(Point.Empty).X+background.Width))<=2&&
                 Math.Abs(settingsButton.Height-closeButton.Height)<=2&&Math.Abs(settingsButton.Width-minimizeButton.Width)<=2;

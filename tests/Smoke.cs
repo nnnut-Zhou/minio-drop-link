@@ -213,6 +213,7 @@ internal static class Smoke
                 scaled.Scale(new System.Drawing.SizeF(scale,scale));scaled.Show();PumpMini();
                 Console.WriteLine("Simulated scale "+scale+": "+scaled.TestLayoutDescription);
                 Check(scaled.TestAlignedMain(),"main grid did not survive "+scale+"x simulated layout scale");
+                CaptureMini(scaled,Path.Combine(output,scale<1.4f?"10-mini-125-home.png":"11-mini-150-home.png"));
                 MiniMotion.TestAnimate=false;scaled.TestToggleSettings(true);PumpMini();
                 Check(scaled.TestAlignedDrawer(),"settings grid did not survive "+scale+"x simulated layout scale");
                 CaptureMini(scaled,Path.Combine(output,scale<1.4f?"08-mini-125-layout.png":"09-mini-150-layout.png"));
