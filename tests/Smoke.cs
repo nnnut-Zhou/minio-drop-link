@@ -169,7 +169,7 @@ internal static class Smoke
         using(var window=new MainWindow(true,()=>ClosePreference.Exit))
         {
             window.Show();PumpMini();
-            Check(window.ClientSize.Width<=550&&window.ClientSize.Height<=240,"idle window should have no reserved queue or progress area");
+            Check(window.ClientSize.Width<=550&&window.Height<=240,"idle window should have no reserved queue or progress area");
             Check(window.TestIconOnly&&!window.TestQueueVisible&&!window.TestLiveVisible,"idle view contains visible upload text, list, or progress");
             Check(window.TestDestination.Contains("field-media/surveys/2026"),"hidden settings do not identify destination");
             Check(window.TestAlignedMain(),"main cards/actions lost their shared grid");
@@ -204,6 +204,7 @@ internal static class Smoke
             var longName=NewFixture(Path.Combine(temp,"城南调查区 住宅周边正射影像 地块北侧 低空航拍拼接与校对 第二批成果_2026_12_18.zip"),16384);
             var next=NewFixture(Path.Combine(temp,"补充拍摄点位清单.csv"),32768);
             window.PreviewUpload(fixture,longName,next);PumpMini();
+            Check(window.Height<400,"batch window reserved blank space");
             Check(window.TaskCount==3&&window.TestQueueVisible&&window.TestLiveVisible,"preview queue lacks live upload rows");
             Check(window.TestThreeCompleteRows,"three preview rows should fit without clipping");
             CaptureMini(window,Path.Combine(output,"03-mini-upload.png"));
@@ -211,7 +212,7 @@ internal static class Smoke
             Check(window.TestRowCopy&&!window.TestLiveVisible,"copy must appear only on the completed row; hide transfer meter");
             CaptureMini(window,Path.Combine(output,"04-mini-complete.png"));
             window.PreviewToast();PumpMini();Check(window.TestToast,"copy feedback must float without a permanent label");
-            CaptureMini(window,Path.Combine(output,"12-mini-copy-toast.png"));
+            CaptureMini(window,Path.Combine(output,"12-mini-copy-toast.png"),window.PreviewToastWindow);
             PumpMini();PumpMini();PumpMini();PumpMini();Check(!window.TestToast,"copy toast did not fade away");
             window.PreviewProblem();PumpMini();
             Check(window.TestRowRetry&&!window.TestRowCopy&&!window.TestLiveVisible,"a signing failure should only offer sign retry");
@@ -243,12 +244,23 @@ internal static class Smoke
         var t=Stopwatch.StartNew();
         while(t.ElapsedMilliseconds<410){System.Windows.Forms.Application.DoEvents();Thread.Sleep(12);}
     }
-    static void CaptureMini(System.Windows.Forms.Form window,string path)
+    static void CaptureMini(System.Windows.Forms.Form window,string path,System.Windows.Forms.Form floating=null)
     {
         using(var bitmap=new System.Drawing.Bitmap(window.Width,window.Height))
         {
             window.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,bitmap.Width,bitmap.Height));
             Check(bitmap.GetPixel(16,16).ToArgb()!=0,"window bitmap was empty");
+            if(floating!=null)
+            {
+                var point=window.PointToClient(floating.Location);
+                using(var layer=new System.Drawing.Bitmap(floating.Width,floating.Height))
+                using(var g=System.Drawing.Graphics.FromImage(bitmap))
+                using(var clip=floating.Region.Clone())
+                {
+                    floating.DrawToBitmap(layer,new System.Drawing.Rectangle(0,0,layer.Width,layer.Height));
+                    clip.Translate(point.X,point.Y);g.SetClip(clip);g.DrawImageUnscaled(layer,point);
+                }
+            }
             bitmap.Save(path,System.Drawing.Imaging.ImageFormat.Png);
         }
     }

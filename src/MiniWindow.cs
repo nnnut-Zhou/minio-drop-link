@@ -68,7 +68,7 @@ namespace MinioDropLink
         {
             AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
             Font=MiniColors.Font(MiniColors.Body);FormBorderStyle=FormBorderStyle.None;MaximizeBox=false;MinimizeBox=true;ShowIcon=false;
-            MinimumSize=new Size(448,552);ClientSize=new Size(432,526);
+            MinimumSize=new Size(448,192);ClientSize=new Size(448,208);
             BackColor=MiniColors.Paper;ForeColor=MiniColors.Ink;
             var outer=Grid(1,2);outer.Padding=new Padding(16,12,16,16);Rows(outer,48,-1);
             var top=Grid(8,1);Cols(top,40,-1,32,8,32,8,32,0);
@@ -92,14 +92,15 @@ namespace MinioDropLink
             home=new Panel{BackColor=MiniColors.Paper,TabStop=false};
             drawer=new Panel{BackColor=MiniColors.Paper,TabStop=false,Enabled=false};
             viewport.Controls.Add(home);viewport.Controls.Add(drawer);drawer.BringToFront();
-            toast=new MiniToast();viewport.Controls.Add(toast);
+            toast=new MiniToast();
+            VisibleChanged+=(s,e)=>{if(!Visible&&toast.Visible)toast.Hide();};
             BuildHome();BuildDrawer();
             Place(outer,top,0,0);Place(outer,viewport,0,1);
             Controls.Add(outer);
             viewport.Resize+=(s,e)=>PlacePages();slideTimer.Tick+=(s,e)=>MoveDrawer();
             Shown+=(s,e)=>{RefreshMini();PlacePages();};
             DpiChanged+=(s,e)=>BeginInvoke((Action)(()=>{RefreshMini();PlacePages();}));
-            FormClosed+=(s,e)=>{slideTimer.Dispose();templateMenu.Dispose();uiTips.Dispose();};
+            FormClosed+=(s,e)=>{slideTimer.Dispose();toast.Dispose();templateMenu.Dispose();uiTips.Dispose();};
             PlacePages();
         }
         void BuildHome()
@@ -190,8 +191,8 @@ namespace MinioDropLink
         {
             if(!Visible||toast==null)return;
             int width=Logical(unavailable?158:91);
-            toast.Bounds=new Rectangle((viewport.Width-width)/2,Logical(33),width,Logical(30));
-            toast.ShowToast(unavailable?"暂时无法复制":"已复制",unavailable);
+            var position=viewport.PointToScreen(new Point(viewport.Width-width-Logical(14),Logical(39)));
+            toast.ShowToast(this,unavailable?"暂时无法复制":"已复制",unavailable,new Rectangle(position,new Size(width,Logical(30))));
         }
         string JobAction(UploadJob j)
         {
@@ -397,6 +398,7 @@ namespace MinioDropLink
         internal bool TestQueueVisible {get{return queueCard.Visible;}}
         internal bool TestLiveVisible {get{return progressCard.Visible&&activity.Visible;}}
         internal void PreviewToast(){FlashCopy();}
+        internal Form PreviewToastWindow {get{return toast;}}
         internal bool TestToast {get{return toast.Visible&&String.IsNullOrEmpty(status.Text);}}
         internal bool TestRowCopy {get{return JobAction(Selected())=="copy";}}
         internal bool TestRowRetry {get{return JobAction(Selected())=="retry";}}

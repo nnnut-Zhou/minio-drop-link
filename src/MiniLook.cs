@@ -188,38 +188,46 @@ namespace MinioDropLink
         protected override void Dispose(bool disposing){if(disposing)timer.Dispose();base.Dispose(disposing);}
     }
 
-    internal sealed class MiniToast : Control
+    internal sealed class MiniToast : Form
     {
         [DllImport("user32.dll")]static extern void NotifyWinEvent(uint kind,IntPtr window,int obj,int child);
         readonly Timer timer=new Timer{Interval=16};
         readonly Stopwatch clock=Stopwatch.StartNew();
         long began;
-        double alpha=1;
         int baseTop;
         bool animate,warning;
         internal MiniToast()
         {
-            SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.SupportsTransparentBackColor,true);
+            SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer,true);
             SetStyle(ControlStyles.Selectable,false);
-            TabStop=false;Visible=false;BackColor=Color.Transparent;AccessibleRole=AccessibleRole.Alert;
+            ShowInTaskbar=false;FormBorderStyle=FormBorderStyle.None;
+            StartPosition=FormStartPosition.Manual;TabStop=false;AccessibleRole=AccessibleRole.Alert;
             timer.Tick+=(s,e)=>UpdateToast();
         }
-        internal void ShowToast(string message,bool warn)
+        protected override bool ShowWithoutActivation{get{return true;}}
+        protected override CreateParams CreateParams
+        {get{var p=base.CreateParams;p.ExStyle|=0x08000000|0x00000080;return p;}}
+        internal void ShowToast(Form owner,string message,bool warn,Rectangle bounds)
         {
             Text=message;AccessibleName=message;warning=warn;animate=MiniMotion.Allowed;
-            baseTop=Top;began=clock.ElapsedMilliseconds;alpha=animate?0:1;
-            Visible=true;BringToFront();Invalidate();timer.Start();
+            BackColor=warning?Color.FromArgb(255,242,230):Color.FromArgb(220,244,230);
+            Bounds=bounds;baseTop=Top;began=clock.ElapsedMilliseconds;
+            using(var path=MiniColors.Shape(new RectangleF(0,0,Width,Height),(float)(Height*.43)))
+            {var old=Region;Region=new Region(path);if(old!=null)old.Dispose();}
+            Opacity=animate?0:1;
+            if(!Visible)Show(owner);
+            Invalidate();timer.Start();
             if(IsHandleCreated)NotifyWinEvent(0x8019,Handle,-4,0);
         }
         void UpdateToast()
         {
             long elapsed=clock.ElapsedMilliseconds-began;
-            if(elapsed>=1810){timer.Stop();Visible=false;return;}
+            if(elapsed>=1810){timer.Stop();Hide();return;}
             if(animate)
             {
-                alpha=elapsed<145?MiniMotion.Ease(elapsed/145d):elapsed>1630?Math.Max(0,(1810-elapsed)/180d):1;
+                double alpha=elapsed<145?MiniMotion.Ease(elapsed/145d):elapsed>1630?Math.Max(0,(1810-elapsed)/180d):1;
                 Top=baseTop+(int)Math.Round(5*(1-alpha));
-                Invalidate();
+                Opacity=alpha;
             }
         }
         protected override void WndProc(ref Message m)
@@ -229,14 +237,8 @@ namespace MinioDropLink
         }
         protected override void OnPaint(PaintEventArgs e)
         {
-            if(alpha<=0||Width<3||Height<3)return;
-            var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-            Color background=Parent==null?MiniColors.Paper:Parent.BackColor;
-            Color fill=MiniColors.Blend(background,warning?Color.FromArgb(255,242,230):Color.FromArgb(220,244,230),alpha);
-            var p=new RectangleF(1,1,Width-3,Height-3);
-            MiniColors.Frame(g,p,(float)(Height*.43),fill);
             using(var font=MiniColors.Font(MiniColors.Body,FontStyle.Bold))
-                TextRenderer.DrawText(g,Text,font,ClientRectangle,MiniColors.Blend(background,warning?MiniColors.Warn:MiniColors.Deep,alpha),
+                TextRenderer.DrawText(e.Graphics,Text,font,ClientRectangle,warning?MiniColors.Warn:MiniColors.Deep,
                     TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
         }
         protected override void Dispose(bool d){if(d)timer.Dispose();base.Dispose(d);}
