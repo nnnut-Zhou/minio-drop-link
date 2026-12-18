@@ -213,9 +213,10 @@ namespace MinioDropLink
             if(action=="copy")PutClipboard(job.Link);
             else if(action=="retry")await RunOne(job);
         }
-        void ShowTemplates()
+        void ShowTemplates(Control anchor=null)
         {
             if(running!=null||state==null||!HasTemplate){ToggleSettings(true);return;}
+            if(anchor==null)anchor=targetPicker;
             templateMenu.Items.Clear();
             foreach(var template in state.Templates)
             {
@@ -225,8 +226,8 @@ namespace MinioDropLink
                 item.Click+=(s,e)=>{templates.Text=record.Name;SwitchTemplate();};
                 templateMenu.Items.Add(item);
             }
-            templateMenu.Items.Add("管理模板",null,(s,e)=>ToggleSettings(true));
-            ColorMenu(templateMenu);templateMenu.Show(targetPicker,new Point(0,targetPicker.Height));
+            if(anchor==targetPicker)templateMenu.Items.Add("管理模板",null,(s,e)=>ToggleSettings(true));
+            ColorMenu(templateMenu);templateMenu.Show(anchor,new Point(0,anchor.Height));
         }
         void BuildDrawer()
         {
@@ -237,7 +238,7 @@ namespace MinioDropLink
             Place(head,settingsBack,0,0);var title=TextLabel("设置",MiniColors.Hero,MiniColors.Ink,true);Place(head,title,2,0);
             Place(grid,head,0,0);grid.SetColumnSpan(head,3);
             closeBehavior.Items.AddRange(new object[]{"询问","退出软件","转入后台"});
-            firstSetting=AddMiniSetting(grid,1,"模板名称",templates);
+            firstSetting=AddMiniSetting(grid,1,"模板名称",templates,true);
             AddMiniSetting(grid,2,"内网上传地址",upload);
             AddMiniSetting(grid,3,"外网 HTTPS 地址",download);
             AddMiniSetting(grid,4,"Access Key",access);
@@ -256,22 +257,29 @@ namespace MinioDropLink
             Place(grid,info,0,11);grid.SetColumnSpan(info,3);drawer.Controls.Add(grid);
             foreach(var field in new Control[]{templates,bucket,prefix,upload})field.TextChanged+=(s,e)=>SetRoute();
         }
-        static MiniSurface AddMiniSetting(TableLayoutPanel t,int row,string name,Control value)
+        MiniSurface AddMiniSetting(TableLayoutPanel t,int row,string name,Control value,bool templateEntry=false)
         {
             var label=TextLabel(name,MiniColors.Body,MiniColors.Muted);Place(t,label,0,row);
             value.AccessibleName=name;value.Font=MiniColors.Font(MiniColors.Body);value.ForeColor=MiniColors.Ink;
             value.BackColor=MiniColors.Card;
-            var field=new MiniSurface{Radius=MiniColors.Radius,Field=true,Padding=new Padding(10,5,10,2),Margin=new Padding(0,4,0,4)};
-            value.GotFocus+=(s,e)=>field.Invalidate();value.LostFocus+=(s,e)=>field.Invalidate();
+            var field=new MiniSurface{Radius=MiniColors.Radius,Field=true,Padding=new Padding(8,2,4,2),Margin=new Padding(0,4,0,4)};
+            value.GotFocus+=(sender,args)=>field.Invalidate();value.LostFocus+=(sender,args)=>field.Invalidate();
             if(value is TextBox)
             {
                 ((TextBox)value).BorderStyle=BorderStyle.None;
-                var center=Grid(1,1);center.BackColor=MiniColors.Card;
+                var center=Grid(templateEntry?2:1,1);center.BackColor=MiniColors.Card;
+                if(templateEntry)Cols(center,-1,23);
                 value.Anchor=AnchorStyles.Left|AnchorStyles.Right;value.Margin=new Padding(0);
-                center.Controls.Add(value,0,0);field.Controls.Add(center);
+                center.Controls.Add(value,0,0);
+                if(templateEntry)
+                {
+                    var pick=new MiniButton("从已有模板选择"){Glyph="more",Inset=true,Font=MiniColors.Font(MiniColors.Body)};
+                    pick.Click+=(sender,args)=>ShowTemplates(pick);Place(center,pick,1,0);
+                }
+                field.Controls.Add(center);
             }
-            else{StyleCombo((ComboBox)value);value.Dock=DockStyle.Top;field.Controls.Add(value);}
-            value.HandleCreated+=(s,e)=>ThemeNative(value);
+            else{value.Dock=DockStyle.Fill;field.Controls.Add(value);}
+            value.HandleCreated+=(sender,args)=>ThemeNative(value);
             Place(t,field,2,row);return field;
         }
         Form MiniChoice(string title,string detail,MiniButton[] actions)
@@ -396,18 +404,6 @@ namespace MinioDropLink
             try{SetWindowTheme(control.Handle,MiniColors.IsDark?"DarkMode_Explorer":null,null);}
             catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
         }
-        static void StyleCombo(ComboBox control)
-        {
-            control.FlatStyle=FlatStyle.Flat;control.DrawMode=DrawMode.OwnerDrawFixed;
-            control.DrawItem+=(sender,e)=>{
-                if(e.Index<0||e.Index>=control.Items.Count)return;
-                bool selected=(e.State&DrawItemState.Selected)!=0;
-                using(var b=new SolidBrush(selected?MiniColors.Mint:MiniColors.Card))e.Graphics.FillRectangle(b,e.Bounds);
-                TextRenderer.DrawText(e.Graphics,control.GetItemText(control.Items[e.Index]),control.Font,e.Bounds,
-                    MiniColors.Ink,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
-                if((e.State&DrawItemState.Focus)!=0)e.DrawFocusRectangle();
-            };
-        }
         void SetRoute()
         {
             if(targetPicker==null)return;
@@ -505,6 +501,7 @@ namespace MinioDropLink
                 Math.Abs(settingsButton.Height-closeButton.Height)<=2&&Math.Abs(settingsButton.Width-minimizeButton.Width)<=2;
         }
         internal bool TestDark{get{return MiniColors.IsDark&&BackColor==MiniColors.Dark.Paper;}}
+        internal bool TestThemeMenu(ThemePreference choice){return themePicker.PickForTest((int)choice);}
         internal void TestTheme(ThemePreference choice){themePicker.SelectedIndex=(int)choice;SaveTheme(choice);}
         internal void TestThemeBroadcast(){var message=Message.Create(Handle,0x001A,IntPtr.Zero,IntPtr.Zero);WndProc(ref message);}
         internal void PreviewSigningFailure(){PreviewProblem();}

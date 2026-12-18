@@ -252,7 +252,9 @@ internal static class Smoke
     {
         using(var window=new MainWindow(true,()=>ClosePreference.Exit))
         {
-            window.Show();PumpMini();window.TestTheme(ThemePreference.Dark);PumpMini();
+            window.Show();PumpMini();MiniMotion.TestAnimate=false;window.TestToggleSettings(true);PumpMini();
+            Check(window.TestThemeMenu(ThemePreference.Dark),"dark theme menu selection failed");
+            window.TestToggleSettings(false);MiniMotion.TestAnimate=null;PumpMini();
             Check(window.TestDark&&TemplateStore.Load().Theme==ThemePreference.Dark,"explicit dark was not persisted");
             CaptureMini(window,Path.Combine(output,"16-dark-home.png"));
             MiniMotion.TestAnimate=false;window.TestToggleSettings(true);PumpMini();

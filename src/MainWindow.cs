@@ -83,9 +83,9 @@ namespace MinioDropLink
     internal sealed partial class MainWindow : Form
     {
         readonly TextBox upload=NewBox(), download=NewBox(), access=NewBox(), secret=NewBox(), bucket=NewBox(), prefix=NewBox();
-        readonly ComboBox templates=new ComboBox{Dock=DockStyle.Fill,DropDownStyle=ComboBoxStyle.DropDown,MaxLength=40,AccessibleName="模板名称"};
-        readonly ComboBox themePicker=new ComboBox{Dock=DockStyle.Fill,DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="外观主题"};
-        readonly ComboBox closeBehavior=new ComboBox{Dock=DockStyle.Fill,DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="窗口关闭行为"};
+        readonly TextBox templates=new TextBox{Dock=DockStyle.Fill,MaxLength=40,AccessibleName="模板名称"};
+        readonly MiniSelect themePicker=new MiniSelect("外观主题");
+        readonly MiniSelect closeBehavior=new MiniSelect("窗口关闭行为");
         readonly Label status=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft};
         readonly Label meter=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft};
         readonly MiniButton drop=new MiniButton(""){AllowDrop=true,AccessibleName="上传文件：拖入或按回车选择"};
@@ -120,7 +120,6 @@ namespace MinioDropLink
             closeBehavior.SelectionChangeCommitted+=(sender,args)=>SaveCloseBehavior((ClosePreference)closeBehavior.SelectedIndex);
             themePicker.SelectionChangeCommitted+=(sender,args)=>SaveTheme((ThemePreference)themePicker.SelectedIndex);
             list.SelectedIndexChanged+=(s,e)=>RefreshControls();
-            templates.SelectionChangeCommitted+=(s,e)=>SwitchTemplate();
             save.Click+=(s,e)=>SaveTemplate();
             var trayImage=MiniBrand.TrayIcon();tray.Icon=trayImage;
             var trayMenu=new ContextMenuStrip{ShowImageMargin=false,Font=MiniColors.Font(MiniColors.Body),ForeColor=MiniColors.Ink,
@@ -245,8 +244,6 @@ namespace MinioDropLink
         void RefreshTemplates(string selected)
         {
             pickingTemplate=true;
-            templates.Items.Clear();
-            foreach(var t in state.Templates)templates.Items.Add(t.Name);
             templates.Text=selected??"默认";
             var record=state.Find(templates.Text);if(record!=null)Fill(record.Profile.ToProfile());
             pickingTemplate=false;SetRoute();

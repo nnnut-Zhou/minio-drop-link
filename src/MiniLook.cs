@@ -148,9 +148,9 @@ namespace MinioDropLink
         }
     }
 
-    internal sealed class MiniButton : Button
+    internal class MiniButton : Button
     {
-        internal bool Primary,Dashed,Hot,IconOnly,Quiet;
+        internal bool Primary,Dashed,Hot,IconOnly,Quiet,Inset;
         internal string Glyph,Subtitle;
         bool hover,down;
         double glow,from;
@@ -182,8 +182,8 @@ namespace MinioDropLink
             else if(down)fill=MiniColors.Blend(fill,MiniColors.Deep,0.14);
             Color text=Enabled?(Primary?MiniColors.Current.PrimaryText:MiniColors.Ink):MiniColors.Muted;
             var box=new RectangleF(1,1,r.Width-3,r.Height-3);
-            MiniColors.Frame(g,box,(Dashed?MiniColors.CardRadius:MiniColors.Radius)*s,Quiet?MiniColors.Blend(MiniColors.Paper,MiniColors.Mint,glow):fill,
-                Quiet||Primary&&Enabled?(Color?)null:MiniColors.Line);
+            MiniColors.Frame(g,box,(Dashed?MiniColors.CardRadius:MiniColors.Radius)*s,(Quiet||Inset)?MiniColors.Blend(Inset&&Parent!=null?Parent.BackColor:MiniColors.Paper,MiniColors.Mint,glow):fill,
+                Quiet||Inset||Primary&&Enabled?(Color?)null:MiniColors.Line);
             if(Dashed)
             {
                 using(var path=MiniColors.Shape(box,MiniColors.CardRadius*s))
@@ -218,6 +218,70 @@ namespace MinioDropLink
             if(Focused&&ShowFocusCues){var inner=Rectangle.Inflate(r,-(int)(5*s),-(int)(5*s));ControlPaint.DrawFocusRectangle(g,inner,text,fill);}
         }
         protected override void Dispose(bool disposing){if(disposing)timer.Dispose();base.Dispose(disposing);}
+    }
+
+    internal sealed class MiniSelect:MiniButton
+    {
+        internal readonly System.Collections.Generic.List<object> Items=new System.Collections.Generic.List<object>();
+        internal event EventHandler SelectionChangeCommitted;
+        readonly string label;
+        ContextMenuStrip choices;
+        int selected=-1;
+        internal MiniSelect(string name):base("")
+        {
+            label=name;Quiet=true;Inset=true;AccessibleRole=AccessibleRole.ButtonMenu;
+            AccessibleName=name;AccessibleDescription="按回车或向下键打开选项";
+        }
+        internal int SelectedIndex
+        {
+            get{return selected;}
+            set
+            {
+                selected=value>=0&&value<Items.Count?value:-1;
+                Text=selected<0?"":Convert.ToString(Items[selected]);
+                AccessibleName=label+(Text.Length==0?"":"："+Text);
+            }
+        }
+        protected override void OnClick(EventArgs e){base.OnClick(e);ShowChoices();}
+        protected override bool ProcessCmdKey(ref Message msg,Keys keys)
+        {
+            if(keys==Keys.Down||keys==Keys.Up||keys==(Keys.Alt|Keys.Down)){ShowChoices();return true;}
+            return base.ProcessCmdKey(ref msg,keys);
+        }
+        void ShowChoices()
+        {
+            if(!Enabled||Items.Count==0||choices!=null&&choices.Visible)return;
+            var menu=new ContextMenuStrip{ShowImageMargin=false,ShowCheckMargin=false,Font=Font,
+                BackColor=MiniColors.Card,ForeColor=MiniColors.Ink,Renderer=new ToolStripProfessionalRenderer(new MiniMenuPalette())};
+            for(int n=0;n<Items.Count;n++)
+            {
+                int index=n;
+                var item=new ToolStripMenuItem((n==selected?"✓  ":"    ")+Convert.ToString(Items[n]));
+                item.ForeColor=MiniColors.Ink;item.BackColor=MiniColors.Card;
+                item.Click+=(s,e)=>{SelectedIndex=index;var changed=SelectionChangeCommitted;if(changed!=null)changed(this,EventArgs.Empty);};
+                menu.Items.Add(item);
+            }
+            choices=menu;
+            menu.Closed+=(s,e)=>{
+                if(Object.ReferenceEquals(choices,menu))choices=null;
+                if(IsHandleCreated&&!IsDisposed)BeginInvoke((Action)(()=>menu.Dispose()));else menu.Dispose();
+            };
+            menu.Show(this,new Point(0,Height));
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if(disposing&&choices!=null){var menu=choices;choices=null;menu.Dispose();}
+            base.Dispose(disposing);
+        }
+#if TEST
+        internal bool PickForTest(int index)
+        {
+            ShowChoices();var menu=choices;
+            if(menu==null||!menu.Visible||index<0||index>=menu.Items.Count)return false;
+            menu.Items[index].PerformClick();if(menu.Visible)menu.Close();
+            return SelectedIndex==index;
+        }
+#endif
     }
 
     internal sealed class MiniToast : Form
