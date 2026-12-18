@@ -13,7 +13,7 @@ namespace MinioDropLink
     {
         Panel viewport,home,drawer;
         Label targetName,targetPath,emptyList;
-        MiniButton settingsButton,closeButton,minimizeButton;
+        MiniButton settingsButton,closeButton,minimizeButton,settingsBack;
         MiniSurface queueCard,progressCard;
         Control firstSetting,lastSetting;
         int hotRow=-1;
@@ -134,7 +134,8 @@ namespace MinioDropLink
             queueCard.Controls.Add(list);queueCard.Controls.Add(emptyList);emptyList.BringToFront();
             Place(layout,queueCard,0,3);
 
-            var buttons=Grid(7,1);Cols(buttons,98,8,98,8,98,8,98);
+            var buttons=Grid(7,1);Cols(buttons,-1,8,-1,8,-1,8,-1);
+            foreach(int col in new[]{0,2,4,6})buttons.ColumnStyles[col].Width=25;
             int n=0;
             foreach(var button in new[]{copy,signAgain,stop,background})
             {button.Margin=new Padding(0,6,0,6);Place(buttons,button,n,0);n+=2;}
@@ -163,8 +164,8 @@ namespace MinioDropLink
             var grid=Grid(3,11);Cols(grid,112,8,-1);
             Rows(grid,44,40,40,40,40,40,40,40,40,44,-1);
             var head=Grid(3,1);Cols(head,32,8,-1);
-            var back=IconButton("返回上传","back");back.Margin=new Padding(0,6,0,6);back.Click+=(s,e)=>ToggleSettings(false);
-            Place(head,back,0,0);var title=TextLabel("设置",MiniColors.Hero,MiniColors.Ink,true);Place(head,title,2,0);
+            settingsBack=IconButton("返回上传","back");settingsBack.Margin=new Padding(0,6,0,6);settingsBack.Click+=(s,e)=>ToggleSettings(false);
+            Place(head,settingsBack,0,0);var title=TextLabel("设置",MiniColors.Hero,MiniColors.Ink,true);Place(head,title,2,0);
             Place(grid,head,0,0);grid.SetColumnSpan(head,3);
             closeBehavior.Items.AddRange(new object[]{"询问","退出软件","转入后台"});
             firstSetting=AddMiniSetting(grid,1,"模板名称",templates);
@@ -295,7 +296,7 @@ namespace MinioDropLink
         void EndSlide()
         {
             slideTimer.Stop();PlacePages();drawer.Enabled=settingsOpen;home.Visible=!settingsOpen;
-            if(settingsOpen)templates.Focus();else settingsButton.Focus();
+            if(settingsOpen)settingsBack.Focus();else settingsButton.Focus();
         }
         void PlacePages()
         {
@@ -324,7 +325,7 @@ namespace MinioDropLink
                 Math.Abs(firstSetting.PointToScreen(Point.Empty).X-lastSetting.PointToScreen(Point.Empty).X)<=2&&
                 Math.Abs(lastSetting.PointToScreen(Point.Empty).X+lastSetting.Width-(save.PointToScreen(Point.Empty).X+save.Width))<=2;
         }
-        internal string TestLayoutDescription {get{return "header="+settingsButton.Bounds+" viewport="+viewport.Bounds+" target="+targetPath.Bounds+" progress="+activity.Bounds;}}
+        internal string TestLayoutDescription {get{return "header="+settingsButton.Bounds+" viewport="+viewport.Bounds+" target="+targetPath.Bounds+" progress="+activity.Bounds+" grid="+String.Join(", ",new Control[]{drop,queueCard,progressCard,copy,signAgain,stop,background}.Select(x=>x.Bounds.ToString()));}}
         internal void TestDropHighlight(bool value){drop.Highlight(value);}
         internal void TestToggleSettings(bool value){ToggleSettings(value);}
         internal bool TestSettingsVisible{get{return settingsOpen&&drawer.Visible&&!home.Visible;}}

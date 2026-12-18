@@ -210,6 +210,7 @@ internal static class Smoke
             using(var scaled=new MainWindow(true,()=>ClosePreference.Exit))
             {
                 scaled.Scale(new System.Drawing.SizeF(scale,scale));scaled.Show();PumpMini();
+                Console.WriteLine("Simulated scale "+scale+": "+scaled.TestLayoutDescription);
                 Check(scaled.TestAlignedMain(),"main grid did not survive "+scale+"x simulated layout scale");
                 MiniMotion.TestAnimate=false;scaled.TestToggleSettings(true);PumpMini();
                 Check(scaled.TestAlignedDrawer(),"settings grid did not survive "+scale+"x simulated layout scale");
