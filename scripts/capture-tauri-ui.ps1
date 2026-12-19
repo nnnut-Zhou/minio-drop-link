@@ -257,13 +257,18 @@ function Is-NativeVisibleRect($element) {
 function Current-ThemePicker { return Find-NativeUI $labelTheme ([Windows.Automation.ControlType]::List) }
 function Current-ThemeTrigger { return Find-NativeUI $labelTheme $null -Focusable }
 function Current-UpdateButton { return Find-NativeUI $labelUpdate ([Windows.Automation.ControlType]::Button) }
-function Open-NativeThemePicker([switch]$Enter) {
+function Open-NativeThemePicker([switch]$AccessiblyActivate) {
     $trigger = Wait-NativeUI { Current-ThemeTrigger } 'appearance button'
     Optional-ScrollNative $trigger
     $trigger.SetFocus()
     $null = Wait-NativeUI { Is-NativeFocus (Current-ThemeTrigger) } 'focus on appearance button'
     if (!(Is-NativeVisibleRect $trigger)) { throw 'Appearance button lies outside the native viewport after focusing.' }
-    if ($Enter) { Send-NativeKey '{ENTER}' } else { Send-NativeKey '{DOWN}' }
+    if ($AccessiblyActivate) {
+        $pattern = $trigger.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+        $pattern.Invoke()
+    } else {
+        Send-NativeKey '{DOWN}'
+    }
     $menu = Wait-NativeUI { Current-ThemePicker } 'appearance listbox'
     $null = Wait-NativeUI {
         (Is-NativeFocus (Find-NativeUI $labelSystem $null -within $menu)) -or
@@ -331,7 +336,7 @@ function Verify-NativeQA {
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies light and returns focus'
     Native-Frame '02-settings-light-native'
-    $picker = Open-NativeThemePicker
+    $picker = Open-NativeThemePicker -AccessiblyActivate
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelLight $null -within $picker) } 'reopen starts on selected light theme'
     Check-NativePickerGeometry $picker 'light'
     Native-Frame '03-theme-picker-light-native'
@@ -344,7 +349,7 @@ function Verify-NativeQA {
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies dark and returns focus'
     Native-Frame '04-settings-dark-native'
-    $picker = Open-NativeThemePicker -Enter
+    $picker = Open-NativeThemePicker -AccessiblyActivate
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelDark $null -within $picker) } 'reopen starts on selected dark theme'
     Check-NativePickerGeometry $picker 'dark'
     Native-Frame '05-theme-picker-dark-native'
