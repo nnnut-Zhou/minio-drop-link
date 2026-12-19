@@ -403,9 +403,6 @@ fn copy_completed_on_desktop(s:&AppState,window:impl FnOnce()->Option<WebviewWin
     }
     Ok(())
 }
-#[tauri::command] fn copy_finished_if_foreground(s:&AppState,window:WebviewWindow)->Answer<()>{
-    copy_completed_on_desktop(s,||Some(window))
-}
 fn hide(window:&WebviewWindow,app:&AppHandle){
     if let Some(i)=app.tray_by_id("main-tray"){let _=i.set_visible(true);}
     let _=window.hide();
@@ -551,7 +548,7 @@ pub fn run(){
     let explorer_listener=explorer_ipc::start().ok();
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_explorer_default,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,copy_contact_email,open_project,open_updates,pick_files,resolve_http,queue_state,stop_queue,history_recent,history_list,history_copy,history_check,check_link,read_bucket_limits,retry_sign,copy_link,copy_finished_if_foreground,request_close,resolve_close])
+        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_explorer_default,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,copy_contact_email,open_project,open_updates,pick_files,resolve_http,queue_state,stop_queue,history_recent,history_list,history_copy,history_check,check_link,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
         .setup(move |app|{
             let exe=std::env::current_exe()?;
             let sidecar=exe.with_file_name("mc.exe");
@@ -611,7 +608,7 @@ pub fn run(){
                         }
                         last=counts;
                     }
-                    let _=copy_completed_on_desktop(s,||watcher.get_webview_window("main"));
+                    let _=copy_completed_on_desktop(s.inner(),||watcher.get_webview_window("main"));
                 }
             })?;
             if !start {make_window(app.handle())?.show()?;}
