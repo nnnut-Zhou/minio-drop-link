@@ -247,12 +247,126 @@ namespace MinioDropLink
         protected override void Dispose(bool disposing){if(disposing)timer.Dispose();base.Dispose(disposing);}
     }
 
+    // The border/region is intentional: DWM rounding can be absent in VMs and on Windows 10.
+    internal static class MiniWindowEdge
+    {
+        internal static void Clip(Control control,int radius)
+        {
+            if(control.ClientSize.Width<4||control.ClientSize.Height<4)return;
+            using(var path=MiniColors.Shape(new RectangleF(0,0,control.ClientSize.Width,control.ClientSize.Height),radius))
+            {
+                var previous=control.Region;
+                control.Region=new Region(path);
+                if(previous!=null)previous.Dispose();
+            }
+        }
+        internal static Color Stroke {get{return MiniColors.Blend(MiniColors.Line,MiniColors.Muted,MiniColors.IsDark ? .35 : .44);}}
+        internal static void Draw(Graphics graphics,Rectangle area,int radius,int edge)
+        {
+            if(area.Width<=edge*2||area.Height<=edge*2)return;
+            var state=graphics.Save();
+            try
+            {
+                graphics.SmoothingMode=SmoothingMode.AntiAlias;
+                float inset=edge*.5f;
+                using(var path=MiniColors.Shape(new RectangleF(area.Left+inset,area.Top+inset,area.Width-edge,area.Height-edge),radius-inset))
+                using(var pen=new Pen(Stroke,edge))graphics.DrawPath(pen,path);
+            }
+            finally{graphics.Restore(state);}
+        }
+    }
+
+    internal sealed class MiniPickerPopup:ContextMenuStrip
+    {
+        int dpi=96;
+        internal int ScalePx(int n){return Math.Max(1,(int)Math.Round(n*dpi/96d));}
+        internal int Curve {get{return ScalePx(MiniColors.Radius);}}
+        internal MiniPickerPopup()
+        {
+            ShowImageMargin=false;ShowCheckMargin=false;DropShadowEnabled=false;
+            BackColor=MiniColors.Card;ForeColor=MiniColors.Ink;
+            Renderer=new PickerRenderer(this);
+        }
+        internal void AddOption(string label,bool selected,Action action)
+        {
+            var item=new ToolStripMenuItem(label){Checked=selected,AccessibleName=label,ShowShortcutKeys=false};
+            item.Click+=(s,e)=>action();Items.Add(item);
+        }
+        internal static Point PlacePopup(Rectangle anchor,Size size,Rectangle area,int gap)
+        {
+            int x=Math.Max(area.Left,Math.Min(anchor.Left,area.Right-size.Width));
+            int below=anchor.Bottom+gap,above=anchor.Top-gap-size.Height;
+            int y=below+size.Height<=area.Bottom?below:above>=area.Top?above:
+                Math.Max(area.Top,Math.Min(below,area.Bottom-size.Height));
+            return new Point(x,y);
+        }
+        internal void Open(Control source,Control alignment)
+        {
+            dpi=alignment.DeviceDpi;Font=alignment is MiniButton?alignment.Font:source.Font;
+            BackColor=MiniColors.Card;ForeColor=MiniColors.Ink;
+            var box=alignment.RectangleToScreen(alignment.ClientRectangle);
+            var area=Screen.FromRectangle(box).WorkingArea;
+            int pad=ScalePx(3),width=Math.Min(area.Width,Math.Max(ScalePx(138),box.Width));
+            Padding=new Padding(pad);
+            MinimumSize=new Size(width,0);MaximumSize=new Size(width,Math.Max(1,area.Height));
+            foreach(ToolStripItem item in Items)
+            {
+                item.ForeColor=MiniColors.Ink;
+                item.BackColor=MiniColors.Card;
+                item.AutoSize=false;
+                item.Size=new Size(Math.Max(1,width-pad*2),ScalePx(31));
+            }
+            var size=GetPreferredSize(Size.Empty);
+            size.Width=width;
+            var location=PlacePopup(box,size,area,ScalePx(4));
+            Show(source,source.PointToClient(location));
+        }
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);MiniWindowEdge.Clip(this,Curve);
+        }
+#if TEST
+        internal bool TestKey(Keys keys){return ProcessDialogKey(keys);}
+#endif
+        sealed class PickerRenderer:ToolStripProfessionalRenderer
+        {
+            readonly MiniPickerPopup popup;
+            internal PickerRenderer(MiniPickerPopup popup):base(new MiniMenuPalette()){this.popup=popup;RoundedEdges=false;}
+            protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+            {
+                using(var brush=new SolidBrush(MiniColors.Card))e.Graphics.FillRectangle(brush,e.AffectedBounds);
+            }
+            protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+            {MiniWindowEdge.Draw(e.Graphics,e.ToolStrip.ClientRectangle,popup.Curve,popup.ScalePx(1));}
+            protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+            {
+                var item=e.Item as ToolStripMenuItem;
+                if(item==null||!(item.Selected||item.Checked))return;
+                var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+                int a=popup.ScalePx(4),b=popup.ScalePx(2);
+                MiniColors.Frame(g,new RectangleF(a,b,Math.Max(1,item.Width-a*2),Math.Max(1,item.Height-b*2)),
+                    popup.ScalePx(7),item.Selected?MiniColors.Current.Hover:MiniColors.Mint);
+            }
+            protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e){}
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+            {
+                var item=e.Item as ToolStripMenuItem;
+                if(item==null||String.IsNullOrWhiteSpace(e.Text))return;
+                int left=popup.ScalePx(12),reserve=popup.ScalePx(30),icon=popup.ScalePx(14);
+                TextRenderer.DrawText(e.Graphics,e.Text,e.TextFont,new Rectangle(left,0,Math.Max(1,item.Width-left-reserve),item.Height),
+                    item.Enabled?MiniColors.Ink:MiniColors.Muted,TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis|
+                    TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
+                if(item.Checked)MiniColors.Icon(e.Graphics,item.Width-popup.ScalePx(13)-icon,(item.Height-icon)/2,icon,"check",MiniColors.Green);
+            }
+        }
+    }
+
     internal sealed class MiniSelect:MiniButton
     {
         internal readonly System.Collections.Generic.List<object> Items=new System.Collections.Generic.List<object>();
         internal event EventHandler SelectionChangeCommitted;
         readonly string label;
-        ContextMenuStrip choices;
+        MiniPickerPopup choices;
         int selected=-1;
         internal MiniSelect(string name):base("")
         {
@@ -278,22 +392,19 @@ namespace MinioDropLink
         void ShowChoices()
         {
             if(!Enabled||Items.Count==0||choices!=null&&choices.Visible)return;
-            var menu=new ContextMenuStrip{ShowImageMargin=false,ShowCheckMargin=false,Font=Font,
-                BackColor=MiniColors.Card,ForeColor=MiniColors.Ink,Renderer=new ToolStripProfessionalRenderer(new MiniMenuPalette())};
+            var menu=new MiniPickerPopup();
             for(int n=0;n<Items.Count;n++)
             {
                 int index=n;
-                var item=new ToolStripMenuItem((n==selected?"✓  ":"    ")+Convert.ToString(Items[n]));
-                item.ForeColor=MiniColors.Ink;item.BackColor=MiniColors.Card;
-                item.Click+=(s,e)=>{SelectedIndex=index;var changed=SelectionChangeCommitted;if(changed!=null)changed(this,EventArgs.Empty);};
-                menu.Items.Add(item);
+                menu.AddOption(Convert.ToString(Items[n]),n==selected,
+                    ()=>{SelectedIndex=index;var changed=SelectionChangeCommitted;if(changed!=null)changed(this,EventArgs.Empty);});
             }
             choices=menu;
             menu.Closed+=(s,e)=>{
                 if(Object.ReferenceEquals(choices,menu))choices=null;
                 if(IsHandleCreated&&!IsDisposed)BeginInvoke((Action)(()=>menu.Dispose()));else menu.Dispose();
             };
-            menu.Show(this,new Point(0,Height));
+            menu.Open(this,Parent??this);
         }
         protected override void Dispose(bool disposing)
         {
@@ -301,6 +412,7 @@ namespace MinioDropLink
             base.Dispose(disposing);
         }
 #if TEST
+        internal MiniPickerPopup PopupForTest(){ShowChoices();return choices;}
         internal bool PickForTest(int index)
         {
             ShowChoices();var menu=choices;

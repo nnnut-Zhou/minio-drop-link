@@ -21,7 +21,8 @@ namespace MinioDropLink
         internal int TestVirtualDpi;
 #endif
         TableLayoutPanel homeLayout;
-        ContextMenuStrip templateMenu,appearanceTrayMenu;
+        MiniPickerPopup templateMenu;
+        ContextMenuStrip appearanceTrayMenu;
         Form appearanceDialog;
         bool appearanceQueued;
         MiniToast toast;
@@ -44,7 +45,6 @@ namespace MinioDropLink
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            try{int rounded=2;DwmSetWindowAttribute(Handle,33,ref rounded,4);}catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
             ApplyWindowFrame(this);
         }
         protected override bool ProcessCmdKey(ref Message msg,Keys keys)
@@ -83,6 +83,10 @@ namespace MinioDropLink
             ClientSize=new Size(448,208);
             BackColor=MiniColors.Paper;ForeColor=MiniColors.Ink;
             var outer=Grid(1,2);outer.Padding=new Padding(16,12,16,16);Rows(outer,48,-1);
+            Action updateEdge=()=>{MiniWindowEdge.Clip(this,Logical(14));outer.Invalidate();};
+            HandleCreated+=(s,e)=>updateEdge();
+            ClientSizeChanged+=(s,e)=>updateEdge();
+            outer.Paint+=(s,e)=>MiniWindowEdge.Draw(e.Graphics,outer.ClientRectangle,Logical(14),Logical(1));
             var top=Grid(8,1);Cols(top,40,-1,32,8,32,8,32,0);
             top.MouseDown+=CaptionDrag;
             var mark=new Panel{Margin=new Padding(0,8,8,8)};
@@ -109,7 +113,7 @@ namespace MinioDropLink
             viewport.Resize+=(s,e)=>PlacePages();slideTimer.Tick+=(s,e)=>MoveDrawer();
             Shown+=(s,e)=>{RefreshMini();PlacePages();};
             Activated+=(s,e)=>ApplyAppearance();
-            DpiChanged+=(s,e)=>BeginInvoke((Action)(()=>{RefreshMini();ResizeMini(settingsOpen);PlacePages();Invalidate(true);}));
+            DpiChanged+=(s,e)=>BeginInvoke((Action)(()=>{RefreshMini();ResizeMini(settingsOpen);PlacePages();updateEdge();Invalidate(true);}));
             ResizeEnd+=(s,e)=>{ResizeMini(settingsOpen);if(toast.Visible)toast.Hide();};
             FormClosed+=(s,e)=>{slideTimer.Dispose();toast.Dispose();templateMenu.Dispose();uiTips.Dispose();};
             PlacePages();
@@ -118,8 +122,7 @@ namespace MinioDropLink
         {
             homeLayout=Grid(1,5);Rows(homeLayout,30,96,0,0,0);
             targetPicker=new MiniButton(""){Quiet=true,AccessibleName="切换上传模板"};
-            templateMenu=new ContextMenuStrip{ShowImageMargin=false,Font=MiniColors.Font(MiniColors.Body),
-                Renderer=new ToolStripProfessionalRenderer(new MiniMenuPalette()),BackColor=MiniColors.Card,ForeColor=MiniColors.Ink};
+            templateMenu=new MiniPickerPopup();
             targetPicker.Click+=(sender,args)=>ShowTemplates();
             Place(homeLayout,targetPicker,0,0);
             drop.Dashed=true;drop.IconOnly=true;drop.Margin=new Padding(0,4,0,0);
@@ -260,7 +263,7 @@ namespace MinioDropLink
             if(action=="copy")PutClipboard(job.Link);
             else if(action=="retry")await RunOne(job);
         }
-        void ShowTemplates(Control anchor=null)
+        void ShowTemplates(Control anchor=null,Control alignment=null)
         {
             if(running!=null||state==null||!HasTemplate){ToggleSettings(true);return;}
             if(anchor==null)anchor=targetPicker;
@@ -269,12 +272,11 @@ namespace MinioDropLink
             {
                 var record=template;
                 var p=record.Profile.ToProfile();
-                var item=new ToolStripMenuItem(record.Name+"  ·  "+p.Bucket){Checked=String.Equals(state.SelectedTemplate,record.Name,StringComparison.OrdinalIgnoreCase)};
-                item.Click+=(s,e)=>{templates.Text=record.Name;SwitchTemplate();};
-                templateMenu.Items.Add(item);
+                templateMenu.AddOption(record.Name+"  ·  "+p.Bucket,String.Equals(state.SelectedTemplate,record.Name,StringComparison.OrdinalIgnoreCase),
+                    ()=>{templates.Text=record.Name;SwitchTemplate();});
             }
-            if(anchor==targetPicker)templateMenu.Items.Add("管理模板",null,(s,e)=>ToggleSettings(true));
-            ColorMenu(templateMenu);templateMenu.Show(anchor,new Point(0,anchor.Height));
+            if(anchor==targetPicker)templateMenu.AddOption("管理模板",false,()=>ToggleSettings(true));
+            templateMenu.Open(anchor,alignment??anchor);
         }
         void BuildDrawer()
         {
@@ -325,7 +327,7 @@ namespace MinioDropLink
                 if(templateEntry)
                 {
                     pick=new MiniButton("从已有模板选择"){Glyph="more",Inset=true,Font=MiniColors.Font(MiniColors.Body)};
-                    pick.Click+=(sender,args)=>ShowTemplates(pick);center.Controls.Add(pick);
+                    pick.Click+=(sender,args)=>ShowTemplates(pick,field);center.Controls.Add(pick);
                 }
                 center.Controls.Add(value);
                 center.Layout+=(sender,args)=>{
@@ -346,11 +348,15 @@ namespace MinioDropLink
             var dialog=new Form{Text="MinioDropLink",StartPosition=FormStartPosition.CenterParent,
                 FormBorderStyle=FormBorderStyle.None,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false,
                 AutoScaleMode=AutoScaleMode.Dpi,AutoScaleDimensions=new SizeF(96,96),BackColor=MiniColors.Paper,ClientSize=new Size(416,186)};
-            dialog.HandleCreated+=(sender,args)=>{try{int rounded=2;DwmSetWindowAttribute(dialog.Handle,33,ref rounded,4);}
-                catch(DllNotFoundException){}catch(EntryPointNotFoundException){}};
+            Action updateEdge=()=>MiniWindowEdge.Clip(dialog,Math.Max(1,(int)Math.Round(14*dialog.DeviceDpi/96d)));
+            dialog.HandleCreated+=(sender,args)=>updateEdge();
+            dialog.ClientSizeChanged+=(sender,args)=>updateEdge();
+            dialog.DpiChanged+=(sender,args)=>updateEdge();
             dialog.Shown+=(sender,args)=>{appearanceDialog=dialog;ApplyWindowFrame(dialog);};
             dialog.FormClosed+=(sender,args)=>{if(Object.ReferenceEquals(appearanceDialog,dialog))appearanceDialog=null;};
-            var surface=new MiniSurface{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,16)};
+            var surface=new Panel{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,16),BackColor=MiniColors.Card};
+            surface.Paint+=(s,e)=>MiniWindowEdge.Draw(e.Graphics,surface.ClientRectangle,
+                Math.Max(1,(int)Math.Round(14*dialog.DeviceDpi/96d)),Math.Max(1,(int)Math.Round(dialog.DeviceDpi/96d)));
             var layout=Grid(1,3);layout.BackColor=MiniColors.Card;Rows(layout,44,-1,40);
             var header=Grid(3,1);header.BackColor=MiniColors.Card;Cols(header,-1,8,32);
             var heading=TextLabel(title,MiniColors.Hero,MiniColors.Ink,true);
@@ -566,6 +572,20 @@ namespace MinioDropLink
         }
         internal bool TestDark{get{return MiniColors.IsDark&&BackColor==MiniColors.Dark.Paper;}}
         internal bool TestThemeMenu(ThemePreference choice){return themePicker.PickForTest((int)choice);}
+        internal MiniPickerPopup TestPicker(int index)
+        {
+            if(index==3){ShowTemplates();return templateMenu;}
+            var select=index==0?themePicker:index==1?closeBehavior:startupPicker;
+            drawer.ScrollControlIntoView(select);
+            if(index==2)select.Enabled=true; // Display the installed-only picker with synthetic settings.
+            return select.PopupForTest();
+        }
+        internal Rectangle TestPickerAnchor(int index)
+        {
+            Control select=index==0?themePicker:index==1?closeBehavior:index==2?startupPicker:targetPicker;
+            Control a=index==3?select:select.Parent;
+            return a.RectangleToScreen(a.ClientRectangle);
+        }
         internal void TestTheme(ThemePreference choice){themePicker.SelectedIndex=(int)choice;SaveTheme(choice);}
         internal void TestThemeBroadcast(){var message=Message.Create(Handle,0x001A,IntPtr.Zero,IntPtr.Zero);WndProc(ref message);}
         internal void PreviewSigningFailure(){PreviewProblem();}

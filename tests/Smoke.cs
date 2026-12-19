@@ -288,6 +288,7 @@ internal static class Smoke
         }
         VerifyResponsiveQueue(temp,output);
         VerifyDark(temp,output);
+        VerifyUnifiedPickers(output);
         foreach(var theme in new[]{ThemePreference.Light,ThemePreference.Dark})
         foreach(int scale in new[]{125,150})
         using(var trayWindow=new MainWindow(true,()=>ClosePreference.Exit))
@@ -307,6 +308,71 @@ internal static class Smoke
         MainWindow.TestSystemDark=null;
         Console.WriteLine("PASS: aligned peer controls and surfaces, long filenames and multi-row queue, retry/close dialog, 125%, 150% and 200% simulated layout scale.");
         Console.WriteLine("PASS: compact real WinForms layout, target summary, settings drawer open/close and rendered upload/success states (synthetic job).");
+    }
+
+    static void VerifyUnifiedPickers(string output)
+    {
+        var anchorAtEdge=new System.Drawing.Rectangle(-350,320,142,31);
+        var screen=new System.Drawing.Rectangle(-700,40,400,310);
+        var atEdge=MiniPickerPopup.PlacePopup(anchorAtEdge,new System.Drawing.Size(142,108),screen,4);
+        Check(atEdge.X==-442&&atEdge.Y==208,"picker must open above and clamp left on negative-origin monitors");
+        foreach(var theme in new[]{ThemePreference.Light,ThemePreference.Dark})
+        foreach(int percent in new[]{100,150})
+        using(var window=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            window.TestVirtualDpi=96*percent/100;
+            if(percent!=100)window.Scale(new System.Drawing.SizeF(1.5f,1.5f));
+            window.Show();window.TestTheme(theme);PumpMini();
+            Check(!window.Region.IsVisible(0,0)&&window.Region.IsVisible(window.ClientSize.Width/2,3),"normal window not clipped to rounded perimeter");
+            string prefix=(theme==ThemePreference.Dark?"dark":"light")+"-"+percent;
+            SavePicker(window,3,output,prefix+"-target");
+            MiniMotion.TestAnimate=false;window.TestToggleSettings(true);PumpMini();
+            Check(!window.Region.IsVisible(0,0)&&window.Region.IsVisible(window.ClientSize.Width/2,3),"settings window lost rounded perimeter");
+            for(int index=0;index<3;index++)SavePicker(window,index,output,prefix+"-setting-"+index);
+            MiniMotion.TestAnimate=null;
+        }
+        Console.WriteLine("PASS: round window and four cohesive native lists, Light/Dark, 100% and simulated 150%, keyboard Escape and negative-origin popup clamping.");
+    }
+
+    static void SavePicker(MainWindow window,int index,string output,string name)
+    {
+        var popup=window.TestPicker(index);PumpMini();
+        Check(popup!=null&&popup.Visible&&popup.Items.Count>=2,"expected a visible common picker: "+name);
+        Check(popup.Region!=null&&!popup.Region.IsVisible(0,0),"picker lost rounded perimeter "+name);
+        var anchor=window.TestPickerAnchor(index);
+        var actual=popup.RectangleToScreen(popup.ClientRectangle);
+        var work=System.Windows.Forms.Screen.FromRectangle(anchor).WorkingArea;
+        Check(work.Contains(actual),"picker left the working area "+name+": "+actual);
+        Check(Math.Abs(actual.Width-anchor.Width)<=2,"picker surface width doesn't match the field "+name+": "+actual.Width+" vs "+anchor.Width);
+        popup.TestKey(System.Windows.Forms.Keys.Down);PumpMini();
+        Check(popup.Items.Cast<System.Windows.Forms.ToolStripItem>().Any(x=>x.Selected),"native picker must navigate with Down");
+        CaptureExpandedPicker(window,popup,Path.Combine(output,"surface-"+name+".png"));
+        popup.TestKey(System.Windows.Forms.Keys.Escape);PumpMini();
+        Check(!popup.Visible&&!window.IsDisposed,"Escape should close the picker only");
+    }
+
+    static void CaptureExpandedPicker(MainWindow window,MiniPickerPopup popup,string path)
+    {
+        var a=window.RectangleToScreen(window.ClientRectangle);
+        var b=popup.RectangleToScreen(popup.ClientRectangle);
+        var bounds=System.Drawing.Rectangle.Inflate(System.Drawing.Rectangle.Union(a,b),12,12);
+        using(var composite=new System.Drawing.Bitmap(bounds.Width,bounds.Height))
+        using(var g=System.Drawing.Graphics.FromImage(composite))
+        {
+            g.Clear(MiniColors.IsDark?System.Drawing.Color.FromArgb(52,66,80):System.Drawing.Color.FromArgb(205,218,224));
+            foreach(System.Windows.Forms.Control c in new System.Windows.Forms.Control[]{window,popup})
+            {
+                var r=c.RectangleToScreen(c.ClientRectangle);
+                var origin=new System.Drawing.Point(r.Left-bounds.Left,r.Top-bounds.Top);
+                using(var layer=new System.Drawing.Bitmap(r.Width,r.Height))
+                using(var clip=c.Region.Clone())
+                {
+                    c.DrawToBitmap(layer,new System.Drawing.Rectangle(0,0,r.Width,r.Height));
+                    clip.Translate(origin.X,origin.Y);g.SetClip(clip,System.Drawing.Drawing2D.CombineMode.Replace);g.DrawImageUnscaled(layer,origin);
+                }
+            }
+            composite.Save(path,System.Drawing.Imaging.ImageFormat.Png);
+        }
     }
 
     static void VerifyResponsiveQueue(string temp,string output)
