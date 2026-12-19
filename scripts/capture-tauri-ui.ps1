@@ -257,13 +257,13 @@ function Is-NativeVisibleRect($element) {
 function Current-ThemePicker { return Find-NativeUI $labelTheme ([Windows.Automation.ControlType]::List) }
 function Current-ThemeTrigger { return Find-NativeUI $labelTheme $null -Focusable }
 function Current-UpdateButton { return Find-NativeUI $labelUpdate ([Windows.Automation.ControlType]::Button) }
-function Open-NativeThemePicker {
+function Open-NativeThemePicker([switch]$Enter) {
     $trigger = Wait-NativeUI { Current-ThemeTrigger } 'appearance button'
     Optional-ScrollNative $trigger
     $trigger.SetFocus()
     $null = Wait-NativeUI { Is-NativeFocus (Current-ThemeTrigger) } 'focus on appearance button'
     if (!(Is-NativeVisibleRect $trigger)) { throw 'Appearance button lies outside the native viewport after focusing.' }
-    Send-NativeKey '{DOWN}'
+    if ($Enter) { Send-NativeKey '{ENTER}' } else { Send-NativeKey '{DOWN}' }
     $menu = Wait-NativeUI { Current-ThemePicker } 'appearance listbox'
     $null = Wait-NativeUI {
         (Is-NativeFocus (Find-NativeUI $labelSystem $null -within $menu)) -or
@@ -344,7 +344,7 @@ function Verify-NativeQA {
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies dark and returns focus'
     Native-Frame '04-settings-dark-native'
-    $picker = Open-NativeThemePicker
+    $picker = Open-NativeThemePicker -Enter
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelDark $null -within $picker) } 'reopen starts on selected dark theme'
     Check-NativePickerGeometry $picker 'dark'
     Native-Frame '05-theme-picker-dark-native'
