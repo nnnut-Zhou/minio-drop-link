@@ -227,6 +227,15 @@ function Send-NativeKey([string]$key) {
     }
     [Windows.Forms.SendKeys]::SendWait($key)
 }
+function Click-ExactNativeControl($control,[string]$description) {
+    if (!(Is-NativeVisibleRect $control) -or ![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
+        throw "The exact $description is not safe to click."
+    }
+    $bounds = $control.Current.BoundingRectangle
+    if (![MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,[int]($bounds.Left+$bounds.Width/2),[int]($bounds.Top+$bounds.Height/2))) {
+        throw "No click was sent outside the owned window for $description."
+    }
+}
 function Native-Frame([string]$name) {
     if ($process.HasExited -or ![MdlQaBackdrop]::HasExactForeground($script:nativeQaWindow,$process.Id)) {
         throw 'Cannot capture a native QA frame without the exact test HWND in foreground.'
@@ -408,11 +417,17 @@ function Verify-NativeQA {
         (Is-NativeVisibleRect (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button)))
     } 'keyboard reaches visible Save without invoking it'
     Native-Frame '06-save-reachable-native'
+    Write-Output "PASS: actual Windows WebView2 via UIA + native keyboard and pointer; first run, settings, light/dark (header luma $light/$dark), aligned visible options, Escape and restored focus, reachable Save and verified desktop frames."
+    Write-Output 'LIMIT: runner exposed no isolated CDP endpoint; DOM-only simulated 150% short viewport test was not run. Native screenshots are synthetic Windows CI compositor evidence, not physical mixed-monitor scaling, actual wallpaper/acrylic appearance, or real login.'
+}
+
+function Verify-NativeAbout {
+    $labelAbout = Native-Label @(0x5173,0x4e8e)
+    $labelUpdate = Native-Label @(0x67e5,0x770b,0x66f4,0x65b0)
+    $labelProject = Native-Label @(0x9879,0x76ee,0x4e3b,0x9875)
     $about = Wait-NativeUI { Current-AboutButton } 'settings-only About entry'
     Optional-ScrollNative $about
-    $about.SetFocus()
-    $null = Wait-NativeUI { Is-NativeFocus (Current-AboutButton) } 'About button focus'
-    Send-NativeKey '{ENTER}'
+    Click-ExactNativeControl $about 'About button'
     $null = Wait-NativeUI { (Current-UpdateButton) -and (Find-NativeUI $labelProject ([Windows.Automation.ControlType]::Button)) } 'About project and updates actions without navigating'
     $vi = $process.MainModule.FileVersionInfo
     $versionText = '{0}.{1}.{2}' -f $vi.FileMajorPart,$vi.FileMinorPart,$vi.FileBuildPart
@@ -422,17 +437,15 @@ function Verify-NativeQA {
     $null = Wait-NativeUI { Find-NativeUI $contact $null } 'exact About contact email'
     $copyContactLabel = Native-Label @(0x590d,0x5236,0x90ae,0x7bb1)
     $copyContact = Wait-NativeUI { Find-NativeUI $copyContactLabel ([Windows.Automation.ControlType]::Button) } 'About contact copy control'
-    $copyContact.SetFocus()
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $copyContactLabel ([Windows.Automation.ControlType]::Button)) } 'copy contact focus'
-    Send-NativeKey '{ENTER}'
+    Click-ExactNativeControl $copyContact 'copy email control'
     $null = Wait-NativeUI { (Get-Clipboard -Raw) -ceq $contact } 'copy wrote exact published contact email'
 
     $null = Wait-NativeUI { Find-NativeUI $versionName $null } 'About version matching this running Windows executable'
     Native-Frame '07-about-dark-native'
     Send-NativeKey '{ESC}'
     $null = Wait-NativeUI { !(Current-UpdateButton) -and (Is-NativeFocus (Current-AboutButton)) } 'Escape restores About trigger focus'
-    Write-Output "PASS: actual Windows WebView2 via UIA + native keyboard and pointer; first run, settings, exact About version $versionText, fixed project/release controls (not clicked), light/dark (header luma $light/$dark), aligned visible options, Escape and restored focus, reachable Save and verified desktop frames."
-    Write-Output 'LIMIT: runner exposed no isolated CDP endpoint; DOM-only simulated 150% short viewport test was not run. Native screenshots are synthetic Windows CI compositor evidence, not physical mixed-monitor scaling, actual wallpaper/acrylic appearance, or real login.'
+    Write-Output "PASS: exact About version $versionText, copied displayed email, fixed project/release controls not opened, and Escape restored About focus."
+
 }
 
 function Read-SyntheticPinPreference {
@@ -498,9 +511,7 @@ function Verify-NativeHistory {
     # The fixture has no templates, so this still tests a fresh first launch.
     $backText = Native-Label @(0x8fd4,0x56de)
     $back = Wait-NativeUI { Find-NativeUI $backText ([Windows.Automation.ControlType]::Button) } 'Settings Back control'
-    $back.SetFocus()
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $backText ([Windows.Automation.ControlType]::Button)) } 'Back control focus'
-    Send-NativeKey '{ENTER}'
+    Click-ExactNativeControl $back 'Settings Back control'
     $label = Native-Label @(0x5386,0x53f2,0x8bb0,0x5f55)
     $unknown = Native-Label @(0x5230,0x671f,0x65f6,0x95f4,0x672a,0x77e5)
     $labelAdd = Native-Label @(0x6dfb,0x52a0,0x4e0a,0x4f20,0x6a21,0x677f)
@@ -526,9 +537,7 @@ function Verify-NativeHistory {
     $observedUnknown = Wait-NativeUI { Find-NativeUI $unknown $null } 'unknown expiry within the visible recent synthetic records'
     if (!(Is-NativeVisibleRect $observedUnknown)) { throw 'Unknown expiry exists but is not visible in the recent list.' }
 
-    $button.SetFocus()
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $label ([Windows.Automation.ControlType]::Button)) } 'history trigger focus'
-    Send-NativeKey '{ENTER}'
+    Click-ExactNativeControl $button 'history trigger'
     $null = Wait-NativeUI { Find-NativeUI 'QA-link-1.txt' $null } 'older entry from the encrypted history after a new app process'
     Native-Frame '09-history-after-restart-native'
     Write-Host 'PASS: actual packaged WebView reopened DPAPI history from a separate fixture process; exactly five completed entries appear at home, full history includes older entries and explicitly marks unknown expiry, including after templates are unavailable.'
@@ -831,6 +840,14 @@ try {
         Capture-VerifiedDesktop '00-native-window-before-uia'
         Add-Type -AssemblyName System.Security
         Verify-NativeQA
+        $aboutFailure = $null
+        try { Verify-NativeAbout } catch {
+            $aboutFailure = $_
+            Capture-VerifiedDesktop '07-about-diagnostic'
+            $closeLabel = Native-Label @(0x5173,0x95ed,0x5173,0x4e8e)
+            $closeAbout = Find-NativeUI $closeLabel ([Windows.Automation.ControlType]::Button)
+            if ($closeAbout) { Click-ExactNativeControl $closeAbout 'About close control' }
+        }
         $pinFailure = $null
         try { Verify-NativePin } catch {
             $pinFailure = $_
@@ -844,6 +861,7 @@ try {
         Verify-PackagedExplorerHandoff
         if ($historyFailure) { throw $historyFailure }
         if ($pinFailure) { throw $pinFailure }
+        if ($aboutFailure) { throw $aboutFailure }
         return
     }
     $endpoint = $null

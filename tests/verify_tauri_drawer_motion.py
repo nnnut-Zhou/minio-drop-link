@@ -261,7 +261,7 @@ def verify(capture, prefix):
             grouped.append(height)
     trace = ", ".join(f"{i}@{t}ms:h{y-anchor}/stroke-y{stroke}/ink{cover:.0%}"
                       for i,t,y,cover,stroke in moving) or "none"
-    print(f"{prefix}: settled stroke y={distal}, panel y≈{anchor}..{distal}, motion [{trace}]")
+    print(f"{prefix}: settled stroke y={distal}, panel y~{anchor}..{distal}, motion [{trace}]")
     if missing:
         raise ValueError(f"{len(missing)} materially visible frame(s) lack continuous distal stroke")
     if len(grouped) < 3 or grouped[-1]-grouped[0] < 12:
