@@ -347,7 +347,7 @@ function Verify-NativeQA {
     Send-NativeKey '{ESC}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Escape dismisses only the listbox, keeps settings and restores focus'
 
-    $picker = Open-NativeThemePicker
+    $picker = Open-NativeThemePicker -Click
     Send-NativeKey '{END}'
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelDark $null -within $picker) } 'End focuses dark theme'
     Send-NativeKey '{ENTER}'
