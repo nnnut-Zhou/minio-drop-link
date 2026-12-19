@@ -360,7 +360,23 @@ button:focus-visible, input:focus-visible {
 .field input:focus { border-color: var(--accent-stroke); }
 .field input[aria-invalid="true"] { border-color: var(--error-line); }
 .field-issue { margin: 4px 1px 1px; font-size: 11px; color: var(--error); }
-.settings-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
+.settings-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 11px;
+  padding-block-end: 5px;
+}
+.settings-footer > button[type="submit"] {
+  flex: 0 0 auto;
+  min-inline-size: 104px;
+  min-block-size: 40px;
+  margin-inline-start: auto;
+  padding-inline: 16px;
+  scroll-margin-block-end: 8px;
+}
 .error {
   border-left: 2px solid var(--error-line);
   border-radius: var(--row-radius);

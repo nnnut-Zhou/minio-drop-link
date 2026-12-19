@@ -375,7 +375,7 @@ function Verify-NativeQA {
     $null = Wait-NativeUI { Find-NativeUI $closePreference $null -Focusable } 'plain Close interface settings label'
     $null = Wait-NativeUI { ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt ($homeProof.Height+80) } 'real native window resized for settings'
     Start-Sleep -Milliseconds 180
-    $null = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'settings'
+    $settingsProof = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'settings'
 
     $picker = Open-NativeThemePicker
     Send-NativeKey '{HOME}'
@@ -416,6 +416,19 @@ function Verify-NativeQA {
         (Is-NativeFocus (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button))) -and
         (Is-NativeVisibleRect (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button)))
     } 'keyboard reaches visible Save without invoking it'
+    $saveBounds = (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
+    $startupLabel = Native-Label @(0x767b,0x5f55,0x65f6,0x542f,0x52a8)
+    $startupField = Wait-NativeUI { Find-NativeUI $startupLabel ([Windows.Automation.ControlType]::Button) } 'final form field for Save alignment'
+    $fieldBounds = $startupField.Current.BoundingRectangle
+    $dpiScale = $settingsProof.Dpi / 96.0
+    if (!(Is-NativeVisibleRect $startupField) -or
+        [Math]::Abs($saveBounds.Width / $dpiScale - 104) -gt 2 -or
+        [Math]::Abs($saveBounds.Height / $dpiScale - 40) -gt 2 -or
+        [Math]::Abs(($saveBounds.Right - $fieldBounds.Right) / $dpiScale) -gt 2 -or
+        ($saveBounds.Top - $fieldBounds.Bottom) / $dpiScale -lt 12) {
+        throw "Save target sizing, right alignment, or gap did not match: save=$saveBounds; final field=$fieldBounds; scale=$dpiScale."
+    }
+    Write-Output 'PASS: real Save target is 104x40 CSS pixels, aligned to the form field edge, with vertical separation and keyboard focus.'
     Native-Frame '06-save-reachable-native'
     Write-Output "PASS: actual Windows WebView2 via UIA + native keyboard and pointer; first run, settings, light/dark (header luma $light/$dark), aligned visible options, Escape and restored focus, reachable Save and verified desktop frames."
     Write-Output 'LIMIT: runner exposed no isolated CDP endpoint; DOM-only simulated 150% short viewport test was not run. Native screenshots are synthetic Windows CI compositor evidence, not physical mixed-monitor scaling, actual wallpaper/acrylic appearance, or real login.'
