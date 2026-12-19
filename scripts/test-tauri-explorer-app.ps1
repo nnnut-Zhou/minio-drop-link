@@ -1,6 +1,7 @@
 # Verify real packaged-app argv / single-instance relay / background queue on Windows.
 # This complements, not replaces, the separate real Windows Shell dispatch fixture.
-# The packaged executable uses a synthetic sibling mc that never opens the network.
+# The genuine pinned mc may connect only to non-accepting loopback TLS fixtures.
+# A separate negative case proves a modified sibling is never executed.
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$PortableZip)
 Set-StrictMode -Version Latest
@@ -39,6 +40,20 @@ public static class MdlExplorerAppQaWindow {
     [DllImport("user32.dll")] private static extern int GetWindowLongW(IntPtr window, int index);
     [DllImport("user32.dll", SetLastError=true)] private static extern bool PostMessageW(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern IntPtr CommandLineToArgvW(string commandLine, out int count);
+    [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr value);
+    public static string[] Argv(string commandLine) {
+        int count;
+        IntPtr result = CommandLineToArgvW(commandLine, out count);
+        if (result == IntPtr.Zero) return new string[0];
+        try {
+            if (count < 1 || count > 16) return new string[0];
+            var args = new string[count];
+            for (int i=0; i<count; i++) args[i]=Marshal.PtrToStringUni(Marshal.ReadIntPtr(result,i*IntPtr.Size));
+            return args;
+        } finally { LocalFree(result); }
+    }
     public static IntPtr FindVisible(int expectedPid) {
         IntPtr found = IntPtr.Zero;
         EnumWindows(delegate(IntPtr h, IntPtr unused) {
@@ -66,7 +81,11 @@ $historyDir = Join-Path $profileDir 'history-v1'
 $templateFile = Join-Path $profileDir 'templates.dat'
 $packageDir = Join-Path $run 'unpacked only'
 $exe = Join-Path $packageDir 'MinioDropLink.exe'
-$trace = Join-Path $appData 'mdl-explorer-app-trace.txt'
+$fakeMarker = Join-Path $run 'modified-mc-executed.txt'
+$expectedMc = 'c8db13ebeda31497f354c0e950809db0ae9b2a2a69b8afee68c128c37300c157'
+$targetA = $null
+$targetB = $null
+$signer = $null
 $processes = @()
 $ownsRun = $false
 $ownsClipboard = $false
@@ -120,11 +139,6 @@ function Assert-OneOwner($proc) {
         throw 'Explorer delivery did not preserve the same single app process.'
     }
 }
-function Read-Trace {
-    if ([IO.File]::Exists($trace)) {
-        return [IO.File]::ReadAllLines($trace,$utf8)
-    }
-}
 function History-Files {
     if (Test-Path -LiteralPath $historyDir) {
         Get-ChildItem -LiteralPath $historyDir -File -Filter '*.dat'
@@ -136,22 +150,22 @@ function Assert-ClipboardUntouched([string]$Expected,[uint32]$Sequence) {
         throw 'The original foreground clipboard was changed by a background transfer.'
     }
 }
-function New-SyntheticProfile([string]$letter) {
+function New-SyntheticProfile([string]$letter,[int]$port,[int]$signPort) {
     return @{
-        Upload="https://upload-${letter}.example.invalid"; Download="https://download-${letter}.example.invalid"
+        Upload="https://127.0.0.1:$port"; Download="https://127.0.0.1:$signPort"
         Access="fixture-${letter}-access"; Secret="fixture-${letter}-secret"
         Bucket="fixture-${letter}"; Prefix="queue-${letter}"; Expiry=$null
     }
 }
-function Write-FakeSettings {
+function Write-FakeSettings([int]$aPort,[int]$bPort,[int]$signPort) {
     $idA = '11111111111111111111111111111111'
     $idB = '22222222222222222222222222222222'
     $fixture = @{
         Version=1; SelectedTemplate='Current B'; ExplorerDefaultTemplateId=$idA
         CloseBehavior=2; Theme=1; AlwaysOnTop=$true
         Templates=@(
-            @{Name='Explorer A';TemplateId=$idA;Profile=(New-SyntheticProfile 'a')}
-            @{Name='Current B';TemplateId=$idB;Profile=(New-SyntheticProfile 'b')}
+            @{Name='Explorer A';TemplateId=$idA;Profile=(New-SyntheticProfile 'a' $aPort $signPort)}
+            @{Name='Current B';TemplateId=$idB;Profile=(New-SyntheticProfile 'b' $bPort $signPort)}
         )
     }
     $clear = $utf8.GetBytes(($fixture | ConvertTo-Json -Depth 7 -Compress))
@@ -160,34 +174,76 @@ function Write-FakeSettings {
         [IO.File]::WriteAllBytes($templateFile,$protected)
     } finally { [Array]::Clear($clear,0,$clear.Length) }
 }
-function Assert-History([hashtable]$Targets) {
-    $files = @(History-Files)
-    if ($files.Count -ne 2) { throw 'Exactly two encrypted files must exist in completed-link history.' }
-    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($file in $files) {
-        if ($file.Name -cnotmatch '^[a-f0-9]{32}\.dat$' -or $file.Length -gt 131072) {
-            throw 'Unexpected protected history format.'
+function New-LoopbackListener {
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    $listener.Start(12)
+    return $listener
+}
+function Get-UploadObservation($owner,[string]$Sidecar,[string[]]$ExpectedPaths) {
+    # One worker at a time, inspected only while its own loopback handshake is held.
+    # Do not print command lines, full paths, URLs or environment variables.
+    $rows = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($owner.Id) AND Name='mc.exe'")
+    if ($rows.Count -ne 1 -or $rows[0].ExecutablePath -ine $Sidecar -or !$rows[0].CommandLine) {
+        throw "The controlled TLS client did not have exactly one genuine child; count=$($rows.Count)."
+    }
+    $row = $rows[0]
+    $argv = [MdlExplorerAppQaWindow]::Argv($row.CommandLine)
+    if ($argv.Count -ne 8 -or $argv[0] -ine $Sidecar -or $argv[1] -cne '--config-dir' -or
+        $argv[3] -cne '--no-color' -or $argv[4] -cne '--disable-pager' -or $argv[5] -cne 'cp' -or
+        $ExpectedPaths -cnotcontains $argv[6] -or
+        $argv[7] -cnotmatch '^dlin/fixture-a/queue-a/[a-f0-9]{32}/[^/]+$' -or
+        !$argv[7].EndsWith('/' + [IO.Path]::GetFileName($argv[6]),[StringComparison]::Ordinal)) {
+        throw 'Pinned client argv did not carry an exact synthetic file and template-A destination.'
+    }
+    return [pscustomobject]@{Pid=[uint32]$row.ProcessId; File=$argv[6]}
+}
+function Observe-TlsAttempt($listener,$owner,[string]$Sidecar,[string[]]$ExpectedPaths) {
+    $client = $listener.AcceptTcpClient()
+    try {
+        $stream = $client.GetStream()
+        $stream.ReadTimeout = 2500
+        $stream.WriteTimeout = 2500
+        $header = [byte[]]::new(6)
+        $read = 0
+        while ($read -lt $header.Length) {
+            $n = $stream.Read($header,$read,$header.Length-$read)
+            if ($n -le 0) { throw 'Client closed before the TLS ClientHello header.' }
+            $read += $n
         }
-        $encrypted = [IO.File]::ReadAllBytes($file.FullName)
-        $raw = [Text.Encoding]::UTF8.GetString($encrypted)
-        if ($raw.Contains('MinioDropLinkCompletedLink') -or $raw.Contains('download-a.example.invalid') -or
-            $raw.Contains('X-Amz-Signature')) { throw 'A completed link was written to plaintext history.' }
-        $plain = [Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
-        try {
-            $row = $utf8.GetString($plain) | ConvertFrom-Json
-            $f = $row.link.fileName
-            $linkUri = [Uri]$row.link.url
-            if ($row.document -cne 'MinioDropLinkCompletedLink' -or $row.version -ne 1 -or
-                $row.link.id -cne [IO.Path]::GetFileNameWithoutExtension($file.Name) -or
-                !$seen.Add($f) -or !$Targets.ContainsKey($f) -or $row.link.target.objectKey -cne $Targets[$f] -or
-                $row.link.templateName -cne 'Explorer A' -or $row.link.target.bucket -cne 'fixture-a' -or
-                $row.link.target.prefix -cne 'queue-a' -or $row.link.target.upload -cne 'https://upload-a.example.invalid' -or
-                $row.link.target.download -cne 'https://download-a.example.invalid' -or
-                $linkUri.Scheme -cne 'https' -or $linkUri.Host -cne 'download-a.example.invalid' -or
-                [Uri]::UnescapeDataString($linkUri.AbsolutePath) -cne ('/fixture-a/' + $Targets[$f])) {
-                throw 'Decrypted history did not match the exact synthetic Explorer template and object.'
-            }
-        } finally { [Array]::Clear($plain,0,$plain.Length) }
+        $recordLength = 256 * [int]$header[3] + [int]$header[4]
+        if ($header[0] -ne 22 -or $header[1] -ne 3 -or $header[5] -ne 1 -or
+            $recordLength -lt 1 -or $recordLength -gt 16384) {
+            throw 'Loopback received a non-TLS request; no payload was accepted.'
+        }
+        # Drain this bounded handshake record before the alert, avoiding a reset
+        # caused by unread ClientHello bytes. Never drain or accept HTTP/S3 data.
+        $rest = [byte[]]::new($recordLength - 1)
+        $read = 0
+        while ($read -lt $rest.Length) {
+            $n = $stream.Read($rest,$read,$rest.Length-$read)
+            if ($n -le 0) { throw 'TLS ClientHello record ended early.' }
+            $read += $n
+        }
+        $observed = Get-UploadObservation $owner $Sidecar $ExpectedPaths
+        # Abort TLS before exchanging certificates or receiving any HTTP/S3 data.
+        # This fatal TLS handshake_failure alert makes the failure immediate.
+        $alert = [byte[]]@(21,3,3,0,2,2,40)
+        $stream.Write($alert,0,$alert.Length)
+        $client.Client.Shutdown([Net.Sockets.SocketShutdown]::Send)
+        return $observed
+    } finally { $client.Dispose() }
+}
+function Assert-OnlyTargetA($other,$download) {
+    if ($other.Pending() -or $download.Pending()) {
+        throw 'Unchosen template or signing listener was contacted.'
+    }
+}
+function Start-Relay([string]$File) {
+    return Start-OwnedApp ('--explorer-upload -- "' + $File + '"')
+}
+function Wait-Relay($relay) {
+    if (!$relay.WaitForExit(10000) -or $relay.ExitCode -ne 0) {
+        throw 'Explorer transfer did not return through the single-instance relay.'
     }
 }
 
@@ -200,77 +256,13 @@ try {
     if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or !(Test-Path -LiteralPath $mc -PathType Leaf)) {
         throw 'The portable package did not contain the expected app and sibling client.'
     }
-    $officialMc = (Get-FileHash -LiteralPath $mc -Algorithm SHA256).Hash
-    Remove-Item -LiteralPath $mc -Force
-    Add-Type -OutputAssembly $mc -OutputType ConsoleApplication -TypeDefinition @'
-using System;
-using System.Globalization;
-using System.IO;
-using System.Text;
-using System.Text.RegularExpressions;
-using System.Threading;
-public static class MdlExplorerAppQaFakeMc {
-    private const string UploadAlias = "MC_HOST_dlin";
-    private const string SignAlias = "MC_HOST_dlout";
-    private static string E(string key) { return Environment.GetEnvironmentVariable(key); }
-    private static void Trace(string path, string step, string filename, string obj) {
-        File.AppendAllText(path, step + "|" + filename + "|" + obj + "\n", new UTF8Encoding(false));
+    if ((Get-FileHash -LiteralPath $mc -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedMc) {
+        throw 'The positive dispatch observation requires the genuine pinned Windows mc.'
     }
-    public static int Main(string[] args) {
-        // No networking libraries or external commands. Only operates on the disposable fixture.
-        string home = E("LOCALAPPDATA");
-        if (String.IsNullOrEmpty(home) || Path.GetFileName(home) != "LocalAppData" ||
-            !Path.GetFileName(Path.GetDirectoryName(home)).StartsWith("mdl-explorer-app-qa-", StringComparison.Ordinal)) return 2;
-        var sessionRoot = Path.Combine(home, "MinioDropLink", "sessions-tauri");
-        if (args.Length < 7 || args[0] != "--config-dir" || args[2] != "--no-color" || args[3] != "--disable-pager" ||
-            !String.Equals(Path.GetDirectoryName(args[1]), sessionRoot, StringComparison.OrdinalIgnoreCase) ||
-            !Directory.Exists(args[1]) || E("MC_UPDATE") != "off" || E("MINIO_UPDATE") != "off" || E("NO_PROXY") != "*") return 3;
-        bool upload = args[4] == "cp";
-        if (upload) {
-            if (args.Length != 7 || !String.Equals(Path.GetDirectoryName(args[5]),
-                    Path.Combine(Path.GetDirectoryName(home), "sample files"), StringComparison.OrdinalIgnoreCase) ||
-                !File.Exists(args[5]) || E(SignAlias) != null ||
-                E(UploadAlias) != "https://fixture-a-access:fixture-a-secret@upload-a.example.invalid") return 4;
-        } else {
-            // The default duration leaves --expire absent; assert exact fixed argv.
-            if (args.Length != 8 || args[4] != "--json" || args[5] != "share" || args[6] != "download" || E(UploadAlias) != null ||
-                E(SignAlias) != "https://fixture-a-access:fixture-a-secret@download-a.example.invalid") return 5;
-        }
-        string target = args[args.Length - 1];
-        string alias = upload ? "dlin/" : "dlout/";
-        if (!target.StartsWith(alias, StringComparison.Ordinal)) return 6;
-        string obj = target.Substring(alias.Length);
-        if (!Regex.IsMatch(obj, @"^fixture-a/queue-a/[a-f0-9]{32}/[^/]+$")) return 7;
-        string filename = obj.Substring(obj.LastIndexOf('/') + 1);
-        if (upload && !String.Equals(filename, Path.GetFileName(args[5]), StringComparison.Ordinal)) return 8;
-        string trace = Path.Combine(home, "mdl-explorer-app-trace.txt");
-        // Output is ASCII (including the encoded URL); do not change the code page
-        // of the process's redirected pipe. Unicode trace uses explicit UTF-8.
-        if (upload) {
-            Trace(trace, "cp-start", filename, obj);
-            Console.Write("\rfixture : 256.00 KiB / 1.00 MiB [=> ] 25.00% 2.00 MiB/s 1s\r");
-            Console.Out.Flush();
-            Thread.Sleep(650);
-            Trace(trace, "cp-end", filename, obj);
-            return 0;
-        }
-        Trace(trace, "sign-start", filename, obj);
-        Thread.Sleep(260);
-        string path = String.Join("/", Array.ConvertAll(obj.Split('/'), Uri.EscapeDataString));
-        string date = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
-        string url = "https://download-a.example.invalid/" + path + "?X-Amz-Algorithm=AWS4-HMAC-SHA256" +
-            "&X-Amz-Date=" + date + "&X-Amz-Expires=604800&X-Amz-Credential=synthetic%2Fonly" +
-            "&X-Amz-SignedHeaders=host&X-Amz-Signature=" + new String('a',64);
-        Trace(trace, "sign-end", filename, obj);
-        Console.WriteLine("{\"status\":\"success\",\"share\":\"" + url + "\"}");
-        return 0;
-    }
-}
-'@
-    if ((Get-FileHash -LiteralPath $mc -Algorithm SHA256).Hash -ceq $officialMc) {
-        throw 'The process test must not launch the real client.'
-    }
-    Write-FakeSettings
+    $targetA = New-LoopbackListener
+    $targetB = New-LoopbackListener
+    $signer = New-LoopbackListener
+    Write-FakeSettings $targetA.LocalEndpoint.Port $targetB.LocalEndpoint.Port $signer.LocalEndpoint.Port
     $templateHash = (Get-FileHash -LiteralPath $templateFile -Algorithm SHA256).Hash
     $han = -join [char[]]@(0x822A,0x62CD)
     $names = @("CI ${han} one.txt","CI ${han} two +#.txt")
@@ -290,64 +282,81 @@ public static class MdlExplorerAppQaFakeMc {
     $ownsClipboard = $true
     $sequence = [MdlExplorerAppQaWindow]::GetClipboardSequenceNumber()
 
-    $relay1 = Start-OwnedApp ('--explorer-upload -- "' + $paths[0] + '"')
+    $relay1 = Start-Relay $paths[0]
     $processes += $relay1
-    $relay2 = Start-OwnedApp ('--explorer-upload -- "' + $paths[1] + '"')
+    $relay2 = Start-Relay $paths[1]
     $processes += $relay2
-    foreach ($relay in @($relay1,$relay2)) {
-        if (!$relay.WaitForExit(10000) -or $relay.ExitCode -ne 0) { throw 'An Explorer delivery did not return from single-instance relay.' }
-    }
+    foreach ($relay in @($relay1,$relay2)) { Wait-Relay $relay }
     Assert-OneOwner $owner
+    $observed = [Collections.Generic.Dictionary[string,uint32]]::new([StringComparer]::Ordinal)
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    $helloCount = 0
+    Write-Output 'Explorer stage: real app is hidden, both relay processes returned; observing pinned-client loopback traffic.'
     do {
         if ($owner.HasExited -or [MdlExplorerAppQaWindow]::FindVisible($owner.Id) -ne [IntPtr]::Zero) {
-            throw 'Background Explorer upload exited or raised the main window.'
+            throw 'Background Explorer dispatch exited or raised its main window.'
         }
-        if (@(History-Files).Count -ge 2) { break }
-        Start-Sleep -Milliseconds 140
-    } while ($clock.Elapsed.TotalSeconds -lt 24)
-    Start-Sleep -Milliseconds 450
-    Assert-OneOwner $owner
-    if ([MdlExplorerAppQaWindow]::FindVisible($owner.Id) -ne [IntPtr]::Zero) { throw 'Completed background upload raised the main window.' }
-    Assert-ClipboardUntouched $sentinel $sequence
-
-    $lines = @(Read-Trace)
-    if ($lines.Count -ne 8) { throw "Expected eight exact serialized upload/sign trace stages; got $($lines.Count)." }
-    $stages = @('cp-start','cp-end','sign-start','sign-end')
-    $keys = @{}
-    for ($i = 0; $i -lt 2; $i++) {
-        $first = $lines[4 * $i].Split('|')
-        if ($first.Count -ne 3) { throw 'Malformed synthetic transfer trace.' }
-        $name = $first[1]
-        $object = $first[2]
-        if ($names -cnotcontains $name -or $keys.ContainsKey($name) -or
-            !$object.EndsWith('/' + $name,[StringComparison]::Ordinal) -or $object -cnotmatch '^fixture-a/queue-a/[a-f0-9]{32}/') {
-            throw 'An original Unicode filename did not use the exact upload template and unique object key.'
-        }
-        $keys[$name] = $object.Substring('fixture-a/'.Length)
-        for ($step=0; $step -lt 4; $step++) {
-            if ($lines[4*$i+$step] -cne ($stages[$step] + '|' + $name + '|' + $object)) {
-                throw 'Transfers overlapped or a signing target differed from the uploaded object.'
+        Assert-OnlyTargetA $targetB $signer
+        if ($targetA.Pending()) {
+            $helloCount++
+            $call = Observe-TlsAttempt $targetA $owner $mc $paths
+            if ($observed.ContainsKey($call.File)) {
+                if ($observed[$call.File] -ne $call.Pid) { throw 'A duplicate upload invocation was observed.' }
+            } else {
+                if ($observed.ContainsValue($call.Pid)) { throw 'One pinned-client invocation claimed more than one file.' }
+                $observed.Add($call.File,$call.Pid)
             }
-        }
-    }
-    Assert-History $keys
-    if ((Get-FileHash -LiteralPath $templateFile -Algorithm SHA256).Hash -cne $templateHash) {
-        throw 'Background delivery rewrote the selected or default template.'
-    }
+        } else { Start-Sleep -Milliseconds 90 }
+        if ($observed.Count -ge 2) { break }
+    } while ($clock.Elapsed.TotalSeconds -lt 30)
+    $hadSession = Test-Path -LiteralPath (Join-Path $profileDir 'sessions-tauri')
+    Write-Output ("Explorer synthetic evidence: same owner; verified exact file process invocations={0}; A TLS ClientHellos={1}; session directory={2}" -f $observed.Count,$helloCount,$hadSession)
+    if ($observed.Count -ne 2) { throw 'Did not observe both genuine upload launches at template A; see stage counts.' }
+    Assert-OnlyTargetA $targetB $signer
+    Assert-OneOwner $owner
+    if (@(History-Files).Count -ne 0) { throw 'Deliberately rejected TLS must not become a completed link.' }
+    Assert-ClipboardUntouched $sentinel $sequence
+    'PASS: hidden same-instance Explorer dispatch launched genuine pinned mc serially for two exact Unicode paths, using only explicit default A; certificate trust was not changed.'
     Remove-OwnedApp $owner
+
+    # Replace the official sidecar only *after* the genuine dispatch test, in
+    # the scratch copy. A run of this inert fixture is a failure, never success.
+    Remove-Item -LiteralPath $mc -Force
+    Add-Type -OutputAssembly $mc -OutputType ConsoleApplication -TypeDefinition @'
+using System;
+using System.IO;
+public static class MdlExplorerAppQaRejectedSidecar {
+    public static int Main(string[] args) {
+        string here = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+        string root = Path.GetDirectoryName(here);
+        if (Path.GetFileName(root).StartsWith("mdl-explorer-app-qa-", StringComparison.Ordinal))
+            File.WriteAllText(Path.Combine(root, "modified-mc-executed.txt"), "Integrity failure");
+        return 9;
+    }
+}
+'@
     $reopened = Start-OwnedApp ''
     $processes += $reopened
     $nextWindow = Wait-MainWindow $reopened
     if (![MdlExplorerAppQaWindow]::IsTopmost($nextWindow)) { throw 'AlwaysOnTop did not persist on clean app reopen.' }
-    Start-Sleep -Milliseconds 350
-    if (@(Read-Trace).Count -ne 8) { throw 'Reopening unexpectedly uploaded a file again.' }
-    Assert-History $keys
+    if (![MdlExplorerAppQaWindow]::RequestClose($nextWindow)) { throw 'Could not send the second normal close request.' }
+    Wait-Hidden $reopened
+    $badRelay = Start-Relay $paths[0]
+    $processes += $badRelay
+    Wait-Relay $badRelay
+    Start-Sleep -Milliseconds 2400
+    Assert-OneOwner $reopened
+    if (Test-Path -LiteralPath $fakeMarker) { throw 'The packaged app executed a modified sidecar.' }
+    Assert-OnlyTargetA $targetB $signer
+    if (@(History-Files).Count -ne 0) { throw 'The synthetic integrity negative produced completed history.' }
     Assert-ClipboardUntouched $sentinel $sequence
+    if ((Get-FileHash -LiteralPath $templateFile -Algorithm SHA256).Hash -cne $templateHash) {
+        throw 'Background delivery rewrote the selected or default template.'
+    }
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $zipHash) {
         throw 'The original package was modified by the fixture.'
     }
-    'PASS: packaged Windows app kept one hidden owner; two exact Unicode paths uploaded and signed serially using Explorer A; two DPAPI records, unchanged clipboard, and topmost on reopen.'
+    'PASS: modified sidecar was not executed; clipboard and saved settings stayed unchanged; topmost persisted. LIMIT: the TLS fixture intentionally rejected both uploads, so signed history was not tested here.'
 } finally {
     try {
         foreach ($proc in $processes) {
@@ -360,6 +369,9 @@ public static class MdlExplorerAppQaFakeMc {
                 else { [Windows.Forms.Clipboard]::SetDataObject($priorClipboard,$true) }
             }
         } finally {
+            foreach ($listener in @($targetA,$targetB,$signer)) {
+                if ($null -ne $listener) { $listener.Stop() }
+            }
             if ($ownsRun) { Remove-Item -LiteralPath $run -Recurse -Force }
         }
     }

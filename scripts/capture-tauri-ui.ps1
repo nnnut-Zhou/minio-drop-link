@@ -333,23 +333,24 @@ function Verify-NativeQA {
     if (!(Is-NativeVisibleRect $add) -or (Find-NativeUI $labelDrop ([Windows.Automation.ControlType]::Button))) {
         throw 'First run did not show the expected action or exposed a picker without a template.'
     }
-    $pinLabel = Native-Label @(0x7a97,0x53e3,0x7f6e,0x9876)
-    $pin = Wait-NativeUI { Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button) } 'titlebar pin'
-    if ([MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow)) { throw 'A fresh window unexpectedly starts topmost.' }
-    $pin.SetFocus()
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button)) } 'pin button focus'
-    Send-NativeKey '{ENTER}'
-    $null = Wait-NativeUI { [MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow) } 'Windows WS_EX_TOPMOST became active'
-    Send-NativeKey '{ENTER}'
-    $null = Wait-NativeUI { ![MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow) } 'Windows WS_EX_TOPMOST cleared'
-    Write-Output 'PASS: titlebar pin toggles real Win32 topmost style on and off via keyboard; a fresh profile starts unpinned.'
     Native-Frame '01-first-run-native'
     $homeProof = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'first-run'
-    # Use a real keyboard activation, not a lucky accessibility Invoke coinciding with an unchanged frame.
-    $add.SetFocus()
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button)) } 'first-run button focus'
-    Send-NativeKey '{ENTER}'
-    $null = Wait-NativeUI { Find-NativeUI $labelUpload ([Windows.Automation.ControlType]::Edit) } 'first-run template editor'
+    # Actual pointer on the fresh control in the exact process after outline
+    # instrumentation moved the window. Do not rely on prior focus/send-key state.
+    $add = Wait-NativeUI { Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button) } 'fresh Add button after native compositor proof'
+    if (!(Is-NativeVisibleRect $add) -or ![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
+        throw 'The exact first-run template button was not safe to click.'
+    }
+    $bounds = $add.Current.BoundingRectangle
+    if (![MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,[int]($bounds.Left+$bounds.Width/2),[int]($bounds.Top+$bounds.Height/2))) {
+        throw 'No pointer click was sent outside the owned first-run window.'
+    }
+    try {
+        $null = Wait-NativeUI { Find-NativeUI $labelUpload ([Windows.Automation.ControlType]::Edit) } 'first-run template editor' 60
+    } catch {
+        Capture-VerifiedDesktop '01-template-transition-diagnostic'
+        throw
+    }
     $null = Wait-NativeUI { Current-AboutButton } 'settings-only About entry'
     # One synthetically filled field alongside the other empty placeholders; do not save.
     $sampleField = Find-NativeUI $labelUpload ([Windows.Automation.ControlType]::Edit)
@@ -430,6 +431,16 @@ function Verify-NativeQA {
     Native-Frame '07-about-dark-native'
     Send-NativeKey '{ESC}'
     $null = Wait-NativeUI { !(Current-UpdateButton) -and (Is-NativeFocus (Current-AboutButton)) } 'Escape restores About trigger focus'
+    $pinLabel = Native-Label @(0x7a97,0x53e3,0x7f6e,0x9876)
+    $pin = Wait-NativeUI { Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button) } 'titlebar pin'
+    if ([MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow)) { throw 'A fresh window unexpectedly starts topmost.' }
+    $pin.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button)) } 'pin button focus'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { [MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow) } 'Windows WS_EX_TOPMOST became active'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { ![MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow) } 'Windows WS_EX_TOPMOST cleared'
+    Write-Output 'PASS: titlebar pin toggles real Win32 topmost style on and off via keyboard; a fresh profile starts unpinned.'
     Write-Output "PASS: actual Windows WebView2 via UIA + native keyboard and pointer; first run, settings, exact About version $versionText, fixed project/release controls (not clicked), light/dark (header luma $light/$dark), aligned visible options, Escape and restored focus, reachable Save and verified desktop frames."
     Write-Output 'LIMIT: runner exposed no isolated CDP endpoint; DOM-only simulated 150% short viewport test was not run. Native screenshots are synthetic Windows CI compositor evidence, not physical mixed-monitor scaling, actual wallpaper/acrylic appearance, or real login.'
 }

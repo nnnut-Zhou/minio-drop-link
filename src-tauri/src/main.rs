@@ -393,12 +393,18 @@ fn archive_link(h:&history::History,complete:engine::CompletedLink)->Answer<()>{
 #[tauri::command] fn retry_sign(s:State<'_,AppState>,id:String)->Answer<()>{s.engine.retry_sign(&id)}
 fn copy(content:String)->Answer<()>{arboard::Clipboard::new().and_then(|mut c|c.set_text(content)).map_err(|_|"暂时无法复制".into())}
 #[tauri::command] fn copy_link(s:State<'_,AppState>,id:String)->Answer<()>{copy(s.engine.link_text(&id)?)}
-#[tauri::command] fn copy_finished_if_foreground(s:State<'_,AppState>,window:WebviewWindow)->Answer<()>{
-    let next=s.engine.batch_links();
+fn copy_completed_on_desktop(s:&AppState,window:impl FnOnce()->Option<WebviewWindow>)->Answer<()>{
+    // Consume each completion exactly once, even if no WebView exists. Do not
+    // ask the Win32 event loop about a window during idle WebView2 construction.
+    let Some(next)=s.engine.batch_links() else{return Ok(());};
+    let Some(window)=window() else{return Ok(());};
     if window.is_focused().unwrap_or(false)&&window.is_visible().unwrap_or(false)&&!window.is_minimized().unwrap_or(true){
-        if let Some(x)=next{copy(x)?;let _=window.emit("mdl://notice","已复制");}
+        copy(next)?;let _=window.emit("mdl://notice","已复制");
     }
     Ok(())
+}
+#[tauri::command] fn copy_finished_if_foreground(s:&AppState,window:WebviewWindow)->Answer<()>{
+    copy_completed_on_desktop(s,||Some(window))
 }
 fn hide(window:&WebviewWindow,app:&AppHandle){
     if let Some(i)=app.tray_by_id("main-tray"){let _=i.set_visible(true);}
@@ -449,8 +455,10 @@ fn close(window:&WebviewWindow,app:&AppHandle,s:&AppState){
     close(&window,&app,&s);Ok(())
 }
 fn make_window(app:&AppHandle)->tauri::Result<WebviewWindow>{
+            qa_restore_trace("window-preferences-enter");
             let always_on_top=app.state::<AppState>().preferences.lock().ok()
                 .and_then(|p|p.as_ref().ok().map(|p|p.always_on_top)).unwrap_or(false);
+            qa_restore_trace("window-builder-enter");
             let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()))
                 .title("MinioDropLink").always_on_top(always_on_top).inner_size(430.0,165.0).resizable(false).maximizable(false)
                 .transparent(true).background_color(tauri::window::Color(0,0,0,0)).decorations(false).shadow(false).center().visible(false)
@@ -459,9 +467,12 @@ fn make_window(app:&AppHandle)->tauri::Result<WebviewWindow>{
                     ("http",Some("127.0.0.1"),Some(5173))=>cfg!(debug_assertions),
                     _=>false
                 }).build()?;
+            qa_restore_trace("window-builder-returned");
             let outline=Arc::new(Outline::new());
             let shaped=window.hwnd().ok().is_some_and(|h|outline.refresh(h.0 as HWND));
+            qa_restore_trace("window-outline-ready");
             let glass=glass_effect(&window,shaped);
+            qa_restore_trace("window-backdrop-ready");
             if let Ok(mut r)=app.state::<AppState>().runtime.lock(){r.glass=glass;}
             let a=app.clone();let view=window.clone();
             window.on_window_event(move |event|{
@@ -600,7 +611,7 @@ pub fn run(){
                         }
                         last=counts;
                     }
-                    if let Some(w)=watcher.get_webview_window("main"){let _=copy_finished_if_foreground(s,w);}
+                    let _=copy_completed_on_desktop(s,||watcher.get_webview_window("main"));
                 }
             })?;
             if !start {make_window(app.handle())?.show()?;}
