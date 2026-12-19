@@ -84,13 +84,24 @@ public static class MdlUpgradeVisibleWindow {
 }
 '@
 function Wait-ActualWebView($Process) {
-    for($i=0;$i -lt 20;$i++) {
-        if ($Process.HasExited) { throw 'The restored app exited before creating its WebView2 window.' }
-        if ([MdlUpgradeVisibleWindow]::Count($Process.Id) -eq 1 -and
-            @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($Process.Id) AND Name='msedgewebview2.exe'").Count) { return }
-        Start-Sleep -Milliseconds 350
+    $diag = Join-Path $env:RUNNER_TEMP 'mdl-tray-restore-qa.log'
+    $win = 0
+    $children = 0
+    try {
+        for($i=0;$i -lt 40;$i++) {
+            if ($Process.HasExited) { throw "The restored app exited ($($Process.ExitCode)) before opening WebView2." }
+            $win = [MdlUpgradeVisibleWindow]::Count($Process.Id)
+            $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($Process.Id) AND Name='msedgewebview2.exe'").Count
+            if ($win -eq 1 -and $children -gt 0) { return }
+            Start-Sleep -Milliseconds 350
+        }
+        throw "The tray resume path did not open one actual application window with a WebView2 child (windows=$win; children=$children)."
+    } finally {
+        if (Test-Path -LiteralPath $diag) {
+            'Tray restore probe: ' + ((Get-Content -LiteralPath $diag) -join ', ')
+            Remove-Item -LiteralPath $diag -Force
+        }
     }
-    throw 'The tray resume path did not open one actual application window with a WebView2 child.'
 }
 function Hash([string]$File) {
     (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()

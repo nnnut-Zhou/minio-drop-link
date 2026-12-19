@@ -183,14 +183,28 @@ fn hide(window:&WebviewWindow,app:&AppHandle){
     if let Some(i)=app.tray_by_id("main-tray"){let _=i.set_visible(true);}
     let _=window.hide();
 }
+fn qa_restore_trace(stage:&str) {
+    if std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()!=Ok("1")||
+       std::env::var("GITHUB_ACTIONS").as_deref()!=Ok("true")||
+       !std::env::args().any(|arg|arg=="--startup-restore-self-test"){return;}
+    let Some(root)=std::env::var_os("RUNNER_TEMP").map(PathBuf::from).filter(|p|p.is_absolute()) else{return;};
+    use std::io::Write;
+    if let Ok(mut log)=std::fs::OpenOptions::new().create(true).append(true).open(root.join("mdl-tray-restore-qa.log")){
+        let _=writeln!(log,"{}",stage);
+    }
+}
 fn restore(app:&AppHandle){
+    qa_restore_trace("entered-restore");
     let state=app.state::<AppState>();
     let Ok(_guard)=state.restore_lock.lock() else{return;};
     let opened=app.get_webview_window("main").map(Ok).unwrap_or_else(||make_window(app));
     if let Ok(w)=opened{
-        let _=w.show();let _=w.unminimize();let _=w.set_focus();
+        qa_restore_trace("window-built");
+        let shown=w.show().is_ok();let _=w.unminimize();let _=w.set_focus();
+        qa_restore_trace(if shown{"window-shown"}else{"window-show-failed"});
         if let Some(i)=app.tray_by_id("main-tray"){let _=i.set_visible(false);}
     }else{
+        qa_restore_trace("window-build-failed");
         let _=native_message("MinioDropLink","无法打开主窗。请检查 Microsoft Edge WebView2 Runtime。",MB_OK|MB_ICONERROR);
     }
 }
@@ -303,6 +317,7 @@ pub fn run(){
             })?;
             if !start {make_window(app.handle())?.show()?;}
             if qa_restore {
+                qa_restore_trace("registered-qa-event");
                 let handle=app.handle().clone();
                 tauri::async_runtime::spawn_blocking(move||{
                     std::thread::sleep(std::time::Duration::from_millis(950));
