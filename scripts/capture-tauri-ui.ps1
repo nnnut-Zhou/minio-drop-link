@@ -257,15 +257,19 @@ function Is-NativeVisibleRect($element) {
 function Current-ThemePicker { return Find-NativeUI $labelTheme ([Windows.Automation.ControlType]::List) }
 function Current-ThemeTrigger { return Find-NativeUI $labelTheme $null -Focusable }
 function Current-UpdateButton { return Find-NativeUI $labelUpdate ([Windows.Automation.ControlType]::Button) }
-function Open-NativeThemePicker([switch]$AccessiblyActivate) {
+function Open-NativeThemePicker([switch]$Click) {
     $trigger = Wait-NativeUI { Current-ThemeTrigger } 'appearance button'
     Optional-ScrollNative $trigger
     $trigger.SetFocus()
     $null = Wait-NativeUI { Is-NativeFocus (Current-ThemeTrigger) } 'focus on appearance button'
     if (!(Is-NativeVisibleRect $trigger)) { throw 'Appearance button lies outside the native viewport after focusing.' }
-    if ($AccessiblyActivate) {
-        $pattern = $trigger.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
-        $pattern.Invoke()
+    if ($Click) {
+        $r = $trigger.Current.BoundingRectangle
+        $x = [int][Math]::Floor($r.Left + $r.Width / 2)
+        $y = [int][Math]::Floor($r.Top + $r.Height / 2)
+        if ($process.HasExited -or ![MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,$x,$y)) {
+            throw 'Refusing the appearance click without an exact foreground and pointer hit on the test window.'
+        }
     } else {
         Send-NativeKey '{DOWN}'
     }
@@ -336,7 +340,7 @@ function Verify-NativeQA {
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies light and returns focus'
     Native-Frame '02-settings-light-native'
-    $picker = Open-NativeThemePicker -AccessiblyActivate
+    $picker = Open-NativeThemePicker -Click
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelLight $null -within $picker) } 'reopen starts on selected light theme'
     Check-NativePickerGeometry $picker 'light'
     Native-Frame '03-theme-picker-light-native'
@@ -349,7 +353,7 @@ function Verify-NativeQA {
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies dark and returns focus'
     Native-Frame '04-settings-dark-native'
-    $picker = Open-NativeThemePicker -AccessiblyActivate
+    $picker = Open-NativeThemePicker -Click
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelDark $null -within $picker) } 'reopen starts on selected dark theme'
     Check-NativePickerGeometry $picker 'dark'
     Native-Frame '05-theme-picker-dark-native'
@@ -370,7 +374,7 @@ function Verify-NativeQA {
         (Is-NativeVisibleRect (Current-UpdateButton))
     } 'keyboard reaches visible Save and update controls without invoking them'
     Native-Frame '06-save-reachable-native'
-    Write-Output "PASS: actual Windows WebView2 via UIA + native keys; first run, settings, exact update control (not clicked), light/dark (header luma $light/$dark), aligned visible options, Escape and restored focus, reachable Save and verified desktop frames."
+    Write-Output "PASS: actual Windows WebView2 via UIA + native keyboard and pointer; first run, settings, exact update control (not clicked), light/dark (header luma $light/$dark), aligned visible options, Escape and restored focus, reachable Save and verified desktop frames."
     Write-Output 'LIMIT: runner exposed no isolated CDP endpoint; DOM-only simulated 150% short viewport test was not run. Native screenshots are synthetic Windows CI compositor evidence, not physical mixed-monitor scaling, actual wallpaper/acrylic appearance, or real login.'
 }
 
@@ -391,6 +395,10 @@ public sealed class MdlQaBackdrop : Form {
     private static Thread thread;
     private static volatile bool available;
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int left, top, right, bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int x, y; }
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extraInfo);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out RECT r);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
@@ -408,6 +416,15 @@ public sealed class MdlQaBackdrop : Form {
         uint owner;
         GetWindowThreadProcessId(handle,out owner);
         return owner==(uint)expectedProcess;
+    }
+    public static bool ClickExact(IntPtr handle,int expectedProcess,int x,int y) {
+        var p=new POINT { x=x, y=y };
+        if(!HasExactForeground(handle,expectedProcess) || !AppBounds(handle).Contains(x,y) || !SetCursorPos(x,y))return false;
+        var child=WindowFromPoint(p);
+        if(child==IntPtr.Zero || GetAncestor(child,2)!=handle || !HasExactForeground(handle,expectedProcess))return false;
+        mouse_event(0x0002,0,0,0,UIntPtr.Zero);
+        mouse_event(0x0004,0,0,0,UIntPtr.Zero);
+        return true;
     }
     public static bool FocusExact(IntPtr handle,int expectedProcess) {
         uint owner;
