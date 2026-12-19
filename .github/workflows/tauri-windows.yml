@@ -36,7 +36,7 @@ jobs:
             cargo generate-lockfile --manifest-path $manifest
             if ($LASTEXITCODE -ne 0) { throw 'Failed to generate the initial Rust lockfile' }
           }
-          cargo test --features custom-protocol --locked --manifest-path $manifest --bins
+          cargo test --release --features custom-protocol --locked --manifest-path $manifest --bins
           if ($LASTEXITCODE -ne 0) { throw 'Native Rust tests failed' }
           cargo build --features custom-protocol --locked --manifest-path $manifest --release
           if ($LASTEXITCODE -ne 0) { throw 'Release compilation failed' }

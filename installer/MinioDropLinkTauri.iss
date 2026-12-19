@@ -85,7 +85,7 @@ var
   Version: String;
 begin
 #ifdef CiVerifyRuntimeGate
-  ; Only the separate negative-probe installer uses this build definition.
+  { Only the separate negative-probe installer uses this build definition. }
   Result := False;
 #else
   Result :=
