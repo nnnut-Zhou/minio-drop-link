@@ -572,7 +572,10 @@ pub fn run(){
             let tray=tray.build(handle)?;
             tray.set_visible(start)?;
             let watcher=app.handle().clone();
-            let brand=app.default_window_icon().cloned();
+            // Tauri's default icon borrows App. The worker needs owned pixels,
+            // not a clone that retains the setup closure's borrowed lifetime.
+            let brand:Option<tauri::image::Image<'static>>=app.default_window_icon()
+                .map(|icon|tauri::image::Image::new_owned(icon.rgba().to_vec(),icon.width(),icon.height()));
             std::thread::Builder::new().name("desktop-feedback".into()).spawn(move||{
                 let mut last=(0usize,0usize);
                 loop {

@@ -85,6 +85,13 @@ jobs:
         continue-on-error: true
         shell: powershell
         run: ./scripts/test-tauri-explorer.ps1
+      - name: Verify packaged Explorer defaults, background queue and persisted pin
+        id: explorer_app
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          ./scripts/test-tauri-explorer-app.ps1 -PortableZip $zip
       - name: Verify the packaged WebView interface and capture synthetic frames
         id: webview
         continue-on-error: true
@@ -120,7 +127,8 @@ jobs:
           WEBVIEW_RESULT: ${{ steps.webview.outcome }}
           TLS_RESULT: ${{ steps.winhttp_tls.outcome }}
           EXPLORER_RESULT: ${{ steps.explorer_shell.outcome }}
+          EXPLORER_APP_RESULT: ${{ steps.explorer_app.outcome }}
         run: |
-          if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or $env:TLS_RESULT -ne 'success' -or $env:EXPLORER_RESULT -ne 'success' -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and $env:WEBVIEW_RESULT -ne 'success')) {
-            throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; tls=$env:TLS_RESULT; shell=$env:EXPLORER_RESULT; webview=$env:WEBVIEW_RESULT"
+          if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or $env:TLS_RESULT -ne 'success' -or $env:EXPLORER_RESULT -ne 'success' -or $env:EXPLORER_APP_RESULT -ne 'success' -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and $env:WEBVIEW_RESULT -ne 'success')) {
+            throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; tls=$env:TLS_RESULT; shell=$env:EXPLORER_RESULT; explorer-app=$env:EXPLORER_APP_RESULT; webview=$env:WEBVIEW_RESULT"
           }
