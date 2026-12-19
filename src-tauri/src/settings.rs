@@ -1,0 +1,797 @@
+//! Windows settings and install identity shared with MinioDropLink v0.4.0.
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    fs::{self, OpenOptions},
+    io::{self, Read, Write},
+    mem::{size_of, zeroed},
+    os::windows::{ffi::{OsStrExt, OsStringExt}, fs::{MetadataExt, OpenOptionsExt}},
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+};
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde::{Deserialize, Serialize};
+use url::Url;
+use uuid::Uuid;
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, LocalFree, HANDLE, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+        WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Globalization::{CompareStringOrdinal, CSTR_EQUAL},
+    Security::{
+        Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
+        GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    },
+    Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN},
+    Storage::FileSystem::{CreateDirectoryW, MoveFileExW, ReplaceFileW, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_WRITE_THROUGH},
+    System::Registry::{RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_SZ},
+    System::Threading::{CreateMutexW, GetCurrentProcess, OpenProcessToken, ReleaseMutex, WaitForSingleObject},
+};
+use zeroize::{Zeroize, Zeroizing};
+
+const MAX_CONFIG: usize = 1024 * 1024;
+const MAX_LEGACY: usize = 65_536;
+const MAX_TEMPLATES: usize = 50;
+const TEMPLATES_FILE: &str = "templates.dat";
+const LEGACY_FILE: &str = "settings.json";
+const INSTALL_KEY: &str = r"Software\MinioDropLink";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_NAME: &str = "MinioDropLink";
+const INSTALL_MUTEX: &str = r"Local\MinioDropLinkInstallBlock";
+
+const BAD_SETTINGS: &str = "上传模板无法读取或与当前 Windows 用户不匹配。原配置未更改。";
+const WRITE_SETTINGS: &str = "无法保存上传模板。原配置未更改。";
+const BAD_INSTALL_PATH: &str = "登录启动仅支持安装版。";
+
+#[derive(Clone)]
+pub struct Profile {
+    pub upload: String,
+    pub download: String,
+    pub access: String,
+    pub secret: String,
+    pub bucket: String,
+    pub prefix: String,
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        self.access.zeroize();
+        self.secret.zeroize();
+    }
+}
+
+impl Profile {
+    pub fn normalized(mut self) -> Result<Self, String> {
+        self.upload = endpoint(&self.upload, false)?;
+        self.download = endpoint(&self.download, true)?;
+        if !(3..=128).contains(&self.access.len())
+            || !self.access.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
+            || self.secret.is_empty()
+            || self.secret.encode_utf16().count() > 512
+            || self.secret.contains(':')
+            || self.secret.chars().any(char::is_control)
+        {
+            return Err("请填写有效的访问密钥及秘密密钥；不支持 STS 或含冒号的秘密密钥。".into());
+        }
+        self.bucket = self.bucket.trim().to_owned();
+        let b = self.bucket.as_bytes();
+        let lower_or_num = |x: u8| x.is_ascii_lowercase() || x.is_ascii_digit();
+        let numerical = self.bucket.split('.').collect::<Vec<_>>();
+        if !(3..=63).contains(&b.len())
+            || !lower_or_num(b[0])
+            || !lower_or_num(b[b.len() - 1])
+            || !b.iter().all(|&x| lower_or_num(x) || b".-".contains(&x))
+            || self.bucket.contains("..")
+            || (numerical.len() == 4
+                && numerical.iter().all(|part| !part.is_empty() && part.bytes().all(|x| x.is_ascii_digit())))
+        {
+            return Err("请输入有效的 S3 Bucket 名称。".into());
+        }
+        self.prefix = self.prefix.trim().trim_matches('/').to_owned();
+        if !self.prefix.is_empty()
+            && (self.prefix.len() > 700
+                || self.prefix.split('/').any(|p| {
+                    p.is_empty() || p == "." || p == ".."
+                        || p.chars().any(|c| c.is_control() || matches!(c, '\\' | ':' | '?' | '#'))
+                }))
+        {
+            return Err("请输入有效的对象前缀，以 / 分隔且不能含空路径、点路径或保留字符。".into());
+        }
+        Ok(self)
+    }
+}
+
+fn endpoint(input: &str, https_only: bool) -> Result<String, String> {
+    let bad = || {
+        if https_only {
+            "下载链接地址须为 HTTPS S3 入口，只填协议、域名和可选端口。".to_owned()
+        } else {
+            "上传地址须为 HTTP(S) S3 入口，只填协议、域名和可选端口。".to_owned()
+        }
+    };
+    let raw = input.trim();
+    let (_, tail) = raw.split_once("://").ok_or_else(bad)?;
+    // Reject user info and backslashes even where a generic URL parser normalizes them away.
+    if tail.contains('@') || raw.contains('\\') {
+        return Err(bad());
+    }
+    let url = Url::parse(raw).map_err(|_| bad())?;
+    if !(url.scheme() == "https" || (!https_only && url.scheme() == "http"))
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(bad());
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseBehavior {
+    #[default]
+    Ask,
+    Exit,
+    Background,
+}
+
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone)]
+pub struct Template {
+    pub name: String,
+    pub profile: Profile,
+}
+
+#[derive(Clone)]
+pub struct Settings {
+    pub selected_template: Option<String>,
+    pub close_behavior: CloseBehavior,
+    pub theme: Theme,
+    pub templates: Vec<Template>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    pub selected_template: Option<String>,
+    pub close_behavior: CloseBehavior,
+    pub theme: Theme,
+    pub templates: Vec<TemplateView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateView {
+    pub name: String,
+    pub upload: String,
+    pub download: String,
+    pub credentials_saved: bool,
+    pub bucket: String,
+    pub prefix: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateInput {
+    pub name: String,
+    pub upload: String,
+    pub download: String,
+    pub access: Option<String>,
+    pub secret: Option<String>,
+    pub bucket: String,
+    #[serde(default)]
+    pub prefix: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DiskBook {
+    version: u32,
+    selected_template: Option<String>,
+    #[serde(default)]
+    close_behavior: i32,
+    #[serde(default)]
+    theme: i32,
+    templates: Vec<DiskTemplate>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DiskTemplate {
+    name: String,
+    profile: DiskProfile,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "PascalCase")]
+struct DiskProfile {
+    upload: String,
+    download: String,
+    access: String,
+    secret: String,
+    bucket: String,
+    prefix: Option<String>,
+}
+
+impl Drop for DiskProfile {
+    fn drop(&mut self) {
+        self.access.zeroize();
+        self.secret.zeroize();
+    }
+}
+
+impl From<&Profile> for DiskProfile {
+    fn from(p: &Profile) -> Self {
+        Self {
+            upload: p.upload.clone(), download: p.download.clone(), access: p.access.clone(),
+            secret: p.secret.clone(), bucket: p.bucket.clone(), prefix: Some(p.prefix.clone()),
+        }
+    }
+}
+
+impl DiskProfile {
+    fn take_profile(mut self) -> Result<Profile, String> {
+        Profile {
+            upload: std::mem::take(&mut self.upload), download: std::mem::take(&mut self.download),
+            access: std::mem::take(&mut self.access), secret: std::mem::take(&mut self.secret),
+            bucket: std::mem::take(&mut self.bucket), prefix: self.prefix.take().unwrap_or_default(),
+        }.normalized()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct LegacySettings {
+    upload: String,
+    download: String,
+    bucket: String,
+    prefix: Option<String>,
+    credential_data: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            selected_template: None,
+            close_behavior: CloseBehavior::Ask,
+            theme: Theme::System,
+            templates: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn load() -> Result<Self, String> {
+        Self::load_at(&data_root()?).map_err(|_| BAD_SETTINGS.to_owned())
+    }
+
+    fn load_at(root: &Path) -> Result<Self, String> {
+        verify_optional_directory(root).map_err(|_| BAD_SETTINGS.to_owned())?;
+        if let Some(cipher) = read_optional(&root.join(TEMPLATES_FILE), MAX_CONFIG).map_err(|_| BAD_SETTINGS.to_owned())? {
+            return Self::decode(&cipher);
+        }
+        if has_recovery_book(root).map_err(|_| BAD_SETTINGS.to_owned())? {
+            // A filesystem error may have moved a previous encrypted book aside. Do not start over.
+            return Err(BAD_SETTINGS.into());
+        }
+        if let Some(raw) = read_optional(&root.join(LEGACY_FILE), MAX_LEGACY).map_err(|_| BAD_SETTINGS.to_owned())? {
+            let legacy: LegacySettings = serde_json::from_slice(&raw).map_err(|_| BAD_SETTINGS.to_owned())?;
+            let cipher = STANDARD.decode(legacy.credential_data).map_err(|_| BAD_SETTINGS.to_owned())?;
+            let clear = Zeroizing::new(dpapi(&cipher, false).map_err(|_| BAD_SETTINGS.to_owned())?);
+            let mut credentials = Zeroizing::new(serde_json::from_slice::<[String; 2]>(&clear).map_err(|_| BAD_SETTINGS.to_owned())?);
+            let profile = Profile {
+                upload: legacy.upload, download: legacy.download, bucket: legacy.bucket, prefix: legacy.prefix.unwrap_or_default(),
+                access: std::mem::take(&mut credentials[0]), secret: std::mem::take(&mut credentials[1]),
+            }.normalized().map_err(|_| BAD_SETTINGS.to_owned())?;
+            // Do not rewrite either old file on launch, including legacy single-template configuration.
+            return Ok(Self {
+                selected_template: Some("默认".into()), templates: vec![Template { name: "默认".into(), profile }],
+                ..Self::default()
+            });
+        }
+        Ok(Self::default())
+    }
+
+    fn decode(cipher: &[u8]) -> Result<Self, String> {
+        let clear = Zeroizing::new(dpapi(cipher, false).map_err(|_| BAD_SETTINGS.to_owned())?);
+        let raw: DiskBook = serde_json::from_slice(&clear).map_err(|_| BAD_SETTINGS.to_owned())?;
+        if raw.version != 1 || raw.templates.len() > MAX_TEMPLATES {
+            return Err(BAD_SETTINGS.into());
+        }
+        let close_behavior = match raw.close_behavior {
+            0 => CloseBehavior::Ask, 1 => CloseBehavior::Exit, 2 => CloseBehavior::Background, _ => return Err(BAD_SETTINGS.into()),
+        };
+        let theme = match raw.theme { 1 => Theme::Light, 2 => Theme::Dark, _ => Theme::System };
+        let mut settings = Self { selected_template: raw.selected_template, close_behavior, theme, templates: Vec::new() };
+        for raw in raw.templates {
+            checked_name(&raw.name).map_err(|_| BAD_SETTINGS.to_owned())?;
+            if settings.template(&raw.name).is_some() { return Err(BAD_SETTINGS.into()); }
+            settings.templates.push(Template { name: raw.name, profile: raw.profile.take_profile().map_err(|_| BAD_SETTINGS.to_owned())? });
+        }
+        Ok(settings)
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        self.save_at(&data_root()?).map_err(|_| WRITE_SETTINGS.to_owned())
+    }
+
+    fn save_at(&self, root: &Path) -> Result<(), String> {
+        private_directory(root).map_err(|_| WRITE_SETTINGS.to_owned())?;
+        let data = DiskBook {
+            version: 1, selected_template: self.selected_template.clone(),
+            close_behavior: match self.close_behavior { CloseBehavior::Ask => 0, CloseBehavior::Exit => 1, CloseBehavior::Background => 2 },
+            theme: match self.theme { Theme::System => 0, Theme::Light => 1, Theme::Dark => 2 },
+            templates: self.templates.iter().map(|t| DiskTemplate { name: t.name.clone(), profile: (&t.profile).into() }).collect(),
+        };
+        let clear = Zeroizing::new(serde_json::to_vec(&data).map_err(|_| WRITE_SETTINGS.to_owned())?);
+        let cipher = dpapi(&clear, true).map_err(|_| WRITE_SETTINGS.to_owned())?;
+        if cipher.len() > MAX_CONFIG { return Err("上传模板太大，无法保存。".into()); }
+        if let Some(prior) = read_optional(&root.join(TEMPLATES_FILE), MAX_CONFIG).map_err(|_| WRITE_SETTINGS.to_owned())? {
+            // Fail closed if the on-disk book turned corrupt after initial load.
+            Self::decode(&prior)?;
+        } else if has_recovery_book(root).map_err(|_| WRITE_SETTINGS.to_owned())? {
+            return Err(WRITE_SETTINGS.into());
+        }
+        replace_file(root, TEMPLATES_FILE, &cipher).map_err(|_| WRITE_SETTINGS.to_owned())
+    }
+
+    pub fn active_profile(&self) -> Option<&Profile> {
+        self.selected_template.as_deref().and_then(|n| self.template(n)).map(|t| &t.profile)
+    }
+
+    pub fn profile_by_name(&self, name: &str) -> Option<&Profile> {
+        self.template(name).map(|t| &t.profile)
+    }
+
+    pub fn template(&self, name: &str) -> Option<&Template> {
+        self.templates.iter().find(|t| ordinal_equal(OsStr::new(&t.name), OsStr::new(name)))
+    }
+
+    pub fn save_template(&mut self, name: &str, profile: Profile) -> Result<(), String> {
+        let mut updated = self.clone();
+        updated.apply_template(name, profile)?;
+        updated.save()?;
+        *self = updated;
+        Ok(())
+    }
+
+    fn apply_template(&mut self, name: &str, profile: Profile) -> Result<(), String> {
+        let name = checked_name(name)?;
+        let profile = profile.normalized()?;
+        if let Some(existing) = self.templates.iter_mut().find(|t| ordinal_equal(OsStr::new(&t.name), OsStr::new(name))) {
+            existing.profile = profile;
+            self.selected_template = Some(existing.name.clone());
+        } else {
+            if self.templates.len() >= MAX_TEMPLATES { return Err("最多保存 50 个模板。".into()); }
+            self.templates.push(Template { name: name.to_owned(), profile });
+            self.selected_template = Some(name.to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn save_template_input(&mut self, input: TemplateInput) -> Result<(), String> {
+        let name = checked_name(&input.name)?;
+        let existing = self.template(name);
+        let replacement = |new: Option<String>, old: Option<&String>| {
+            new.filter(|v| !v.is_empty()).or_else(|| old.cloned()).unwrap_or_default()
+        };
+        let profile = Profile {
+            upload: input.upload, download: input.download, bucket: input.bucket, prefix: input.prefix,
+            access: replacement(input.access, existing.map(|t| &t.profile.access)),
+            secret: replacement(input.secret, existing.map(|t| &t.profile.secret)),
+        };
+        self.save_template(name, profile)
+    }
+
+    pub fn select_template(&mut self, name: &str) -> Result<(), String> {
+        let name = self.template(name).map(|t| t.name.clone()).ok_or_else(|| "找不到这个上传模板。".to_owned())?;
+        let mut updated = self.clone();
+        updated.selected_template = Some(name);
+        updated.save()?;
+        *self = updated;
+        Ok(())
+    }
+
+    pub fn set_close_behavior(&mut self, value: CloseBehavior) -> Result<(), String> {
+        let mut updated = self.clone();
+        updated.close_behavior = value;
+        updated.save()?;
+        *self = updated;
+        Ok(())
+    }
+
+    pub fn set_theme(&mut self, value: Theme) -> Result<(), String> {
+        let mut updated = self.clone();
+        updated.theme = value;
+        updated.save()?;
+        *self = updated;
+        Ok(())
+    }
+
+    pub fn view(&self) -> SettingsView {
+        SettingsView {
+            selected_template: self.selected_template.clone(), close_behavior: self.close_behavior, theme: self.theme,
+            templates: self.templates.iter().map(|t| TemplateView {
+                name: t.name.clone(), upload: t.profile.upload.clone(), download: t.profile.download.clone(),
+                credentials_saved: !t.profile.access.is_empty() && !t.profile.secret.is_empty(),
+                bucket: t.profile.bucket.clone(), prefix: t.profile.prefix.clone(),
+            }).collect(),
+        }
+    }
+}
+
+fn has_recovery_book(root: &Path) -> io::Result<bool> {
+    let entries = match fs::read_dir(root) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if let Some(name) = name.to_str() {
+            if let Some(uuid) = name.strip_prefix("templates.dat.").and_then(|s| s.strip_suffix(".backup")) {
+                if uuid.len() == 32 && uuid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn checked_name(name: &str) -> Result<&str, String> {
+    let stripped = name.trim();
+    if stripped.is_empty() || stripped.encode_utf16().count() > 40 || stripped.chars().any(char::is_control) {
+        return Err("模板名需要 1 到 40 个字符。".into());
+    }
+    Ok(stripped)
+}
+
+pub fn data_root() -> Result<PathBuf, String> {
+    Ok(local_appdata()?.join("MinioDropLink"))
+}
+
+fn local_appdata() -> Result<PathBuf, String> {
+    let path = env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute());
+    path.ok_or_else(|| "找不到当前 Windows 用户的本地应用目录。".to_owned())
+}
+
+fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn ordinal_equal(left: &OsStr, right: &OsStr) -> bool {
+    let l: Vec<u16> = left.encode_wide().collect();
+    let r: Vec<u16> = right.encode_wide().collect();
+    if l.is_empty() || r.is_empty() { return l == r; }
+    let (Ok(ll), Ok(rl)) = (i32::try_from(l.len()), i32::try_from(r.len())) else { return false; };
+    unsafe { CompareStringOrdinal(l.as_ptr(), ll, r.as_ptr(), rl, 1) == CSTR_EQUAL }
+}
+
+fn ensure_file(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "unsafe settings path")),
+        Err(e) => Err(e),
+    }
+}
+
+fn verify_optional_directory(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "unsafe directory path")),
+        Err(e) => Err(e),
+    }
+}
+
+fn read_optional(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let file = match OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path) {
+        Ok(f) => f, Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || meta.len() > limit as u64 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsafe settings file"));
+    }
+    let mut buf = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut buf)?;
+    if buf.len() > limit { return Err(io::Error::new(io::ErrorKind::InvalidData, "oversize settings file")); }
+    Ok(Some(buf))
+}
+
+struct LocalBytes(*mut core::ffi::c_void);
+impl Drop for LocalBytes {
+    fn drop(&mut self) { if !self.0.is_null() { unsafe { LocalFree(self.0); } } }
+}
+
+fn current_sid() -> io::Result<String> {
+    unsafe {
+        let mut raw: HANDLE = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) == 0 { return Err(io::Error::last_os_error()); }
+        let token = Handle(raw);
+        let mut n = 0;
+        GetTokenInformation(token.0, TokenUser, null_mut(), 0, &mut n);
+        if (n as usize) < size_of::<TOKEN_USER>() { return Err(io::Error::last_os_error()); }
+        let mut bytes = vec![0usize; (n as usize).div_ceil(size_of::<usize>())];
+        if GetTokenInformation(token.0, TokenUser, bytes.as_mut_ptr().cast(), n, &mut n) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut sid = null_mut();
+        if ConvertSidToStringSidW((*bytes.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut sid) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let _free = LocalBytes(sid.cast());
+        let mut n = 0;
+        while *sid.add(n) != 0 { n += 1; }
+        String::from_utf16(std::slice::from_raw_parts(sid, n)).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid SID"))
+    }
+}
+
+pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
+    if verify_optional_directory(path)? { return Ok(()); }
+    let sid = current_sid()?;
+    let sddl = wide(format!("D:P(A;OICI;FA;;;{sid})"));
+    let mut desc = null_mut();
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut desc, null_mut()) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let _free = LocalBytes(desc);
+        let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: desc, bInheritHandle: 0 };
+        if CreateDirectoryW(wide(path).as_ptr(), &sa) != 0 { return Ok(()); }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) && verify_optional_directory(path)? { return Ok(()); }
+        Err(err)
+    }
+}
+
+fn dpapi(input: &[u8], protect: bool) -> io::Result<Vec<u8>> {
+    let len = u32::try_from(input.len()).map_err(|_| io::ErrorKind::InvalidData)?;
+    let source = CRYPT_INTEGER_BLOB { cbData: len, pbData: input.as_ptr() as *mut u8 };
+    let mut target: CRYPT_INTEGER_BLOB = unsafe { zeroed() };
+    unsafe {
+        let ok = if protect {
+            CryptProtectData(&source, null(), null(), null_mut(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut target)
+        } else {
+            CryptUnprotectData(&source, null_mut(), null(), null_mut(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut target)
+        };
+        if ok == 0 { return Err(io::Error::last_os_error()); }
+        let _free = LocalBytes(target.pbData.cast());
+        if target.cbData == 0 { return Ok(Vec::new()); }
+        if target.pbData.is_null() { return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid protected data")); }
+        let out = std::slice::from_raw_parts_mut(target.pbData, target.cbData as usize);
+        let copy = out.to_vec();
+        if !protect { out.zeroize(); }
+        Ok(copy)
+    }
+}
+
+struct TempPath(PathBuf);
+impl Drop for TempPath { fn drop(&mut self) { let _ = fs::remove_file(&self.0); } }
+
+fn replace_file(root: &Path, name: &str, data: &[u8]) -> io::Result<()> {
+    let final_path = root.join(name);
+    let temp = TempPath(root.join(format!("{name}.{}.tmp", Uuid::new_v4().simple())));
+    {
+        let mut file = OpenOptions::new().write(true).create_new(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&temp.0)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+    }
+    let final_w = wide(&final_path);
+    let temp_w = wide(&temp.0);
+    if ensure_file(&final_path)? {
+        // ReplaceFileW moves the original to backup before replacement. Keep that encrypted backup only on failure.
+        let backup = root.join(format!("{name}.{}.backup", Uuid::new_v4().simple()));
+        let backup_w = wide(&backup);
+        if unsafe { ReplaceFileW(final_w.as_ptr(), temp_w.as_ptr(), backup_w.as_ptr(), 0, null_mut(), null_mut()) } == 0 {
+            let error = io::Error::last_os_error();
+            // Some Win32 replacement errors move the original to the backup name before returning.
+            // Restore only into an absent target. Never overwrite an unexpected target or delete a recovery copy.
+            if !final_path.exists() && backup.is_file() {
+                unsafe { MoveFileExW(backup_w.as_ptr(), final_w.as_ptr(), MOVEFILE_WRITE_THROUGH); }
+            }
+            return Err(error);
+        }
+        let _ = fs::remove_file(backup);
+    } else if unsafe { MoveFileExW(temp_w.as_ptr(), final_w.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn expected_install() -> Result<PathBuf, String> {
+    Ok(local_appdata()?.join("Programs").join("MinioDropLink").join("MinioDropLink.exe"))
+}
+
+fn registry_value(key: &str, name: &str) -> io::Result<Option<OsString>> {
+    let key = wide(key);
+    let name = wide(name);
+    let flags = RRF_RT_REG_SZ | RRF_NOEXPAND;
+    let mut cb = 0u32;
+    let get = |typ: *mut u32, data: *mut core::ffi::c_void, size: *mut u32| unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), flags, typ, data, size)
+    };
+    let code = get(null_mut(), null_mut(), &mut cb);
+    if matches!(code, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) { return Ok(None); }
+    if code != ERROR_SUCCESS { return Err(io::Error::from_raw_os_error(code as i32)); }
+    if cb == 0 || cb > 64 * 1024 || cb % 2 != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid registry string"));
+    }
+    let mut value = vec![0u16; cb as usize / 2 + 1];
+    let code = get(null_mut(), value.as_mut_ptr().cast(), &mut cb);
+    if code != ERROR_SUCCESS { return Err(io::Error::from_raw_os_error(code as i32)); }
+    value.truncate(cb as usize / 2);
+    while value.last() == Some(&0) { value.pop(); }
+    if value.contains(&0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid registry string"));
+    }
+    Ok(Some(OsString::from_wide(&value)))
+}
+
+fn installed_path() -> Option<PathBuf> {
+    let executable = env::current_exe().ok()?;
+    let expected = expected_install().ok()?;
+    let registered = registry_value(INSTALL_KEY, "InstalledExe").ok()??;
+    if !ordinal_equal(executable.as_os_str(), expected.as_os_str())
+        || !ordinal_equal(executable.as_os_str(), &registered)
+        || !ensure_file(&expected).ok()?
+        || !verify_optional_directory(expected.parent()?).ok()?
+    {
+        return None;
+    }
+    Some(expected)
+}
+
+fn startup_command(executable: &Path) -> OsString {
+    let mut cmd = OsString::from("\"");
+    cmd.push(executable);
+    cmd.push("\" --startup");
+    cmd
+}
+
+pub fn is_installed() -> bool { installed_path().is_some() }
+
+pub fn startup_enabled() -> bool {
+    installed_path().is_some_and(|p| {
+        registry_value(RUN_KEY, RUN_NAME).ok().flatten().is_some_and(|v| ordinal_equal(&v, &startup_command(&p)))
+    })
+}
+
+struct Key(HKEY);
+impl Drop for Key { fn drop(&mut self) { unsafe { RegCloseKey(self.0); } } }
+
+pub fn set_startup(enabled: bool) -> Result<(), String> {
+    let p = installed_path().ok_or_else(|| BAD_INSTALL_PATH.to_owned())?;
+    let command = startup_command(&p);
+    let prior = registry_value(RUN_KEY, RUN_NAME).map_err(|_| "无法读取当前启动设置。".to_owned())?;
+    let owned = prior.as_ref().is_some_and(|v| ordinal_equal(v, &command));
+    if enabled && prior.is_some() && !owned { return Err("已有另一条同名启动入口，未覆盖。".into()); }
+    if owned == enabled { return Ok(()); }
+    let mut key: HKEY = null_mut();
+    let key_w = wide(RUN_KEY);
+    let name = wide(RUN_NAME);
+    unsafe {
+        let opened = if enabled {
+            RegCreateKeyExW(HKEY_CURRENT_USER, key_w.as_ptr(), 0, null(), 0, KEY_SET_VALUE, null(), &mut key, null_mut())
+        } else {
+            RegOpenKeyExW(HKEY_CURRENT_USER, key_w.as_ptr(), 0, KEY_SET_VALUE, &mut key)
+        };
+        if !enabled && matches!(opened, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) { return Ok(()); }
+        if opened != ERROR_SUCCESS { return Err("无法写入当前启动设置。".into()); }
+        let key = Key(key);
+        let status = if enabled {
+            let cmd = wide(command);
+            RegSetValueExW(key.0, name.as_ptr(), 0, REG_SZ, cmd.as_ptr().cast(), (cmd.len() * 2) as u32)
+        } else {
+            RegDeleteValueW(key.0, name.as_ptr())
+        };
+        if status != ERROR_SUCCESS && !(status == ERROR_FILE_NOT_FOUND && !enabled) {
+            return Err("无法写入当前启动设置。".into());
+        }
+    }
+    Ok(())
+}
+
+struct Handle(HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) { if !self.0.is_null() { unsafe { CloseHandle(self.0); } } }
+}
+
+/// Keep alive on the main thread for the lifetime of the application, not in managed state.
+pub struct InstanceGuard {
+    single: Handle,
+    _install: Handle,
+}
+impl Drop for InstanceGuard { fn drop(&mut self) { unsafe { ReleaseMutex(self.single.0); } } }
+
+pub fn acquire_guard() -> Result<Option<InstanceGuard>, String> {
+    let bad = || "无法建立 MinioDropLink 单实例保护。".to_owned();
+    let sid = current_sid().map_err(|_| bad())?;
+    let app = wide(format!(r"Local\MinioDropLink-{sid}"));
+    let installer = wide(INSTALL_MUTEX);
+    unsafe {
+        let install = Handle(CreateMutexW(null(), 0, installer.as_ptr()));
+        if install.0.is_null() { return Err(bad()); }
+        let single = Handle(CreateMutexW(null(), 0, app.as_ptr()));
+        if single.0.is_null() { return Err(bad()); }
+        match WaitForSingleObject(single.0, 0) {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(InstanceGuard { single, _install: install })),
+            WAIT_TIMEOUT => Ok(None),
+            _ => Err(bad()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn existing_fixture() -> Zeroizing<Vec<u8>> {
+        // Synthetic v0.4.0 .NET serializer wire fixture: PascalCase fields, numeric enums, current-user DPAPI.
+        Zeroizing::new(br#"{"Version":1,"SelectedTemplate":"UPGRADE","CloseBehavior":2,"Theme":2,"Templates":[{"Name":"upgrade","Profile":{"Upload":"http://127.0.0.1:9000","Download":"https://download.example.invalid","Access":"sample","Secret":"fixture-value","Bucket":"sample-bucket","Prefix":null}}]}"#.to_vec())
+    }
+    #[test]
+    fn current_user_dpapi_roundtrip_and_public_view_are_compatible() {
+        let clear = existing_fixture();
+        let sealed = dpapi(&clear, true).unwrap();
+        assert_ne!(&sealed, &*clear);
+        let settings = Settings::decode(&sealed).unwrap();
+        assert_eq!(settings.close_behavior, CloseBehavior::Background);
+        assert_eq!(settings.theme, Theme::Dark);
+        assert_eq!(settings.active_profile().unwrap().secret, "fixture-value");
+        let v = serde_json::to_value(settings.view()).unwrap();
+        assert_eq!(v["selectedTemplate"], "UPGRADE");
+        assert_eq!(v["templates"][0]["credentialsSaved"], true);
+        assert!(v["templates"][0].get("access").is_none());
+        assert!(v["templates"][0].get("secret").is_none());
+        assert!(!v.to_string().contains("fixture-value"));
+        let mut corrupted = sealed;
+        corrupted[16] ^= 0x01;
+        assert!(Settings::decode(&corrupted).is_err());
+    }
+    #[test]
+    fn legacy_is_not_mutated_and_replace_roundtrips() {
+        let root = env::temp_dir().join(format!("miniodroplink-settings-test-{}", Uuid::new_v4().simple()));
+        private_directory(&root).unwrap();
+        let clear = Zeroizing::new(br#"["sample","fixture-legacy"]"#.to_vec());
+        let sealed = STANDARD.encode(dpapi(&clear, true).unwrap());
+        let legacy = serde_json::json!({"Upload":"http://127.0.0.1:9000","Download":"https://download.example.invalid","Bucket":"sample-bucket","CredentialData":sealed}).to_string();
+        fs::write(root.join(LEGACY_FILE), &legacy).unwrap();
+        let mut settings = Settings::load_at(&root).unwrap();
+        assert!(!root.join(TEMPLATES_FILE).exists());
+        assert_eq!(settings.selected_template.as_deref(), Some("默认"));
+        assert_eq!(settings.active_profile().unwrap().secret, "fixture-legacy");
+        settings.theme = Theme::Dark;
+        settings.save_at(&root).unwrap();
+        settings.theme = Theme::Light;
+        settings.save_at(&root).unwrap();
+        assert_eq!(Settings::load_at(&root).unwrap().theme, Theme::Light);
+        assert_eq!(fs::read_to_string(root.join(LEGACY_FILE)).unwrap(), legacy);
+        fs::write(root.join(TEMPLATES_FILE), b"not dpapi").unwrap();
+        assert!(settings.save_at(&root).is_err());
+        assert_eq!(fs::read(root.join(TEMPLATES_FILE)).unwrap(), b"not dpapi");
+        fs::rename(root.join(TEMPLATES_FILE), root.join("templates.dat.00000000000000000000000000000000.backup")).unwrap();
+        assert!(Settings::load_at(&root).is_err());
+        assert!(settings.save_at(&root).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn startup_argument_reuses_v04_path_quoting() {
+        assert_eq!(startup_command(Path::new(r"C:\Users\Space Name\AppData\Local\Programs\MinioDropLink\MinioDropLink.exe")),
+            r#""C:\Users\Space Name\AppData\Local\Programs\MinioDropLink\MinioDropLink.exe" --startup"#);
+    }
+}

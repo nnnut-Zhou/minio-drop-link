@@ -1,0 +1,1006 @@
+//! A single upload worker. Only typed, redacted state crosses the UI boundary.
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsString,
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, Read},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, OnceLock,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+use url::{Position, Url};
+use uuid::Uuid;
+
+pub const MC_SHA256: &str = "c8db13ebeda31497f354c0e950809db0ae9b2a2a69b8afee68c128c37300c157";
+const MAX_PENDING: usize = 250;
+const MAX_HISTORY: usize = 500;
+const LINK_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const MAX_OUTPUT: usize = 65_536;
+const MAX_FRAME: usize = 4_096;
+
+#[derive(Clone)]
+pub struct Profile {
+    pub upload: String,
+    pub download: String,
+    pub access: String,
+    pub secret: String,
+    pub bucket: String,
+    pub prefix: String,
+}
+
+struct Destination {
+    upload: Url,
+    download: Url,
+    profile: Profile,
+}
+impl Destination {
+    fn validate(mut p: Profile) -> Result<Self, String> {
+        let upload = endpoint(&p.upload, false)?;
+        let download = endpoint(&p.download, true)?;
+        if !(3..=128).contains(&p.access.len())
+            || !p.access.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.+-".contains(&c))
+            || p.secret.is_empty()
+            || p.secret.encode_utf16().count() > 512
+            || p.secret.contains(':')
+            || p.secret.chars().any(char::is_control)
+        {
+            return Err("请填写访问密钥和秘密密钥；不支持 STS 或含冒号的秘密密钥。".into());
+        }
+        p.bucket = p.bucket.trim().to_owned();
+        let bucket = p.bucket.as_bytes();
+        let ip_like: Vec<_> = p.bucket.split('.').collect();
+        if !(3..=63).contains(&bucket.len())
+            || !bucket[0].is_ascii_alphanumeric()
+            || !bucket[bucket.len() - 1].is_ascii_alphanumeric()
+            || !bucket.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"-.".contains(c))
+            || p.bucket.contains("..")
+            || (ip_like.len() == 4 && ip_like.iter().all(|n| n.bytes().all(|b| b.is_ascii_digit())))
+        {
+            return Err("请输入有效的 S3 Bucket 名称。".into());
+        }
+        p.prefix = p.prefix.trim().trim_matches('/').to_owned();
+        if p.prefix.len() > 700
+            || (!p.prefix.is_empty() && p.prefix.split('/').any(|s| {
+                s.is_empty() || s == "." || s == ".."
+                    || s.chars().any(|c| c.is_control() || "\\:?#".contains(c))
+            }))
+        {
+            return Err("对象前缀过长或包含空路径、点路径、保留符号。".into());
+        }
+        Ok(Self { upload, download, profile: p })
+    }
+    fn object_key(&self, name: &str) -> Result<String, String> {
+        if name.trim().is_empty() || name == "." || name == ".." || name.chars().any(char::is_control) {
+            return Err("不能使用这个文件名。".into());
+        }
+        let key = if self.profile.prefix.is_empty() {
+            format!("{}/{name}", Uuid::new_v4().simple())
+        } else {
+            format!("{}/{}/{name}", self.profile.prefix, Uuid::new_v4().simple())
+        };
+        if key.len() > 1024 {
+            return Err("对象键超过 1024 字节。".into());
+        }
+        Ok(key)
+    }
+    fn host_env(&self, sign: bool) -> (OsString, OsString) {
+        let u = if sign { &self.download } else { &self.upload };
+        // This pinned mc parses its own raw user-info; do not URL-encode the secret.
+        (
+            (if sign { "MC_HOST_dlout" } else { "MC_HOST_dlin" }).into(),
+            format!("{}://{}:{}@{}", u.scheme(), self.profile.access, self.profile.secret,
+                &u[Position::BeforeHost..Position::AfterPort]).into(),
+        )
+    }
+}
+pub fn validate_profile(profile: Profile) -> Result<(), String> {
+    Destination::validate(profile).map(|_| ())
+}
+fn endpoint(raw: &str, https: bool) -> Result<Url, String> {
+    let error = || if https {
+        "下载链接地址必须是 HTTPS S3 入口，只填协议、域名和可选端口。".to_owned()
+    } else {
+        "上传地址必须是 HTTP(S) S3 入口，只填协议、域名和可选端口。".to_owned()
+    };
+    let raw = raw.trim();
+    if raw.contains('\\') || raw.chars().any(char::is_control) { return Err(error()); }
+    let u = Url::parse(raw).map_err(|_| error())?;
+    let authority = raw.split_once("://").map(|(_, suffix)| suffix).ok_or_else(error)?;
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    if (u.scheme() != "https" && (https || u.scheme() != "http"))
+        || authority.contains(['/', '@', '?', '#'])
+        || u.host().is_none() || u.path() != "/" || u.query().is_some() || u.fragment().is_some()
+    {
+        return Err(error());
+    }
+    Ok(u)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Phase { Queued, Uploading, Uploaded, Signing, Complete, Uncertain, SourceChanged, Skipped }
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub percent: f64,
+    pub approximate: bool,
+    pub counters: String,
+    pub speed: String,
+    pub eta: String,
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobView {
+    pub id: String,
+    pub name: String,
+    phase: Phase,
+    pub detail: Option<&'static str>,
+    pub progress: Option<Progress>,
+    pub action: Option<&'static str>,
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub jobs: Vec<JobView>,
+    pub running: bool,
+    pub revision: u64,
+    pub notice: Option<&'static str>,
+}
+struct Job {
+    view: JobView,
+    original: FileIdentity,
+    path: PathBuf,
+    destination: Option<Arc<Destination>>,
+    key: String,
+    link: Option<(String, Instant)>,
+}
+#[derive(PartialEq, Eq)]
+struct FileIdentity { size: u64, modified: SystemTime }
+impl FileIdentity {
+    fn new(meta: Metadata) -> io::Result<Self> {
+        if !meta.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file")); }
+        Ok(Self { size: meta.len(), modified: meta.modified()? })
+    }
+}
+struct State {
+    jobs: Vec<Job>,
+    run: Option<Arc<AtomicBool>>,
+    revision: u64,
+    notice: Option<&'static str>,
+    recent_batch: Vec<String>,
+}
+impl State {
+    fn tick(&mut self) { self.revision = self.revision.wrapping_add(1); }
+    fn set(&mut self, index: usize, phase: Phase, detail: Option<&'static str>) {
+        let j = &mut self.jobs[index];
+        j.view.phase = phase;
+        j.view.detail = detail;
+        j.view.progress = None;
+        if matches!(phase, Phase::Complete | Phase::Uncertain | Phase::Skipped | Phase::SourceChanged) {
+            j.destination = None;
+        }
+        self.tick();
+    }
+}
+struct Inner {
+    executable: PathBuf,
+    session_root: PathBuf,
+    state: Mutex<State>,
+}
+#[derive(Clone)]
+pub struct Engine { inner: Arc<Inner> }
+impl Engine {
+    pub fn new(executable: PathBuf, session_root: PathBuf) -> Self {
+        Self { inner: Arc::new(Inner {
+            executable, session_root,
+            state: Mutex::new(State { jobs: Vec::new(), run: None, revision: 0, notice: None, recent_batch: Vec::new() }),
+        }) }
+    }
+    /// Call only after acquiring the shared single-instance guard. Never follow a reparse point.
+    pub fn sweep_stale_sessions(&self) {
+        let root = &self.inner.session_root;
+        let Ok(meta) = fs::symlink_metadata(root) else { return; };
+        if !root.is_absolute() || !meta.is_dir() || is_reparse(&meta) { return; }
+        if root.parent().is_some_and(|p| fs::symlink_metadata(p).map(|m| is_reparse(&m)).unwrap_or(true)) { return; }
+        let Ok(entries) = fs::read_dir(root) else { return; };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue; };
+            if name.len() != 32 || !name.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) { continue; }
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else { continue; };
+            if meta.is_dir() && !is_reparse(&meta) { let _ = fs::remove_dir_all(entry.path()); }
+        }
+    }
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn snapshot(&self) -> Snapshot {
+        let s = self.state();
+        let now = Instant::now();
+        Snapshot { jobs: s.jobs.iter().map(|j| {
+            let mut v = j.view.clone();
+            if s.run.is_none() {
+                if j.link.as_ref().is_some_and(|(_, expiry)| *expiry > now) { v.action = Some("copy"); }
+                else if v.phase == Phase::Uploaded { v.action = Some("retry"); }
+            }
+            v
+        }).collect(), running: s.run.is_some(), revision: s.revision, notice: s.notice }
+    }
+    pub fn enqueue(&self, paths: Vec<PathBuf>, profile: Profile, confirm_http: bool) -> Result<usize, String> {
+        let destination = Arc::new(Destination::validate(profile)?);
+        if destination.upload.scheme() == "http" && !confirm_http {
+            return Err("上传地址使用 HTTP；请先确认这是一条可信且获准的内网连接。".into());
+        }
+        let mut s = self.state();
+        if s.run.is_some() { return Err("当前批次仍在运行。".into()); }
+        let mut added = Vec::new();
+        let mut rejected = false;
+        for path in paths {
+            if added.len() == MAX_PENDING { rejected = true; break; }
+            if let Ok(j) = prepare_job(path, destination.clone()) { added.push(j); }
+            else { rejected = true; }
+        }
+        if added.is_empty() { return Err("没有可加入的文件。队列最多 250 个待处理任务。".into()); }
+        let count = added.len();
+        if s.jobs.len() + count > MAX_HISTORY {
+            let excess = s.jobs.len() + count - MAX_HISTORY;
+            s.jobs.drain(..excess);
+        }
+        s.jobs.extend(added);
+        s.notice = if rejected { Some("部分文件未加入。") } else { None };
+        s.recent_batch.clear();
+        let token = Arc::new(AtomicBool::new(false));
+        s.run = Some(token.clone());
+        s.tick();
+        drop(s);
+        self.launch(token, None)?;
+        Ok(count)
+    }
+    pub fn stop(&self) {
+        let s = self.state();
+        if let Some(token) = &s.run { token.store(true, Ordering::Release); }
+    }
+    pub fn retry_sign(&self, id: &str) -> Result<(), String> {
+        let mut s = self.state();
+        if s.run.is_some() { return Err("当前批次仍在运行。".into()); }
+        let i = s.jobs.iter().position(|j| j.view.id == id && j.view.phase == Phase::Uploaded && j.destination.is_some())
+            .ok_or_else(|| "没有可重试签名的对象。".to_owned())?;
+        s.recent_batch.clear();
+        s.notice = None;
+        let token = Arc::new(AtomicBool::new(false));
+        s.run = Some(token.clone());
+        s.tick();
+        drop(s);
+        self.launch(token, Some(i))
+    }
+    pub fn link_text(&self, id: &str) -> Result<String, String> {
+        let s = self.state();
+        if s.run.is_some() { return Err("请在本批任务完成后复制。".into()); }
+        s.jobs.iter().find(|j| j.view.id == id)
+            .and_then(Self::valid_link).map(str::to_owned).ok_or_else(|| "链接不存在或已超过有效期。".into())
+    }
+    /// Consume the newest batch once. The native caller must gate clipboard use on visible/focused.
+    pub fn batch_links(&self) -> Option<String> {
+        let mut s = self.state();
+        if s.run.is_some() { return None; }
+        let ids = std::mem::take(&mut s.recent_batch);
+        let lines: Vec<_> = ids.iter().filter_map(|id| s.jobs.iter().find(|j| &j.view.id == id).and_then(Self::valid_link)).collect();
+        (!lines.is_empty()).then(|| lines.join("\r\n"))
+    }
+    fn valid_link(job: &Job) -> Option<&str> {
+        job.link.as_ref().and_then(|(s, expiry)| (*expiry > Instant::now()).then_some(s.as_str()))
+    }
+    fn launch(&self, cancel: Arc<AtomicBool>, retry: Option<usize>) -> Result<(), String> {
+        let worker = self.clone();
+        if thread::Builder::new().name("miniodroplink-mc".into()).spawn(move || {
+            worker.process(&cancel, retry);
+        }).is_err() {
+            self.finish(Some("不能启动上传工作线程。"), retry.is_none());
+            return Err("不能启动上传工作线程。".into());
+        }
+        Ok(())
+    }
+    fn finish(&self, notice: Option<&'static str>, skip_pending: bool) {
+        let mut s = self.state();
+        if skip_pending {
+            for i in 0..s.jobs.len() {
+                if s.jobs[i].view.phase == Phase::Queued {
+                    s.set(i, Phase::Skipped, Some("未上传。需要时重新拖入该文件。"));
+                }
+            }
+        }
+        if notice.is_some() { s.notice = notice; }
+        s.run = None;
+        s.tick();
+    }
+    fn process(&self, cancel: &AtomicBool, retry: Option<usize>) {
+        let _pinned_file = match verify_mc(&self.inner.executable) {
+            Ok(file) => file,
+            Err(_) => {
+                self.finish(Some("随包的 mc.exe 丢失或校验不一致，请重新解压或安装完整软件。"), retry.is_none());
+                return;
+            }
+        };
+        if let Some(i) = retry {
+            if !cancelled(cancel) { self.sign_at(i, cancel); }
+            self.finish(None, false);
+            return;
+        }
+        while !cancelled(cancel) {
+            let pending = self.state().jobs.iter().position(|j| j.view.phase == Phase::Queued);
+            let Some(i) = pending else { break; };
+            let (path, key, p) = {
+                let s = self.state();
+                let j = &s.jobs[i];
+                (j.path.clone(), j.key.clone(), j.destination.as_ref().unwrap().clone())
+            };
+            let source_lock = stable_file(&path).and_then(|f| {
+                let meta = FileIdentity::new(f.metadata()?)?;
+                if self.state().jobs[i].original != meta {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "changed"));
+                }
+                Ok(f)
+            });
+            let _source_lock = match source_lock {
+                Ok(file) => file,
+                Err(_) => {
+                    self.state().set(i, Phase::SourceChanged, Some("原文件有变动或无法读取。可重新拖入。"));
+                    continue;
+                }
+            };
+            if cancelled(cancel) { break; }
+            self.state().set(i, Phase::Uploading, None);
+            let mut last_tick = None;
+            let result = self.run_mc(&p, &key, Some(&path), cancel, |progress| {
+                let now = Instant::now();
+                if progress.percent < 100.0 && last_tick.is_some_and(|last| now.duration_since(last) < Duration::from_millis(76)) {
+                    return;
+                }
+                last_tick = Some(now);
+                let mut s = self.state();
+                s.jobs[i].view.progress = Some(progress);
+                s.tick();
+            });
+            drop(_source_lock);
+            match result {
+                Ok(_) => {
+                    self.state().set(i, Phase::Uploaded, None);
+                    if !cancelled(cancel) { self.sign_at(i, cancel); }
+                }
+                Err(RunError::Cancelled) => self.state().set(i, Phase::Uncertain, Some("上传已取消，远端结果未确认。")),
+                Err(_) => self.state().set(i, Phase::Uncertain, Some("上传未能确认成功，请检查上传地址、Bucket 和写入权限。")),
+            }
+        }
+        self.finish(None, true);
+    }
+    fn sign_at(&self, i: usize, cancel: &AtomicBool) {
+        let (key, p) = {
+            let mut s = self.state();
+            let j = &s.jobs[i];
+            let result = (j.key.clone(), j.destination.as_ref().unwrap().clone());
+            s.set(i, Phase::Signing, None);
+            result
+        };
+        let result = self.run_mc(&p, &key, None, cancel, |_| {}).and_then(|stdout| {
+            signed_result(&stdout, &p, &key).ok_or(RunError::InvalidLink)
+        });
+        let mut s = self.state();
+        match result {
+            Ok(link) => {
+                let id = s.jobs[i].view.id.clone();
+                s.jobs[i].link = Some((link, Instant::now() + LINK_TTL));
+                s.recent_batch.push(id);
+                s.set(i, Phase::Complete, None);
+            }
+            Err(err) => s.set(i, Phase::Uploaded, Some(match err {
+                RunError::Cancelled => "已上传，签名取消。可只重试签名。",
+                RunError::InvalidLink => "已上传，但返回的签名地址或对象不匹配。可重试签名。",
+                _ => "已上传，但签名失败，请检查下载链接地址和读取权限。可重试签名。",
+            })),
+        }
+    }
+    fn run_mc(&self, p: &Destination, key: &str, source: Option<&Path>, cancel: &AtomicBool,
+        mut report: impl FnMut(Progress)) -> Result<Vec<u8>, RunError>
+    {
+        if cancelled(cancel) { return Err(RunError::Cancelled); }
+        let scratch = Session::new(&self.inner.session_root).map_err(|_| RunError::Io)?;
+        let sign = source.is_none();
+        let mut args: Vec<OsString> = vec!["--config-dir".into(), scratch.0.as_os_str().into(), "--no-color".into(), "--disable-pager".into()];
+        if let Some(path) = source {
+            args.extend(["cp".into(), path.as_os_str().into(), format!("dlin/{}/{key}", p.profile.bucket).into()]);
+        } else {
+            args.extend(["--json".into(), "share".into(), "download".into(), "--expire".into(), "24h".into(),
+                format!("dlout/{}/{key}", p.profile.bucket).into()]);
+        }
+        if cancelled(cancel) { return Err(RunError::Cancelled); }
+        let env = child_env(scratch.0.as_path(), p.host_env(sign));
+        let mut child = native::launch(&self.inner.executable, &args, &scratch.0, env).map_err(|_| RunError::Io)?;
+        // The native process and its job remain local to this worker; a reader handles bounded stdout.
+        let mut stdout = child.stdout.take().ok_or(RunError::Io)?;
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        let reader = thread::Builder::new().name("miniodroplink-mc-output".into()).spawn(move || {
+            if sign {
+                let mut data = Vec::new();
+                let ok = (&mut stdout).take((MAX_OUTPUT + 1) as u64).read_to_end(&mut data).is_ok();
+                let _ = tx.send(Output::Signing(if ok && data.len() <= MAX_OUTPUT { Some(data) } else { None }));
+                // Drain without capturing remaining input to avoid a full pipe blocking mc exit.
+                let _ = io::copy(&mut stdout, &mut io::sink());
+            } else { read_progress(stdout, |p| { let _ = tx.try_send(Output::Uploading(p)); }); }
+        }).map_err(|_| RunError::Io)?;
+        let mut last = None;
+        let mut done = None;
+        while done.is_none() {
+            if cancelled(cancel) {
+                child.kill();
+                break;
+            }
+            match rx.recv_timeout(Duration::from_millis(34)) {
+                Ok(Output::Uploading(p)) => report(p),
+                Ok(Output::Signing(data)) => last = data,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => thread::sleep(Duration::from_millis(15)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => ()
+            }
+            done = child.try_exit().map_err(|_| RunError::Io)?;
+        }
+        let was_cancelled = cancelled(cancel);
+        if was_cancelled { child.kill(); }
+        // Close any descendants after the process exits, so a descendant cannot strand the pipe.
+        child.kill();
+        for event in rx.iter() {
+            match event {
+                Output::Uploading(p) if !was_cancelled => report(p),
+                Output::Signing(data) => last = data,
+                _ => {}
+            }
+        }
+        let _ = reader.join();
+        if was_cancelled { return Err(RunError::Cancelled); }
+        if done != Some(0) { return Err(RunError::Io); }
+        if sign { last.ok_or(RunError::InvalidLink) } else { Ok(Vec::new()) }
+    }
+}
+fn cancelled(token: &AtomicBool) -> bool { token.load(Ordering::Acquire) }
+enum RunError { Io, Cancelled, InvalidLink }
+enum Output { Uploading(Progress), Signing(Option<Vec<u8>>) }
+
+fn prepare_job(path: PathBuf, destination: Arc<Destination>) -> Result<Job, String> {
+    if !path.is_absolute() || path.as_os_str().to_str().is_none() { return Err("需要有效的文件路径。".into()); }
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| "不支持此文件名。".to_owned())?.to_owned();
+    let key = destination.object_key(&name)?;
+    let meta = fs::symlink_metadata(&path).map_err(|_| "不能访问文件。")?;
+    if is_reparse(&meta) { return Err("不支持作为链接的文件。".into()); }
+    let original = FileIdentity::new(meta).map_err(|_| "不能访问文件。")?;
+    let view = JobView { id: Uuid::new_v4().simple().to_string(), name, phase: Phase::Queued,
+        detail: None, progress: None, action: None };
+    Ok(Job { view, original, path, destination: Some(destination), key, link: None })
+}
+fn is_reparse(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    { meta.file_type().is_symlink() }
+}
+fn stable_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1).custom_flags(0x00200000); // share reads, forbid writes/deletes; do not follow final reparse point
+    }
+    let file = options.open(path)?;
+    let m = file.metadata()?;
+    if !m.is_file() || is_reparse(&m) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid file"));
+    }
+    Ok(file)
+}
+fn verify_mc(path: &Path) -> io::Result<File> {
+    if !path.is_absolute() || !path.file_name().is_some_and(|x| x.eq_ignore_ascii_case("mc.exe")) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid binary"));
+    }
+    let mut file = stable_file(path)?;
+    let mut hash = Sha256::new();
+    if file.metadata()?.len() > 128 * 1024 * 1024 { return Err(io::Error::other("wrong binary size")); }
+    let mut buf = [0; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 { break; }
+        hash.update(&buf[..n]);
+    }
+    if format!("{:x}", hash.finalize()) != MC_SHA256 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "wrong binary"));
+    }
+    Ok(file)
+}
+struct Session(PathBuf);
+impl Session {
+    fn new(root: &Path) -> io::Result<Self> {
+        if !root.is_absolute() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid workspace")); }
+        if let Some(parent) = root.parent() {
+            fs::create_dir_all(parent)?;
+            if is_reparse(&fs::symlink_metadata(parent)?) { return Err(io::Error::other("invalid workspace")); }
+        }
+        match native::private_dir(root) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+        let m = fs::symlink_metadata(root)?;
+        if !m.is_dir() || is_reparse(&m) { return Err(io::Error::other("invalid workspace")); }
+        let p = root.join(Uuid::new_v4().simple().to_string());
+        native::private_dir(&p)?;
+        Ok(Self(p))
+    }
+}
+impl Drop for Session { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+fn child_env(scratch: &Path, host: (OsString, OsString)) -> Vec<(OsString, OsString)> {
+    let mut e: Vec<_> = ["SystemRoot", "WINDIR", "SystemDrive", "ProgramData", "USERPROFILE", "LOCALAPPDATA", "APPDATA"]
+        .into_iter().filter_map(|k| std::env::var_os(k).map(|v| (k.into(), v))).collect();
+    e.extend([
+        ("TEMP".into(), scratch.as_os_str().into()), ("TMP".into(), scratch.as_os_str().into()),
+        ("MC_UPDATE".into(), "off".into()), ("MINIO_UPDATE".into(), "off".into()),
+        ("NO_PROXY".into(), "*".into()), host,
+    ]);
+    e
+}
+fn percent_decode(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut raw = s.as_bytes().iter().copied();
+    while let Some(c) = raw.next() {
+        if c == b'%' {
+            let a = (raw.next()? as char).to_digit(16)? as u8;
+            let b = (raw.next()? as char).to_digit(16)? as u8;
+            out.push((a << 4) | b);
+        } else { out.push(c); }
+    }
+    String::from_utf8(out).ok()
+}
+fn valid_link(raw: &str, p: &Destination, key: &str) -> bool {
+    if raw.len() > 16_000 || raw.chars().any(|c| c.is_control() || c.is_whitespace()) || raw.contains('\\') { return false; }
+    let Ok(u) = Url::parse(raw) else { return false; };
+    let exact_path = format!("/{}/{key}", p.profile.bucket);
+    let raw_authority = raw.split_once("://").map(|(_, s)| s.split('/').next().unwrap_or(""));
+    if u.scheme() != "https" || u.host() != p.download.host()
+        || u.port_or_known_default() != p.download.port_or_known_default()
+        || !u.username().is_empty() || u.password().is_some() || u.fragment().is_some()
+        || raw_authority.is_some_and(|s| s.contains('@'))
+        || percent_decode(u.path()).as_deref() != Some(exact_path.as_str())
+    { return false; }
+    let Some(query) = u.query() else { return false; };
+    let mut q = std::collections::HashMap::new();
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else { return false; };
+        let Some(k) = percent_decode(k) else { return false; };
+        let Some(v) = percent_decode(v) else { return false; };
+        if k.is_empty() || v.chars().any(char::is_control) || q.insert(k, v).is_some() { return false; }
+    }
+    let field = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+    let date = field("X-Amz-Date").as_bytes();
+    let signature = field("X-Amz-Signature");
+    field("X-Amz-Algorithm") == "AWS4-HMAC-SHA256"
+        && field("X-Amz-Expires") == "86400"
+        && date.len() == 16 && date[8] == b'T' && date[15] == b'Z'
+        && date[..8].iter().chain(date[9..15].iter()).all(u8::is_ascii_digit)
+        && signature.len() == 64 && signature.bytes().all(|x| x.is_ascii_hexdigit())
+        && !field("X-Amz-Credential").is_empty()
+        && field("X-Amz-SignedHeaders").split(';').any(|header| header == "host")
+}
+fn signed_result(stdout: &[u8], p: &Destination, key: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct LinkRecord { status: Option<String>, share: Option<String> }
+    let parser = serde_json::Deserializer::from_slice(stdout).into_iter::<LinkRecord>();
+    let mut result = None;
+    for item in parser {
+        let row = item.ok()?;
+        if row.status.as_deref() != Some("success") { continue; }
+        let Some(link) = row.share else { continue; };
+        if !valid_link(&link, p, key) || result.replace(link).is_some() { return None; }
+    }
+    result
+}
+fn read_progress(mut stream: impl Read, mut callback: impl FnMut(Progress)) {
+    let mut line = Vec::with_capacity(256);
+    let mut bytes = [0u8; 4096];
+    let mut overflow = false;
+    loop {
+        let count = match stream.read(&mut bytes) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        for &b in &bytes[..count] {
+            if b == b'\r' || b == b'\n' {
+                if !overflow {
+                    if let Some(p) = parse_progress(&line) { callback(p); }
+                }
+                line.clear();
+                overflow = false;
+            } else if line.len() < MAX_FRAME { line.push(b); } else { overflow = true; }
+        }
+    }
+    if !overflow { if let Some(p) = parse_progress(&line) { callback(p); } }
+}
+fn parse_progress(line: &[u8]) -> Option<Progress> {
+    static ANSI: OnceLock<Regex> = OnceLock::new();
+    static FRAME: OnceLock<Regex> = OnceLock::new();
+    if line.is_empty() || line.len() > MAX_FRAME { return None; }
+    let line = std::str::from_utf8(line).ok()?;
+    let line = ANSI.get_or_init(|| Regex::new(r"\x1B\[[0-?]*[ -/]*[@-~]").unwrap()).replace_all(line, "");
+    let get_re = || Regex::new(concat!(
+        r"(?P<counters>(?P<done>[0-9]+(?:\.[0-9]+)?)\s*(?P<du>[KMGTPE]i?B|B)\s*/\s*",
+        r"(?P<total>[0-9]+(?:\.[0-9]+)?)\s*(?P<tu>[KMGTPE]i?B|B))\s*",
+        r"(?:\[[=> \-]*\]\s*)?(?:(?P<pct>[0-9]+(?:\.[0-9]+)?)%\s*)?",
+        r"(?:(?P<speed>[0-9]+(?:\.[0-9]+)?\s*(?:[KMGTPE]i?B|B)/s)\s*)?",
+        r"(?P<eta>(?:[0-9]+(?:\.[0-9]+)?(?:ns|µs|us|ms|s|m|h|d))+)?\s*$"
+    )).unwrap();
+    let c = FRAME.get_or_init(get_re).captures(&line)?;
+    let field = |name| c.name(name).map(|m| m.as_str()).unwrap_or("");
+    let bytes = |n: &str, u: &str| -> Option<f64> {
+        let n: f64 = n.parse().ok()?;
+        let multiplier: f64 = if u.contains('i') { 1024.0 } else { 1000.0 };
+        let pow = if u == "B" { 0 } else { ("KMGTPE".find(u.as_bytes()[0] as char)? + 1) as i32 };
+        let result = n * multiplier.powi(pow);
+        result.is_finite().then_some(result)
+    };
+    let approximate = field("pct").is_empty();
+    let percent = if approximate {
+        let all = bytes(field("total"), field("tu"))?;
+        if all <= 0.0 { return None; }
+        (100.0 * (bytes(field("done"), field("du"))? / all)).min(100.0)
+    } else {
+        let parsed: f64 = field("pct").parse().ok()?;
+        if !(0.0..=100.0).contains(&parsed) { return None; }
+        parsed
+    };
+    Some(Progress { percent, approximate, counters: field("counters").to_owned(),
+        speed: field("speed").to_owned(), eta: if percent >= 100.0 { String::new() } else { field("eta").to_owned() } })
+}
+
+#[cfg(windows)]
+mod native {
+    use super::*;
+    use std::{
+        ffi::{c_void, OsStr},
+        mem::{size_of, MaybeUninit},
+        os::windows::{
+            ffi::OsStrExt,
+            io::{AsRawHandle, FromRawHandle},
+        },
+        ptr::{null, null_mut},
+    };
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        Security::{Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES},
+        Storage::FileSystem::CreateDirectoryW,
+        System::{
+            JobObjects::{
+                CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+                TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            },
+            Pipes::CreatePipe,
+            Threading::{
+                CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+                InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
+                CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+                LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            },
+        },
+    };
+    // Documented UpdateProcThreadAttribute identifiers (PROC_THREAD_ATTRIBUTE_INPUT flag set).
+    const HANDLE_LIST: usize = 0x0002_0002;
+    const JOB_LIST: usize = 0x0002_000d;
+
+    fn check(v: i32) -> io::Result<()> {
+        if v == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+    struct Handle(HANDLE);
+    impl Handle {
+        fn checked(raw: HANDLE) -> io::Result<Self> {
+            if raw.is_null() || raw as isize == -1 { Err(io::Error::last_os_error()) } else { Ok(Self(raw)) }
+        }
+    }
+    impl Drop for Handle {
+        fn drop(&mut self) { unsafe { CloseHandle(self.0); } }
+    }
+    fn wide(s: &OsStr) -> io::Result<Vec<u16>> {
+        let mut b: Vec<_> = s.encode_wide().collect();
+        if b.contains(&0) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "interior null")); }
+        b.push(0);
+        Ok(b)
+    }
+    fn qword(s: &OsStr, dst: &mut Vec<u16>) -> io::Result<()> {
+        let mut count = 0;
+        dst.push(b'"' as u16);
+        for u in s.encode_wide() {
+            match u {
+                0 => return Err(io::Error::new(io::ErrorKind::InvalidInput, "interior null")),
+                92 => count += 1,
+                34 => { dst.extend(std::iter::repeat(92).take(2*count+1)); dst.push(u); count = 0; }
+                _ => { dst.extend(std::iter::repeat(92).take(count)); dst.push(u); count = 0; }
+            }
+        }
+        dst.extend(std::iter::repeat(92).take(count*2));
+        dst.push(b'"' as u16);
+        Ok(())
+    }
+    struct Environment(Vec<u16>);
+    impl Drop for Environment {
+        fn drop(&mut self) {
+            for w in &mut self.0 { unsafe { std::ptr::write_volatile(w, 0); } }
+        }
+    }
+    impl Environment {
+        fn new(mut vars: Vec<(OsString, OsString)>) -> io::Result<Self> {
+            vars.sort_by_key(|(k, _)| k.to_string_lossy().to_ascii_uppercase());
+            let mut b = Self(Vec::new());
+            for (key, value) in vars {
+                let key = wide(&key)?;
+                let mut data = Environment(wide(&value)?);
+                b.0.extend_from_slice(&key[..key.len()-1]);
+                b.0.push(b'=' as u16);
+                b.0.extend_from_slice(&data.0);
+                // The copies used to pass the child environment are wiped on drop.
+                let mut encoding = value.into_encoded_bytes();
+                for x in &mut encoding { unsafe { std::ptr::write_volatile(x, 0); } }
+                data.0.fill(0);
+            }
+            if b.0.is_empty() { b.0.push(0); }
+            b.0.push(0);
+            Ok(b)
+        }
+    }
+    struct AttributeList {
+        _memory: Vec<usize>,
+        ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
+    }
+    impl AttributeList {
+        fn new(count: u32) -> io::Result<Self> {
+            let mut bytes: usize = 0;
+            unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes); }
+            if bytes == 0 { return Err(io::Error::last_os_error()); }
+            let mut memory = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+            let ptr = memory.as_mut_ptr().cast();
+            unsafe { check(InitializeProcThreadAttributeList(ptr, count, 0, &mut bytes))?; }
+            Ok(Self { _memory: memory, ptr })
+        }
+        fn set(&self, attr: usize, buffer: &[HANDLE]) -> io::Result<()> {
+            unsafe {
+                check(UpdateProcThreadAttribute(self.ptr, 0, attr, buffer.as_ptr().cast::<c_void>(),
+                    std::mem::size_of_val(buffer), null_mut(), null_mut()))
+            }
+        }
+    }
+    impl Drop for AttributeList {
+        fn drop(&mut self) { unsafe { DeleteProcThreadAttributeList(self.ptr); } }
+    }
+    pub(super) struct Child {
+        process: Handle,
+        job: Handle,
+        pub(super) stdout: Option<File>,
+    }
+    impl Child {
+        pub(super) fn try_exit(&mut self) -> io::Result<Option<u32>> {
+            match unsafe { WaitForSingleObject(self.process.0, 0) } {
+                WAIT_TIMEOUT => Ok(None),
+                WAIT_OBJECT_0 => {
+                    let mut n = 0;
+                    unsafe { check(GetExitCodeProcess(self.process.0, &mut n))?; }
+                    Ok(Some(n))
+                }
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+        pub(super) fn kill(&mut self) {
+            unsafe { TerminateJobObject(self.job.0, 1); }
+        }
+    }
+    impl Drop for Child {
+        fn drop(&mut self) { self.kill(); }
+    }
+    pub(super) fn launch(
+        executable: &Path, args: &[OsString], root: &Path, env: Vec<(OsString, OsString)>,
+    ) -> io::Result<Child> {
+        let job = Handle::checked(unsafe { CreateJobObjectW(null(), null()) })?;
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { MaybeUninit::zeroed().assume_init() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        unsafe {
+            check(SetInformationJobObject(job.0, JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32))?;
+        }
+        let mut pr = null_mut();
+        let mut pw = null_mut();
+        let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: null_mut(), bInheritHandle: 1 };
+        unsafe { check(CreatePipe(&mut pr, &mut pw, &sa, 0))?; }
+        let stdout = unsafe { File::from_raw_handle(pr) };
+        let writer = Handle(pw);
+        let stdin = File::open("NUL")?;
+        let stderr = OpenOptions::new().write(true).open("NUL")?;
+        unsafe {
+            check(SetHandleInformation(pr, HANDLE_FLAG_INHERIT, 0))?;
+            check(SetHandleInformation(stdin.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))?;
+            check(SetHandleInformation(stderr.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))?;
+        }
+        let handles = [stdin.as_raw_handle(), pw, stderr.as_raw_handle()];
+        let jobs = [job.0];
+        let attrs = AttributeList::new(2)?;
+        attrs.set(HANDLE_LIST, &handles)?;
+        attrs.set(JOB_LIST, &jobs)?;
+        let mut info: STARTUPINFOEXW = unsafe { MaybeUninit::zeroed().assume_init() };
+        info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        info.StartupInfo.hStdInput = stdin.as_raw_handle();
+        info.StartupInfo.hStdOutput = pw;
+        info.StartupInfo.hStdError = stderr.as_raw_handle();
+        info.lpAttributeList = attrs.ptr;
+        let mut result: PROCESS_INFORMATION = unsafe { MaybeUninit::zeroed().assume_init() };
+        let exe = wide(executable.as_os_str())?;
+        let cwd = wide(root.as_os_str())?;
+        let mut cmd = Vec::new();
+        qword(executable.as_os_str(), &mut cmd)?;
+        for arg in args { cmd.push(b' ' as u16); qword(arg, &mut cmd)?; }
+        if cmd.len() >= 32767 { return Err(io::Error::new(io::ErrorKind::InvalidInput, "command too long")); }
+        cmd.push(0);
+        let block = Environment::new(env)?;
+        unsafe {
+            // The kernel receives the exact inherited handles and the kill-on-close job as
+            // launch attributes. We never start an unconfined child if this fails.
+            check(CreateProcessW(exe.as_ptr(), cmd.as_mut_ptr(), null(), null(), 1,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                block.0.as_ptr().cast(), cwd.as_ptr(), &info.StartupInfo, &mut result))?;
+        }
+        let thread_handle = Handle(result.hThread);
+        let process = Handle(result.hProcess);
+        drop(thread_handle);
+        drop(writer);
+        Ok(Child { process, job, stdout: Some(stdout) })
+    }
+    pub(super) fn private_dir(path: &Path) -> io::Result<()> {
+        let sddl = wide(OsStr::new("D:P(A;OICI;FA;;;OW)"))?;
+        let mut descriptor = null_mut();
+        // The owner-only DACL is protected against permissions inherited from a parent.
+        unsafe {
+            check(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut descriptor, null_mut()))?;
+        }
+        struct Descriptor(*mut c_void);
+        impl Drop for Descriptor { fn drop(&mut self) { unsafe { LocalFree(self.0); } } }
+        let _descriptor = Descriptor(descriptor);
+        let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor, bInheritHandle: 0 };
+        let p = wide(path.as_os_str())?;
+        unsafe { check(CreateDirectoryW(p.as_ptr(), &sa)) }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn native_redirect_and_job_smoke() {
+            // This is a synthetic fixture via the Win32 gateway, not a bypass of the packaged
+            // mc checksum. The public worker does not expose arbitrary executable launches.
+            let root = std::env::temp_dir();
+            let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("whoami.exe");
+            let env = child_env(&root, ("MDL_TEST_FIXTURE".into(), "only".into()));
+            let mut p = launch(&exe, &[], &root, env).expect("native job + handle inheritance");
+            let mut stdout = p.stdout.take().unwrap();
+            let mut count = Vec::new();
+            stdout.read_to_end(&mut count).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while p.try_exit().unwrap().is_none() {
+                assert!(Instant::now() < deadline); thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(p.try_exit().unwrap(), Some(0));
+            assert!(!count.is_empty());
+        }
+    }
+}
+#[cfg(not(windows))]
+mod native {
+    use super::*;
+    pub(super) fn private_dir(path: &Path) -> io::Result<()> { fs::create_dir(path) }
+    pub(super) struct Child { pub(super) stdout: Option<File> }
+    impl Child {
+        pub(super) fn try_exit(&mut self) -> io::Result<Option<u32>> { unsupported() }
+        pub(super) fn kill(&mut self) {}
+    }
+    fn unsupported<T>() -> io::Result<T> { Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only")) }
+    pub(super) fn launch(_: &Path, _: &[OsString], _: &Path, _: Vec<(OsString, OsString)>) -> io::Result<Child> { unsupported() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn p() -> Profile {
+        Profile { upload: "https://internal.invalid:9000".into(), download: "https://downloads.invalid:9443".into(),
+            access: "fixture".into(), secret: "synthetic+#@ /%".into(), bucket: "footage-v1".into(), prefix: "南区/影像".into() }
+    }
+    #[test]
+    fn endpoint_and_profile_boundaries() {
+        assert!(validate_profile(p()).is_ok());
+        assert!(endpoint("https://user@downloads.invalid:9443",true).is_err());
+        assert!(endpoint("https://downloads.invalid/d/..",true).is_err());
+        assert!(endpoint("https://downloads.invalid:9443/?source=other",true).is_err());
+        assert!(endpoint("https://downloads.invalid\\@evil.invalid",true).is_err());
+        assert!(endpoint("http://downloads.invalid",true).is_err());
+        assert!(endpoint("http://internal.invalid:9000",false).is_ok());
+        let d = Destination::validate(p()).unwrap_or_else(|_| panic!("valid fixture"));
+        assert!(d.object_key("greenhouse-001.jpg").unwrap().starts_with("南区/影像/"));
+        let (key, raw_env) = d.host_env(true);
+        assert_eq!(key, "MC_HOST_dlout");
+        assert_eq!(raw_env, "https://fixture:synthetic+#@ /%@downloads.invalid:9443");
+    }
+    #[test]
+    fn signing_does_not_rewrite_or_accept_wrong_object() {
+        let d = Destination::validate(p()).unwrap_or_else(|_| panic!("valid fixture"));
+        let sig = "a".repeat(64);
+        let q = format!("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=86400&X-Amz-Date=20261219T090000Z&X-Amz-SignedHeaders=host&X-Amz-Credential=fixture%2Fs3&X-Amz-Signature={sig}");
+        let key = "南区/影像/uuid/相册 1.jpg";
+        let good = format!("https://downloads.invalid:9443/footage-v1/%E5%8D%97%E5%8C%BA/%E5%BD%B1%E5%83%8F/uuid/%E7%9B%B8%E5%86%8C%201.jpg?{q}");
+        assert!(valid_link(&good, &d, key));
+        assert!(!valid_link(&good, &d, "wrong.jpg"));
+        assert!(!valid_link(&good.replace("downloads.invalid","relay.invalid"), &d, key));
+        assert!(!valid_link(&good.replace(":9443",":443"), &d, key));
+        assert!(!valid_link(&format!("{good}&X-Amz-Expires=86400"), &d, key));
+        assert!(!valid_link(&format!("{good}#wrong"), &d, key));
+        let object = serde_json::json!({"status":"success","share":good}).to_string();
+        assert_eq!(signed_result(object.as_bytes(), &d, key), Some(good));
+        assert!(signed_result(format!("{object}\n{object}").as_bytes(), &d, key).is_none());
+    }
+    #[test]
+    fn queue_works_without_leaking_profile_or_starting_unverified_binary() {
+        let root = std::env::temp_dir().join(format!("mdl-engine-test-{}", Uuid::new_v4().simple()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let local = root.join("synthetic fixture.txt");
+        fs::write(&local, b"fixture").unwrap();
+        let engine = Engine::new(root.join("mc.exe"), root.join("sessions"));
+        let mut http = p();
+        http.upload.replace_range(..5, "http");
+        assert!(engine.enqueue(vec![local.clone()], http, false).is_err());
+        assert!(engine.snapshot().jobs.is_empty());
+        assert_eq!(engine.enqueue(vec![local], p(), false), Ok(1));
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while engine.snapshot().running {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let snapshot = engine.snapshot();
+        let data = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(data["jobs"][0]["phase"], "skipped");
+        assert!(snapshot.notice.is_some_and(|v| v.contains("mc.exe")));
+        assert!(!data.to_string().contains("synthetic+#@"));
+        assert!(engine.batch_links().is_none());
+    }
+
+    #[test]
+    fn bounded_status_frames_contain_only_metrics() {
+        let mut data = vec![b'x'; MAX_FRAME + 16];
+        data.extend_from_slice(b"\r\x1b[2Kprivate.jpg: 1 MiB / 4 MiB [==> ] 10 MiB/s 2s\rblocked\r4 MiB / 4 MiB 100% 2s");
+        let mut got = Vec::new();
+        read_progress(data.as_slice(), |v| got.push(v));
+        assert_eq!(got.len(),2);
+        assert_eq!(got[0].percent, 25.0);
+        assert!(got[0].approximate);
+        assert_eq!(got[0].speed, "10 MiB/s");
+        assert_eq!(got[0].eta, "2s");
+        assert_eq!(got[1].percent, 100.0);
+        assert!(got[1].eta.is_empty());
+        assert!(!serde_json::to_string(&got).unwrap().contains("private"));
+    }
+}
+

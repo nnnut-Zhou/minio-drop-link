@@ -1,0 +1,292 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![allow(non_snake_case)]
+
+#[cfg(windows)]
+mod engine;
+#[cfg(windows)]
+mod settings;
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("MinioDropLink runs on Windows. For frontend development use npm run dev.");
+}
+
+#[cfg(windows)]
+mod app {
+use super::{engine,settings};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::{
+    AppHandle, DragDropEvent, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+use tauri::menu::{Menu,MenuItem};
+use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
+use tauri_plugin_dialog::DialogExt;
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::System::Registry::{RegGetValueW,HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE,RRF_RT_REG_DWORD,RRF_RT_REG_SZ,RRF_SUBKEY_WOW6432KEY};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics,SystemParametersInfoW,HIGHCONTRASTW,HCF_HIGHCONTRASTON,SM_REMOTESESSION,SPI_GETHIGHCONTRAST,
+    MessageBoxW, IDYES, MB_ICONERROR,MB_ICONWARNING, MB_OK,MB_YESNO,SW_SHOWNORMAL,
+};
+
+const RELEASES:&str="https://github.com/nnnut-Zhou/minio-drop-link/releases";
+const RUNTIME_HELP:&str="https://developer.microsoft.com/microsoft-edge/webview2/#download";
+type Answer<T>=Result<T,String>;
+struct AppState {
+    preferences:Mutex<Answer<settings::Settings>>,
+    engine:engine::Engine,
+    pending:Mutex<Option<(Vec<PathBuf>,engine::Profile)>>,
+    runtime:Mutex<Runtime>,
+}
+struct Runtime { glass:bool, dimensions:(bool,usize,bool,bool,bool),  }
+#[derive(serde::Serialize)]
+#[serde(rename_all="camelCase")]
+struct View {
+    #[serde(flatten)] settings:settings::SettingsView,
+    installed:bool,
+    startup:bool,
+    glass:bool,
+}
+fn w(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
+fn open(url:&str)->Answer<()> {
+    let action=w("open");let url=w(url);
+    let ret=unsafe{ShellExecuteW(std::ptr::null_mut(),action.as_ptr(),url.as_ptr(),std::ptr::null(),std::ptr::null(),SW_SHOWNORMAL)};
+    if ret as isize>32 {Ok(())}else{Err("无法打开系统浏览器".into())}
+}
+fn native_message(title:&str,detail:&str,flags:u32)->i32 {
+    let title=w(title);let detail=w(detail);
+    unsafe{MessageBoxW(std::ptr::null_mut(),detail.as_ptr(),title.as_ptr(),flags)}
+}
+fn has_runtime()->bool {
+    let path=w(r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}");
+    let pv=w("pv");
+    [(HKEY_LOCAL_MACHINE,RRF_RT_REG_SZ|RRF_SUBKEY_WOW6432KEY),(HKEY_CURRENT_USER,RRF_RT_REG_SZ)].into_iter().any(|(h,flags)|{
+        let mut buf=[0u16;128];let mut bytes=std::mem::size_of_val(&buf) as u32;
+        let ret=unsafe{RegGetValueW(h,path.as_ptr(),pv.as_ptr(),flags,std::ptr::null_mut(),buf.as_mut_ptr().cast(),&mut bytes)};
+        ret==0 && String::from_utf16_lossy(&buf[..((bytes/2) as usize).saturating_sub(1).min(buf.len())])
+           .split('.').any(|v|v.parse::<u32>().unwrap_or(0)>0)
+    })
+}
+fn glass_effect(window:&WebviewWindow)->bool {
+    let key=w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");let setting=w("EnableTransparency");
+    let mut enabled=1u32;let mut bytes=4;
+    let mut contrast:HIGHCONTRASTW=unsafe{std::mem::zeroed()};
+    contrast.cbSize=std::mem::size_of::<HIGHCONTRASTW>() as u32;
+    let contrast_ok=unsafe{SystemParametersInfoW(SPI_GETHIGHCONTRAST,contrast.cbSize,(&mut contrast as *mut HIGHCONTRASTW).cast(),0)}!=0;
+    // Do not use legacy undocumented BlurBehind (lags badly on some Windows 10/11 builds).
+    let _=unsafe{RegGetValueW(HKEY_CURRENT_USER,key.as_ptr(),setting.as_ptr(),RRF_RT_REG_DWORD,std::ptr::null_mut(),(&mut enabled as *mut u32).cast(),&mut bytes)};
+    let Ok(handle)=window.hwnd() else{return false;};let handle=handle.0 as HWND;
+    let radius=2i32;
+    let permitted=enabled!=0&&contrast_ok&&contrast.dwFlags&HCF_HIGHCONTRASTON==0&&unsafe{GetSystemMetrics(SM_REMOTESESSION)}==0;
+    // DWMSBT_TRANSIENTWINDOW ("Desktop Acrylic") is documented from Windows 11 22621.
+    let mode=if permitted {3i32}else{1i32};
+    unsafe {
+        DwmSetWindowAttribute(handle,33,(&radius as *const i32).cast(),4);
+        let result=DwmSetWindowAttribute(handle,38,(&mode as *const i32).cast(),4);
+        permitted&&result>=0
+    }
+}
+fn fit(window:&WebviewWindow,(settings,count,busy,configured,problem):(bool,usize,bool,bool,bool))->Answer<()> {
+    let monitor=window.current_monitor().map_err(|_|"无法读取此屏幕")?;
+    let Some(m)=monitor else{return Ok(());};let area=m.work_area();let scale=m.scale_factor();
+    let scaled=|n:i32| (n as f64*scale).round() as i32;
+    let inset=scaled(7);
+    let want=if settings{620}else{(if configured{177}else{145})+37*count.min(3) as i32+(if busy{43}else{0})+(if problem{42}else{0})};
+    let w=scaled(430).min((area.size.width as i32-2*inset).max(1));
+    let h=scaled(want).min((area.size.height as i32-2*inset).max(1));
+    let pos=window.outer_position().map_err(|_|"无法定位窗口")?;
+    let xmin=area.position.x+inset.min(area.size.width as i32/2);
+    let ymin=area.position.y+inset.min(area.size.height as i32/2);
+    let x=pos.x.clamp(xmin,(area.position.x+area.size.width as i32-inset-w).max(xmin));
+    let y=pos.y.clamp(ymin,(area.position.y+area.size.height as i32-inset-h).max(ymin));
+    if window.inner_size().ok()!=Some(PhysicalSize::new(w as u32,h as u32)){window.set_size(PhysicalSize::new(w as u32,h as u32)).map_err(|_|"无法调整窗口")?;}
+    if (pos.x,pos.y)!=(x,y){window.set_position(PhysicalPosition::new(x,y)).map_err(|_|"无法移动窗口")?;}
+    Ok(())
+}
+fn state_view(s:&AppState)->Answer<View>{
+    let preferences=s.preferences.lock().map_err(|_|"设置暂不可用")?;
+    let prefs=preferences.as_ref().map_err(Clone::clone)?;
+    let glass=s.runtime.lock().map_err(|_|"窗口暂不可用")?.glass;
+    Ok(View{settings:prefs.view(),installed:settings::is_installed(),startup:settings::startup_enabled(),glass})
+}
+fn mutate<F:FnOnce(&mut settings::Settings)->Answer<()>>(s:&AppState, f:F)->Answer<View>{
+    {
+        let mut p=s.preferences.lock().map_err(|_|"设置暂不可用")?;
+        f(p.as_mut().map_err(|e|e.clone())?)?;
+    }
+    state_view(s)
+}
+#[tauri::command] fn bootstrap(s:State<'_,AppState>)->Answer<View>{state_view(&s)}
+#[tauri::command] fn save_template(s:State<'_,AppState>,draft:settings::TemplateInput)->Answer<View>{mutate(&s,|p|p.save_template_input(draft))}
+#[tauri::command] fn select_template(s:State<'_,AppState>,value:String)->Answer<View>{mutate(&s,|p|p.select_template(&value))}
+#[tauri::command] fn set_close(s:State<'_,AppState>,value:settings::CloseBehavior)->Answer<View>{mutate(&s,|p|p.set_close_behavior(value))}
+#[tauri::command] fn set_theme(s:State<'_,AppState>,value:settings::Theme)->Answer<View>{mutate(&s,|p|p.set_theme(value))}
+#[tauri::command] fn set_startup(s:State<'_,AppState>,value:bool)->Answer<View>{settings::set_startup(value)?;state_view(&s)}
+#[tauri::command] fn fit_window(window:WebviewWindow,s:State<'_,AppState>,settings:bool,rows:usize,uploading:bool,configured:bool,problem:bool)->Answer<()> {
+    let dims=(settings,rows,uploading,configured,problem);
+    s.runtime.lock().map_err(|_|"窗口暂不可用")?.dimensions=dims;
+    fit(&window,dims)
+}
+#[tauri::command] fn minimize_window(window:WebviewWindow)->Answer<()>{window.minimize().map_err(|_|"无法最小化窗口".into())}
+#[tauri::command] fn open_updates()->Answer<()>{open(RELEASES)}
+fn profile(s:&AppState)->Answer<Option<engine::Profile>>{
+    let p=s.preferences.lock().map_err(|_|"设置暂不可用")?;
+    let p=p.as_ref().map_err(Clone::clone)?;
+    Ok(p.active_profile().map(|q|engine::Profile{upload:q.upload.clone(),download:q.download.clone(),access:q.access.clone(),secret:q.secret.clone(),bucket:q.bucket.clone(),prefix:q.prefix.clone()}))
+}
+fn enqueue(s:&AppState,paths:Vec<PathBuf>)->Answer<&'static str>{
+    if paths.is_empty(){return Ok("empty");}
+    let p=match profile(s)?{Some(p)=>p,None=>return Ok("setup")};
+    if p.upload.get(..7).is_some_and(|x|x.eq_ignore_ascii_case("http://")) {
+        let mut pending=s.pending.lock().map_err(|_|"上传暂不可用")?;
+        if pending.is_some(){return Err("请先处理当前 HTTP 上传提示。".into());}
+        *pending=Some((paths,p));
+        return Ok("confirm_http");
+    }
+    s.engine.enqueue(paths,p,false)?;
+    Ok("queued")
+}
+#[tauri::command] async fn pick_files(window:WebviewWindow,app:AppHandle)->Answer<&'static str>{
+    let host=app.clone();
+    let paths=tauri::async_runtime::spawn_blocking(move || {
+        host.dialog().file().set_parent(&window).blocking_pick_files().unwrap_or_default()
+          .into_iter().filter_map(|p|p.into_path().ok()).collect::<Vec<_>>()
+    }).await.map_err(|_|"无法打开选择文件窗口")?;
+    tauri::async_runtime::spawn_blocking(move||{let s=app.state::<AppState>();enqueue(&s,paths)})
+        .await.map_err(|_|"无法读取入队文件".to_owned())?
+}
+#[tauri::command] fn resolve_http(s:State<'_,AppState>,allow:bool)->Answer<()>{
+    let files=s.pending.lock().map_err(|_|"上传暂不可用")?.take();
+    if let (true,Some((files,p)))=(allow,files){s.engine.enqueue(files,p,true)?;}
+    Ok(())
+}
+#[tauri::command] fn queue_state(s:State<'_,AppState>)->engine::Snapshot{s.engine.snapshot()}
+#[tauri::command] fn stop_queue(s:State<'_,AppState>){s.engine.stop();}
+#[tauri::command] fn retry_sign(s:State<'_,AppState>,id:String)->Answer<()>{s.engine.retry_sign(&id)}
+fn copy(content:String)->Answer<()>{arboard::Clipboard::new().and_then(|mut c|c.set_text(content)).map_err(|_|"暂时无法复制".into())}
+#[tauri::command] fn copy_link(s:State<'_,AppState>,id:String)->Answer<()>{copy(s.engine.link_text(&id)?)}
+#[tauri::command] fn copy_finished_if_foreground(s:State<'_,AppState>,window:WebviewWindow)->Answer<()>{
+    let next=s.engine.batch_links();
+    if window.is_focused().unwrap_or(false)&&window.is_visible().unwrap_or(false)&&!window.is_minimized().unwrap_or(true){
+        if let Some(x)=next{copy(x)?;let _=window.emit("mdl://notice","已复制");}
+    }
+    Ok(())
+}
+fn hide(window:&WebviewWindow,app:&AppHandle){
+    if let Some(i)=app.tray_by_id("main-tray"){let _=i.set_visible(true);}
+    let _=window.hide();
+}
+fn restore(app:&AppHandle){
+    if let Some(w)=app.get_webview_window("main"){
+        let _=w.show();let _=w.unminimize();let _=w.set_focus();
+        if let Some(i)=app.tray_by_id("main-tray"){let _=i.set_visible(false);}
+    }
+}
+fn quit(app:&AppHandle){
+    if let Some(s)=app.try_state::<AppState>(){s.engine.stop();}
+    app.exit(0);
+}
+fn close(window:&WebviewWindow,app:&AppHandle,s:&AppState){
+    let behavior=s.preferences.lock().ok().and_then(|x|x.as_ref().ok().map(|p|p.close_behavior));
+    match behavior {
+        Some(settings::CloseBehavior::Exit)=>quit(app),
+        Some(settings::CloseBehavior::Background)=>hide(window,app),
+        Some(settings::CloseBehavior::Ask)=>{let _=window.emit("mdl://prompt","close");}
+        None=>quit(app),
+    }
+}
+#[tauri::command] fn request_close(window:WebviewWindow,app:AppHandle,s:State<'_,AppState>){close(&window,&app,&s)}
+#[tauri::command] fn resolve_close(window:WebviewWindow,app:AppHandle,s:State<'_,AppState>,value:settings::CloseBehavior)->Answer<()>{
+    if matches!(value,settings::CloseBehavior::Ask){return Ok(());}
+    mutate(&s,|p|p.set_close_behavior(value))?;
+    close(&window,&app,&s);Ok(())
+}
+fn upgrade_test()->bool{
+    let Ok(s)=settings::Settings::load() else{return false;};
+    let view=s.view();
+    view.selected_template.as_deref()==Some("移行测试二")&&
+        view.close_behavior==settings::CloseBehavior::Background&&view.theme==settings::Theme::Dark&&
+        ["升级测试一","移行测试二"].iter().enumerate().all(|(i,name)|s.profile_by_name(name).is_some_and(|p|
+            p.access==format!("probe-access-{}",i+1)&&p.secret==format!("probe-secret-{}",i+1)&&
+            p.upload=="https://minio-probe.example.invalid:9000"&&p.download=="https://files-probe.example.invalid"&&
+            p.bucket==["first-probe","second-probe"][i]&&p.prefix==["probe-one","probe-two"][i]))
+}
+pub fn run(){
+    // Automated same-user upgrade compatibility: no UI, no user data or values written to stdout.
+    if std::env::args().any(|arg|arg=="--upgrade-self-test") {
+        let allowed=std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()==Ok("1")&&std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true");
+        std::process::exit(if allowed&&upgrade_test(){0}else{71});
+    }
+    let start=std::env::args().any(|arg|arg=="--startup");
+    if start&&(!settings::is_installed()||!settings::startup_enabled()){return;}
+    if !has_runtime(){
+        if start {return;}
+        if native_message("MinioDropLink","缺少 Microsoft Edge WebView2 Runtime。可在微软网页下载 x64 Evergreen 独立安装程序，装好后再打开。现在打开微软下载页吗？",MB_YESNO|MB_ICONWARNING)==IDYES{let _=open(RUNTIME_HELP);}
+        return;
+    }
+    let _guard=match settings::acquire_guard(){Ok(Some(g))=>g,Ok(None)=>return,Err(_)=>{let _=native_message("MinioDropLink","无法获取程序单实例锁。",MB_OK|MB_ICONERROR);return;}};
+    let app=tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_close,set_theme,set_startup,fit_window,minimize_window,open_updates,pick_files,resolve_http,queue_state,stop_queue,retry_sign,copy_link,copy_finished_if_foreground,request_close,resolve_close])
+        .setup(move |app|{
+            let exe=std::env::current_exe()?;
+            let sidecar=exe.with_file_name("mc.exe");
+            let state_path=settings::data_root().map_err(std::io::Error::other)?;
+            let engine=engine::Engine::new(sidecar,state_path.join("sessions-tauri"));
+            engine.sweep_stale_sessions();
+            app.manage(AppState{preferences:Mutex::new(settings::Settings::load()),engine,pending:Mutex::new(None),runtime:Mutex::new(Runtime{glass:false,dimensions:(false,0,false,false,false)})});
+            let handle=app.handle();
+            let menu=Menu::with_items(handle,&[&MenuItem::with_id(handle,"quit","退出",true,None::<&str>)?])?;
+            let mut tray=TrayIconBuilder::with_id("main-tray").menu(&menu).show_menu_on_left_click(false).tooltip("MinioDropLink")
+                .on_menu_event(|a,e|{if e.id.as_ref()=="quit"{quit(a);}})
+                .on_tray_icon_event(|i,e|{if matches!(e,TrayIconEvent::DoubleClick{button:MouseButton::Left,..}){restore(i.app_handle());}});
+            if let Some(icon)=app.default_window_icon(){tray=tray.icon(icon.clone());}
+            let tray=tray.build(handle)?;
+            tray.set_visible(start)?;
+            let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()))
+                .title("MinioDropLink").inner_size(430.0,165.0).resizable(false).maximizable(false)
+                .transparent(true).decorations(false).shadow(true).center().visible(false).drag_and_drop(true)
+                .on_navigation(|url|match (url.scheme(),url.host_str(),url.port()){
+                    ("tauri",Some("localhost"),_)|("http"|"https",Some("tauri.localhost"),_)=>true,
+                    ("http",Some("127.0.0.1"),Some(5173))=>cfg!(debug_assertions),
+                    _=>false
+                }).build()?;
+            let glass=glass_effect(&window);
+            if let Ok(mut r)=app.state::<AppState>().runtime.lock(){r.glass=glass;}
+            let a=app.handle().clone();let view=window.clone();
+            window.on_window_event(move |event|{
+                let s=a.state::<AppState>();
+                match event {
+                    WindowEvent::CloseRequested{api,..}=>{api.prevent_close();close(&view,&a,&s);}
+                    WindowEvent::DragDrop(DragDropEvent::Enter{..})=>{if profile(&s).ok().flatten().is_some(){let _=view.emit("mdl://drag",true);}}
+                    WindowEvent::DragDrop(DragDropEvent::Leave)=>{let _=view.emit("mdl://drag",false);}
+                    WindowEvent::DragDrop(DragDropEvent::Drop{paths,..})=>{
+                        let _=view.emit("mdl://drag",false);
+                        let (host,panel,files)=(a.clone(),view.clone(),paths.clone());
+                        tauri::async_runtime::spawn_blocking(move||{
+                            let s=host.state::<AppState>();
+                            match enqueue(&s,files){Ok(x)=>{let _=panel.emit("mdl://incoming",x);},Err(e)=>{let _=panel.emit("mdl://error",e);}}
+                        });
+                    }
+                    WindowEvent::ScaleFactorChanged{..}=>{let w=view.clone();let d=s.runtime.lock().ok().map(|r|r.dimensions);let _=a.run_on_main_thread(move||{if let Some(d)=d{let _=fit(&w,d);}});}
+                    WindowEvent::Focused(true)=>{let effect=glass_effect(&view);if let Ok(mut r)=s.runtime.lock(){if effect!=r.glass{r.glass=effect;let _=view.emit("mdl://glass",effect);}}}
+                    _=>{}
+                }
+            });
+            let watcher=app.handle().clone();
+            std::thread::Builder::new().name("foreground-copy".into()).spawn(move||loop{
+                std::thread::sleep(std::time::Duration::from_millis(450));
+                let Some(s)=watcher.try_state::<AppState>() else{break;};
+                if let Some(w)=watcher.get_webview_window("main"){let _=copy_finished_if_foreground(s,w);}
+            })?;
+            if !start {window.show()?;}
+            Ok(())
+        }).run(tauri::generate_context!());
+    if app.is_err(){let _=native_message("MinioDropLink","无法启动窗口。请检查 WebView2 是否可用。",MB_OK|MB_ICONERROR);}
+}
+}
+#[cfg(windows)]
+fn main(){app::run();}

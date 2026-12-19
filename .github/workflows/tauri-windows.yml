@@ -1,0 +1,61 @@
+name: Tauri Windows acceptance
+on:
+  push:
+    branches: ['feature/tauri-desktop-rework']
+  pull_request:
+    branches: [main]
+    paths: ['src-tauri/**', 'web/**', 'package*.json', 'index.html', 'scripts/*tauri*', 'installer/*Tauri*']
+  workflow_dispatch:
+concurrency:
+  group: tauri-windows-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile the pinned React interface and original Windows icon
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to install locked frontend' }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to build frontend' }
+          New-Item -ItemType Directory -Force ./src-tauri/icons | Out-Null
+          ./scripts/write-icon.ps1 -Output (Join-Path $PWD 'src-tauri/icons/icon.ico')
+      - name: Build the real Windows executable and run Rust native tests
+        shell: pwsh
+        run: |
+          $manifest = './src-tauri/Cargo.toml'
+          if (!(Test-Path ./src-tauri/Cargo.lock)) {
+            cargo generate-lockfile --manifest-path $manifest
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to generate the initial Rust lockfile' }
+          }
+          cargo test --features custom-protocol --locked --manifest-path $manifest --bins
+          if ($LASTEXITCODE -ne 0) { throw 'Native Rust tests failed' }
+          cargo build --features custom-protocol --locked --manifest-path $manifest --release
+          if ($LASTEXITCODE -ne 0) { throw 'Release compilation failed' }
+      - name: Stage exact Rust dependency resolution temporarily
+        if: always() && github.ref == 'refs/heads/feature/tauri-desktop-rework'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-lockfile-for-review
+          path: src-tauri/Cargo.lock
+          if-no-files-found: warn
+          retention-days: 1
+      - name: Package the compatible installer without publishing
+        shell: pwsh
+        run: |
+          $app = (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path
+          ./scripts/package-tauri.ps1 -Application $app -OutputDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-package') -GateProbeDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa')
+      - name: Exercise v0.4.0 direct coverage and restart compatibility on Windows
+        shell: powershell
+        run: |
+          $assets = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package'
+          $gate = Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa/MinioDropLink-WebView2Gate-QA-DO-NOT-DISTRIBUTE.exe'
+          ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.5.0-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.5.0-windows-x64.zip') -GateProbeInstaller $gate

@@ -1,5 +1,10 @@
 /out/
 /dist/
+/dist-tauri/
+/node_modules/
+/src-tauri/target/
+/src-tauri/gen/
+/src-tauri/icons/
 *.exe
 *.zip
 *.sha256
