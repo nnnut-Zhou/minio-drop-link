@@ -18,7 +18,7 @@ if(!(Test-Path -LiteralPath $vc)) { throw 'vcvarsall.bat missing.' }
 $cmdPath=Join-Path $build 'build-probe.cmd'
 @('@echo off',('call "'+$vc+'" x64 10.0.26100.0'),'if errorlevel 1 exit /b %errorlevel%',
   'if not exist "%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt\winrt\Windows.UI.Composition.h" exit /b 8',
-  'cl /nologo /std:c++17 /EHsc /W4 /utf-8 /DUNICODE /D_UNICODE /MT /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" host-backdrop.cpp /Fe:host-backdrop.exe /link /subsystem:console windowsapp.lib CoreMessaging.lib dwmapi.lib d2d1.lib dxguid.lib user32.lib gdi32.lib') | Set-Content -Encoding ASCII -LiteralPath $cmdPath
+  'cl /nologo /std:c++20 /EHsc /W4 /utf-8 /DUNICODE /D_UNICODE /MT /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" host-backdrop.cpp /Fe:host-backdrop.exe /link /subsystem:console windowsapp.lib CoreMessaging.lib dwmapi.lib d2d1.lib dxguid.lib user32.lib gdi32.lib') | Set-Content -Encoding ASCII -LiteralPath $cmdPath
 Push-Location -LiteralPath $build
 try { & $env:ComSpec /d /c build-probe.cmd; if($LASTEXITCODE -ne 0){ throw "SDK/MSVC native compile failed ($LASTEXITCODE)." } }
 finally { Pop-Location }

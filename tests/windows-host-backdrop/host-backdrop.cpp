@@ -30,7 +30,7 @@ using winrt::check_hresult;
 
 // GraphicsEffect descriptor consumed by the system CompositionEffectFactory.
 // Same public D2D ABI as Microsoft's HelloComposition effect header, no Win2D runtime.
-struct Blur final : winrt::implements<Blur,g::IGraphicsEffect,g::IGraphicsEffectSource,a::IGraphicsEffectD2D1Interop> {
+struct Blur : winrt::implements<Blur,g::IGraphicsEffect,g::IGraphicsEffectSource,a::IGraphicsEffectD2D1Interop> {
     explicit Blur(g::IGraphicsEffectSource source) : input(source) {}
     winrt::hstring Name() const { return name; }
     void Name(winrt::hstring const& value) { name=value; }
@@ -71,7 +71,7 @@ private:
     g::IGraphicsEffectSource input{nullptr};
 };
 
-struct Geometry final : winrt::implements<Geometry,winrt::Windows::Graphics::IGeometrySource2D,ABI::Windows::Graphics::IGeometrySource2DInterop> {
+struct Geometry : winrt::implements<Geometry,winrt::Windows::Graphics::IGeometrySource2D,ABI::Windows::Graphics::IGeometrySource2DInterop> {
     explicit Geometry(winrt::com_ptr<ID2D1Geometry> const& value) : path(value) {}
     STDMETHOD(GetGeometry)(ID2D1Geometry** value) noexcept override { if(!value)return E_POINTER; path.copy_to(value); return S_OK; }
     STDMETHOD(TryGetGeometryUsingFactory)(ID2D1Factory*,ID2D1Geometry** value) noexcept override {

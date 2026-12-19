@@ -4,7 +4,7 @@ Native Windows 11 build 22000+ is the documented Win32 host backdrop gate. A Win
 Use x64 MSVC v143 (VS 2022) with SDK 10.0.26100.0 or a mutually supported newer SDK. No NuGet, Win2D, Windows App SDK, Rust, or WebView2 dependency. On `windows-2025` confirm installed VS via vswhere, then initialize `vcvarsall.bat x64 10.0.26100.0`. From that cmd.exe:
   where cl
   dir "%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt\winrt\Windows.UI.Composition.h"
-  cl /nologo /std:c++17 /EHsc /W4 /utf-8 /DUNICODE /D_UNICODE /MT /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" host-backdrop.cpp /Fe:host-backdrop.exe /link /subsystem:console windowsapp.lib CoreMessaging.lib dwmapi.lib d2d1.lib dxguid.lib user32.lib gdi32.lib
+  cl /nologo /std:c++20 /EHsc /W4 /utf-8 /DUNICODE /D_UNICODE /MT /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" host-backdrop.cpp /Fe:host-backdrop.exe /link /subsystem:console windowsapp.lib CoreMessaging.lib dwmapi.lib d2d1.lib dxguid.lib user32.lib gdi32.lib
   host-backdrop.exe
 Run `host-backdrop.exe --redirection` to A/B ordinary redirection versus WS_EX_NOREDIRECTIONBITMAP. Neither is a shipping recommendation. The program starts two own windows: a synthetic background with broad color and sharp bands, then an exact-region interactive squircle. Click the shaped window if necessary and press 1 (opaque), 2 (raw host), 3 (Gaussian host), Space (repaint synthetic source), Esc (close). This is acrylic-like Gaussian blur, not a claim of Microsoft's exact acrylic material recipe. It never captures/reads background pixels into the process.
 

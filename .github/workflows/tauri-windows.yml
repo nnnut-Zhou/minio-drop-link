@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
 concurrency:
-  group: tauri-windows-${{ github.ref }}
+  group: tauri-windows-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 permissions:
   contents: read
