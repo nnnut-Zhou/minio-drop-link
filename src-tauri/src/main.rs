@@ -40,6 +40,7 @@ struct AppState {
     preferences:Mutex<Answer<settings::Settings>>,
     engine:engine::Engine,
     pending:Mutex<Option<(Vec<PathBuf>,engine::Profile)>>,
+    restore_lock:Mutex<()>,
     runtime:Mutex<Runtime>,
 }
 struct Runtime { glass:bool, dimensions:(bool,usize,bool,bool,bool),  }
@@ -81,11 +82,13 @@ fn glass_effect(window:&WebviewWindow)->bool {
     let _=unsafe{RegGetValueW(HKEY_CURRENT_USER,key.as_ptr(),setting.as_ptr(),RRF_RT_REG_DWORD,std::ptr::null_mut(),(&mut enabled as *mut u32).cast(),&mut bytes)};
     let Ok(handle)=window.hwnd() else{return false;};let handle=handle.0 as HWND;
     let radius=2i32;
+    let no_system_border=0xFFFFFFFE_u32;
     let permitted=enabled!=0&&contrast_ok&&contrast.dwFlags&HCF_HIGHCONTRASTON==0&&unsafe{GetSystemMetrics(SM_REMOTESESSION)}==0;
     // DWMSBT_TRANSIENTWINDOW ("Desktop Acrylic") is documented from Windows 11 22621.
     let mode=if permitted {3i32}else{1i32};
     unsafe {
         DwmSetWindowAttribute(handle,33,(&radius as *const i32).cast(),4);
+        DwmSetWindowAttribute(handle,34,(&no_system_border as *const u32).cast(),4);
         let result=DwmSetWindowAttribute(handle,38,(&mode as *const i32).cast(),4);
         permitted&&result>=0
     }
@@ -181,9 +184,14 @@ fn hide(window:&WebviewWindow,app:&AppHandle){
     let _=window.hide();
 }
 fn restore(app:&AppHandle){
-    if let Some(w)=app.get_webview_window("main"){
+    let state=app.state::<AppState>();
+    let Ok(_guard)=state.restore_lock.lock() else{return;};
+    let opened=app.get_webview_window("main").map(Ok).unwrap_or_else(||make_window(app));
+    if let Ok(w)=opened{
         let _=w.show();let _=w.unminimize();let _=w.set_focus();
         if let Some(i)=app.tray_by_id("main-tray"){let _=i.set_visible(false);}
+    }else{
+        let _=native_message("MinioDropLink","无法打开主窗。请检查 Microsoft Edge WebView2 Runtime。",MB_OK|MB_ICONERROR);
     }
 }
 fn quit(app:&AppHandle){
@@ -205,51 +213,10 @@ fn close(window:&WebviewWindow,app:&AppHandle,s:&AppState){
     mutate(&s,|p|p.set_close_behavior(value))?;
     close(&window,&app,&s);Ok(())
 }
-fn upgrade_test()->bool{
-    let Ok(s)=settings::Settings::load() else{return false;};
-    let view=s.view();
-    view.selected_template.as_deref()==Some("移行测试二")&&
-        view.close_behavior==settings::CloseBehavior::Background&&view.theme==settings::Theme::Dark&&
-        ["升级测试一","移行测试二"].iter().enumerate().all(|(i,name)|s.profile_by_name(name).is_some_and(|p|
-            p.access==format!("probe-access-{}",i+1)&&p.secret==format!("probe-secret-{}",i+1)&&
-            p.upload=="https://minio-probe.example.invalid:9000"&&p.download=="https://files-probe.example.invalid"&&
-            p.bucket==["first-probe","second-probe"][i]&&p.prefix==["probe-one","probe-two"][i]))
-}
-pub fn run(){
-    // Automated same-user upgrade compatibility: no UI, no user data or values written to stdout.
-    if std::env::args().any(|arg|arg=="--upgrade-self-test") {
-        let allowed=std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()==Ok("1")&&std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true");
-        std::process::exit(if allowed&&upgrade_test(){0}else{71});
-    }
-    let start=std::env::args().any(|arg|arg=="--startup");
-    if start&&(!settings::is_installed()||!settings::startup_enabled()){return;}
-    if !has_runtime(){
-        if start {return;}
-        if native_message("MinioDropLink","缺少 Microsoft Edge WebView2 Runtime。可在微软网页下载 x64 Evergreen 独立安装程序，装好后再打开。现在打开微软下载页吗？",MB_YESNO|MB_ICONWARNING)==IDYES{let _=open(RUNTIME_HELP);}
-        return;
-    }
-    let _guard=match settings::acquire_guard(){Ok(Some(g))=>g,Ok(None)=>return,Err(_)=>{let _=native_message("MinioDropLink","无法获取程序单实例锁。",MB_OK|MB_ICONERROR);return;}};
-    let app=tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_close,set_theme,set_startup,fit_window,minimize_window,open_updates,pick_files,resolve_http,queue_state,stop_queue,retry_sign,copy_link,copy_finished_if_foreground,request_close,resolve_close])
-        .setup(move |app|{
-            let exe=std::env::current_exe()?;
-            let sidecar=exe.with_file_name("mc.exe");
-            let state_path=settings::data_root().map_err(std::io::Error::other)?;
-            let engine=engine::Engine::new(sidecar,state_path.join("sessions-tauri"));
-            engine.sweep_stale_sessions();
-            app.manage(AppState{preferences:Mutex::new(settings::Settings::load()),engine,pending:Mutex::new(None),runtime:Mutex::new(Runtime{glass:false,dimensions:(false,0,false,false,false)})});
-            let handle=app.handle();
-            let menu=Menu::with_items(handle,&[&MenuItem::with_id(handle,"quit","退出",true,None::<&str>)?])?;
-            let mut tray=TrayIconBuilder::with_id("main-tray").menu(&menu).show_menu_on_left_click(false).tooltip("MinioDropLink")
-                .on_menu_event(|a,e|{if e.id.as_ref()=="quit"{quit(a);}})
-                .on_tray_icon_event(|i,e|{if matches!(e,TrayIconEvent::DoubleClick{button:MouseButton::Left,..}){restore(i.app_handle());}});
-            if let Some(icon)=app.default_window_icon(){tray=tray.icon(icon.clone());}
-            let tray=tray.build(handle)?;
-            tray.set_visible(start)?;
+fn make_window(app:&AppHandle)->tauri::Result<WebviewWindow>{
             let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()))
                 .title("MinioDropLink").inner_size(430.0,165.0).resizable(false).maximizable(false)
-                .transparent(true).decorations(false).shadow(true).center().visible(false)
+                .transparent(true).background_color(tauri::window::Color(0,0,0,0)).decorations(false).shadow(false).center().visible(false)
                 .on_navigation(|url|match (url.scheme(),url.host_str(),url.port()){
                     ("tauri",Some("localhost"),_)|("http"|"https",Some("tauri.localhost"),_)=>true,
                     ("http",Some("127.0.0.1"),Some(5173))=>cfg!(debug_assertions),
@@ -257,7 +224,7 @@ pub fn run(){
                 }).build()?;
             let glass=glass_effect(&window);
             if let Ok(mut r)=app.state::<AppState>().runtime.lock(){r.glass=glass;}
-            let a=app.handle().clone();let view=window.clone();
+            let a=app.clone();let view=window.clone();
             window.on_window_event(move |event|{
                 let s=a.state::<AppState>();
                 match event {
@@ -277,13 +244,71 @@ pub fn run(){
                     _=>{}
                 }
             });
+    Ok(window)
+}
+fn upgrade_test()->bool{
+    let Ok(s)=settings::Settings::load() else{return false;};
+    let view=s.view();
+    view.selected_template.as_deref()==Some("移行测试二")&&
+        view.close_behavior==settings::CloseBehavior::Background&&view.theme==settings::Theme::Dark&&
+        ["升级测试一","移行测试二"].iter().enumerate().all(|(i,name)|s.profile_by_name(name).is_some_and(|p|
+            p.access==format!("probe-access-{}",i+1)&&p.secret==format!("probe-secret-{}",i+1)&&
+            p.upload=="https://minio-probe.example.invalid:9000"&&p.download=="https://files-probe.example.invalid"&&
+            p.bucket==["first-probe","second-probe"][i]&&p.prefix==["probe-one","probe-two"][i]))
+}
+pub fn run(){
+    // Automated same-user upgrade compatibility: no UI, no user data or values written to stdout.
+    if std::env::args().any(|arg|arg=="--upgrade-self-test") {
+        let allowed=std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()==Ok("1")&&std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true");
+        std::process::exit(if allowed&&upgrade_test(){0}else{71});
+    }
+    if std::env::args().any(|arg|arg=="--startup-self-test") {
+        let allowed=std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()==Ok("1")&&std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true");
+        std::process::exit(if !allowed{71}else if !settings::is_installed(){72}else if !settings::startup_enabled(){73}else if !has_runtime(){74}else{0});
+    }
+    let qa_restore=std::env::args().any(|arg|arg=="--startup-restore-self-test")&&
+        std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()==Ok("1")&&
+        std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true");
+    let start=qa_restore||std::env::args().any(|arg|arg=="--startup");
+    if start&&(!settings::is_installed()||!settings::startup_enabled()){return;}
+    if !has_runtime(){
+        if start {return;}
+        if native_message("MinioDropLink","缺少 Microsoft Edge WebView2 Runtime。可在微软网页下载 x64 Evergreen 独立安装程序，装好后再打开。现在打开微软下载页吗？",MB_YESNO|MB_ICONWARNING)==IDYES{let _=open(RUNTIME_HELP);}
+        return;
+    }
+    let _guard=match settings::acquire_guard(){Ok(Some(g))=>g,Ok(None)=>return,Err(_)=>{let _=native_message("MinioDropLink","无法获取程序单实例锁。",MB_OK|MB_ICONERROR);return;}};
+    let app=tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_close,set_theme,set_startup,fit_window,minimize_window,open_updates,pick_files,resolve_http,queue_state,stop_queue,retry_sign,copy_link,copy_finished_if_foreground,request_close,resolve_close])
+        .setup(move |app|{
+            let exe=std::env::current_exe()?;
+            let sidecar=exe.with_file_name("mc.exe");
+            let state_path=settings::data_root().map_err(std::io::Error::other)?;
+            let engine=engine::Engine::new(sidecar,state_path.join("sessions-tauri"));
+            engine.sweep_stale_sessions();
+            app.manage(AppState{preferences:Mutex::new(settings::Settings::load()),engine,pending:Mutex::new(None),restore_lock:Mutex::new(()),runtime:Mutex::new(Runtime{glass:false,dimensions:(false,0,false,false,false)})});
+            let handle=app.handle();
+            let menu=Menu::with_items(handle,&[&MenuItem::with_id(handle,"quit","退出",true,None::<&str>)?])?;
+            let mut tray=TrayIconBuilder::with_id("main-tray").menu(&menu).show_menu_on_left_click(false).tooltip("MinioDropLink")
+                .on_menu_event(|a,e|{if e.id.as_ref()=="quit"{quit(a);}})
+                .on_tray_icon_event(|i,e|{if matches!(e,TrayIconEvent::DoubleClick{button:MouseButton::Left,..}){let app=i.app_handle().clone();tauri::async_runtime::spawn_blocking(move||restore(&app));}});
+            if let Some(icon)=app.default_window_icon(){tray=tray.icon(icon.clone());}
+            let tray=tray.build(handle)?;
+            tray.set_visible(start)?;
             let watcher=app.handle().clone();
             std::thread::Builder::new().name("foreground-copy".into()).spawn(move||loop{
                 std::thread::sleep(std::time::Duration::from_millis(450));
                 let Some(s)=watcher.try_state::<AppState>() else{break;};
                 if let Some(w)=watcher.get_webview_window("main"){let _=copy_finished_if_foreground(s,w);}
             })?;
-            if !start {window.show()?;}
+            if !start {make_window(app.handle())?.show()?;}
+            if qa_restore {
+                let handle=app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move||{
+                    std::thread::sleep(std::time::Duration::from_millis(950));
+                    restore(&handle);
+                });
+            }
             Ok(())
         }).run(tauri::generate_context!());
     if app.is_err(){let _=native_message("MinioDropLink","无法启动窗口。请检查 WebView2 是否可用。",MB_OK|MB_ICONERROR);}

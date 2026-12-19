@@ -251,12 +251,30 @@ try {
         $env:MINIODROPLINK_UPGRADE_QA = '1'
         try { Assert-OK $app @('--upgrade-self-test') 15 } finally { $env:MINIODROPLINK_UPGRADE_QA = $savedQa }
         if ((Hash $state) -ne $profileHash) { throw 'Loading historic templates rewrote the DPAPI file.' }
+        'PASS: overlaid executable and pinned mc match the new package; two old DPAPI templates decrypted without changing their file.'
         if ($startupEnabled) {
+            $env:MINIODROPLINK_UPGRADE_QA = '1'
+            try {
+                $startupCode = Run-Setup $app @('--startup-self-test') 12
+                if ($startupCode -ne 0) { throw "Startup preflight failed ($startupCode; 72=install path/marker, 73=Run value, 74=WebView2 runtime)." }
+            } finally { $env:MINIODROPLINK_UPGRADE_QA = $savedQa }
             $process = Start-Process -FilePath $app -ArgumentList '--startup' -WorkingDirectory $directory -PassThru
             Start-Sleep -Seconds 3
             $process.Refresh()
-            if ($process.HasExited -or $process.MainWindowHandle -ne 0) { throw 'Simulated login did not keep the installed Tauri app in the background.' }
+            if ($process.HasExited) { throw "Simulated login exited rather than starting the tray host ($($process.ExitCode))." }
+            if ($process.MainWindowHandle -ne 0) { throw 'Simulated login exposed an unexpected top-level HWND.' }
+            $webview = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='msedgewebview2.exe'")
+            if ($webview.Count) { throw 'Quiet login must not create a WebView2 process before opening the tray.' }
             Assert-OK $app @('--startup') 8
+            "PASS: simulated login is tray-only (private Bytes=$($process.PrivateMemorySize64)), creates no WebView2 child, and rejects a duplicate instance."
+            Stop-TestApp $process
+            $process = $null
+            $env:MINIODROPLINK_UPGRADE_QA = '1'
+            try {
+                $process = Start-Process -FilePath $app -ArgumentList '--startup-restore-self-test' -WorkingDirectory $directory -PassThru
+                Wait-MainWindow $process
+                "PASS: the same tray restore path opened its first window; the QA event substitutes only for the Explorer click."
+            } finally { $env:MINIODROPLINK_UPGRADE_QA = $savedQa }
         } else {
             $process = Start-Process -FilePath $app -WorkingDirectory $directory -PassThru
             Wait-MainWindow $process

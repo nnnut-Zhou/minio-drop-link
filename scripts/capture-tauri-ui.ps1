@@ -185,28 +185,188 @@ function Runtime-Version {
     }
     return 'unknown'
 }
-function Capture-Native-CDPUnavailable {
-    # A composited image is useful even if the runtime disables external inspection. It is
-    # not a pass for the DOM, popup, or keyboard and never suppresses the CDP failure.
-    Capture-VerifiedDesktop '00-native-window-cdp-unavailable'
-    if (!$hasBackdrop -or !$process.MainWindowHandle) { return }
-    try {
-        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-        $element = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
-        if (!$element) { return }
-        $label = -join ([char[]]@(0x6dfb,0x52a0,0x4e0a,0x4f20,0x6a21,0x677f)) # exact app-owned Add upload template label
-        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$label)
-        $button = $element.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
-        if (!$button) { return }
-        $control = $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
-        if (!$control) { return }
-        $control.Invoke()
-        Start-Sleep -Milliseconds 800
-        Capture-VerifiedDesktop '00-native-settings-cdp-unavailable'
-        Write-Output 'Native UIA invoked the first-run template control; CDP assertions are still unverified.'
-    } catch {
-        Write-Output ('Native UIA fallback unavailable: ' + $_.Exception.GetBaseException().GetType().Name)
+function Native-Label([int[]]$points) { return (-join ([char[]]$points)) }
+function Wait-NativeUI([scriptblock]$probe,[string]$description) {
+    $last = 'none'
+    for ($attempt=0;$attempt -lt 35;$attempt++) {
+        if ($process.HasExited) { throw "The portable app exited while awaiting $description." }
+        try { $observed = & $probe; if ($observed) { return $observed } }
+        catch { $last = $_.Exception.GetBaseException().GetType().Name }
+        Start-Sleep -Milliseconds 150
     }
+    throw "Native UIA did not reach $description (last interop error: $last)."
+}
+function Find-NativeUI([string]$label,$type,[switch]$Focusable,$within=$null) {
+    $root = $within
+    if (!$root) { $root = [Windows.Automation.AutomationElement]::FromHandle($script:nativeQaWindow) }
+    if (!$root) { return $null }
+    $conditions = @([Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$label))
+    if ($type) { $conditions += [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$type) }
+    if ($Focusable) {
+        $conditions += [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsKeyboardFocusableProperty,$true)
+    }
+    $condition = if ($conditions.Count -eq 1) { $conditions[0] } else {
+        [Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]$conditions)
+    }
+    return $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
+}
+function Is-NativeFocus($element) {
+    $current = [Windows.Automation.AutomationElement]::FocusedElement
+    return ($null -ne $element -and $null -ne $current -and [Windows.Automation.Automation]::Compare($element,$current))
+}
+function Optional-ScrollNative($element) {
+    $pattern = $null
+    if ($element.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$pattern)) { $pattern.ScrollIntoView() }
+}
+function Send-NativeKey([string]$key) {
+    if ($process.HasExited -or ![MdlQaBackdrop]::HasExactForeground($script:nativeQaWindow,$process.Id)) {
+        throw "Refusing to send key $key because the exact launched test HWND is not foreground."
+    }
+    [Windows.Forms.SendKeys]::SendWait($key)
+}
+function Native-Frame([string]$name) {
+    if ($process.HasExited -or ![MdlQaBackdrop]::HasExactForeground($script:nativeQaWindow,$process.Id)) {
+        throw 'Cannot capture a native QA frame without the exact test HWND in foreground.'
+    }
+    if (![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,(Join-Path $out "$name.png"))) {
+        throw "Native capture $name did not verify the synthetic compositor backdrop."
+    }
+    Write-Output "Captured verified Windows compositor frame: $name."
+}
+function Header-Lightness([string]$name) {
+    $image = [Drawing.Bitmap]::new((Join-Path $out "$name.png"))
+    try {
+        $samples = @()
+        for ($x=[int]($image.Width*0.48);$x -lt [int]($image.Width*0.65);$x+=3) {
+            for ($y=19;$y -lt 35;$y+=3) {
+                $c = $image.GetPixel($x,$y)
+                $samples += (0.2126*$c.R + 0.7152*$c.G + 0.0722*$c.B)
+            }
+        }
+        $median = ($samples | Sort-Object)[[int][Math]::Floor($samples.Count/2)]
+        return [int][Math]::Round($median)
+    } finally { $image.Dispose() }
+}
+function Is-NativeVisibleRect($element) {
+    if (!$element -or $element.Current.IsOffscreen) { return $false }
+    $r = $element.Current.BoundingRectangle
+    $w = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+    return (!$r.IsEmpty -and $r.Width -gt 2 -and $r.Height -gt 2 -and
+        $r.Left -ge ($w.Left-2) -and $r.Right -le ($w.Right+2) -and $r.Top -ge ($w.Top-2) -and $r.Bottom -le ($w.Bottom+2))
+}
+function Current-ThemePicker { return Find-NativeUI $labelTheme ([Windows.Automation.ControlType]::List) }
+function Current-ThemeTrigger { return Find-NativeUI $labelTheme $null -Focusable }
+function Current-UpdateButton { return Find-NativeUI $labelUpdate ([Windows.Automation.ControlType]::Button) }
+function Open-NativeThemePicker {
+    $trigger = Wait-NativeUI { Current-ThemeTrigger } 'appearance button'
+    Optional-ScrollNative $trigger
+    $trigger.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Current-ThemeTrigger) } 'focus on appearance button'
+    if (!(Is-NativeVisibleRect $trigger)) { throw 'Appearance button lies outside the native viewport after focusing.' }
+    Send-NativeKey '{DOWN}'
+    $menu = Wait-NativeUI { Current-ThemePicker } 'appearance listbox'
+    $null = Wait-NativeUI {
+        (Is-NativeFocus (Find-NativeUI $labelSystem $null -within $menu)) -or
+        (Is-NativeFocus (Find-NativeUI $labelLight $null -within $menu)) -or
+        (Is-NativeFocus (Find-NativeUI $labelDark $null -within $menu))
+    } 'focus on a real appearance option'
+    return $menu
+}
+function Native-ClosedPicker {
+    return (!(Current-ThemePicker) -and (Is-NativeFocus (Current-ThemeTrigger)) -and (Current-UpdateButton))
+}
+function Check-NativePickerGeometry($picker,[string]$themeName) {
+    $trigger = Current-ThemeTrigger
+    if (!(Is-NativeVisibleRect $trigger) -or !(Is-NativeVisibleRect $picker)) {
+        throw "$themeName appearance trigger or listbox is outside the viewport."
+    }
+    $r = $trigger.Current.BoundingRectangle
+    $p = $picker.Current.BoundingRectangle
+    if ([Math]::Abs($r.Left-$p.Left) -gt 4 -or [Math]::Abs($r.Width-$p.Width) -gt 4) {
+        throw "$themeName appearance menu did not match the trigger's horizontal bounds."
+    }
+    foreach ($label in @($labelSystem,$labelLight,$labelDark)) {
+        if (!(Is-NativeVisibleRect (Find-NativeUI $label $null -within $picker))) {
+            throw "One $themeName appearance option is outside the viewport."
+        }
+    }
+    Write-Output "Verified aligned, fully in-viewport $themeName native listbox with three visible options."
+}
+function Verify-NativeQA {
+    if (!$hasBackdrop) { throw 'Native UIA fallback requires the disposable QA compositor backdrop.' }
+    $process.Refresh()
+    $script:nativeQaWindow = $process.MainWindowHandle
+    if (!$script:nativeQaWindow) { throw 'The real app has no top-level window for native QA.' }
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
+        throw 'The exact test window could not be foregrounded; no keyboard input was sent.'
+    }
+    # Exact accessibility names, independent of Windows PowerShell 5.1 source codepage.
+    $labelAdd = Native-Label @(0x6dfb,0x52a0,0x4e0a,0x4f20,0x6a21,0x677f)
+    $labelDrop = Native-Label @(0x62d6,0x5165,0x6587,0x4ef6,0x6216,0x70b9,0x51fb,0x9009,0x62e9)
+    $labelUpload = Native-Label @(0x4e0a,0x4f20,0x5730,0x5740)
+    $labelUpdate = Native-Label @(0x67e5,0x770b,0x66f4,0x65b0)
+    $labelTheme = Native-Label @(0x5916,0x89c2)
+    $labelSystem = Native-Label @(0x8ddf,0x968f,0x7cfb,0x7edf)
+    $labelLight = Native-Label @(0x6d45,0x8272)
+    $labelDark = Native-Label @(0x6697,0x8272)
+    $labelSave = Native-Label @(0x4fdd,0x5b58,0x6a21,0x677f)
+    $add = Wait-NativeUI { Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button) } 'clean first-run Add upload template button'
+    if (!(Is-NativeVisibleRect $add) -or (Find-NativeUI $labelDrop ([Windows.Automation.ControlType]::Button))) {
+        throw 'First run did not show the expected action or exposed a picker without a template.'
+    }
+    Native-Frame '01-first-run-native'
+    # Use a real keyboard activation, not a lucky accessibility Invoke coinciding with an unchanged frame.
+    $add.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button)) } 'first-run button focus'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { Find-NativeUI $labelUpload ([Windows.Automation.ControlType]::Edit) } 'first-run template editor'
+    $null = Wait-NativeUI { Current-UpdateButton } 'exact View updates button; no navigation'
+
+    $picker = Open-NativeThemePicker
+    Send-NativeKey '{HOME}'
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelSystem $null -within $picker) } 'Home focuses system theme'
+    Send-NativeKey '{DOWN}'
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelLight $null -within $picker) } 'Down focuses light theme'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies light and returns focus'
+    Native-Frame '02-settings-light-native'
+    $picker = Open-NativeThemePicker
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelLight $null -within $picker) } 'reopen starts on selected light theme'
+    Check-NativePickerGeometry $picker 'light'
+    Native-Frame '03-theme-picker-light-native'
+    Send-NativeKey '{ESC}'
+    $null = Wait-NativeUI { Native-ClosedPicker } 'Escape dismisses only the listbox, keeps settings and restores focus'
+
+    $picker = Open-NativeThemePicker
+    Send-NativeKey '{END}'
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelDark $null -within $picker) } 'End focuses dark theme'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies dark and returns focus'
+    Native-Frame '04-settings-dark-native'
+    $picker = Open-NativeThemePicker
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelDark $null -within $picker) } 'reopen starts on selected dark theme'
+    Check-NativePickerGeometry $picker 'dark'
+    Native-Frame '05-theme-picker-dark-native'
+    Send-NativeKey '{ESC}'
+    $null = Wait-NativeUI { Native-ClosedPicker } 'Escape in dark theme keeps settings and restores focus'
+
+    $light = Header-Lightness '02-settings-light-native'
+    $dark = Header-Lightness '04-settings-dark-native'
+    if ($light -lt 150 -or $dark -gt 112 -or ($light-$dark) -lt 80) {
+        throw "Actual header pixels did not switch light/dark palettes (light=$light; dark=$dark)."
+    }
+    $save = Wait-NativeUI { Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button) } 'Save template button'
+    Optional-ScrollNative $save
+    $save.SetFocus()
+    $null = Wait-NativeUI {
+        (Is-NativeFocus (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button))) -and
+        (Is-NativeVisibleRect (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button))) -and
+        (Is-NativeVisibleRect (Current-UpdateButton))
+    } 'keyboard reaches visible Save and update controls without invoking them'
+    Native-Frame '06-save-reachable-native'
+    Write-Output "PASS: actual Windows WebView2 via UIA + native keys; first run, settings, exact update control (not clicked), light/dark (header luma $light/$dark), aligned visible options, Escape and restored focus, reachable Save and verified desktop frames."
+    Write-Output 'LIMIT: runner exposed no isolated CDP endpoint; DOM-only simulated 150% short viewport test was not run. Native screenshots are synthetic Windows CI compositor evidence, not physical mixed-monitor scaling, actual wallpaper/acrylic appearance, or real login.'
 }
 
 if ($Desktop) {
@@ -229,6 +389,32 @@ public sealed class MdlQaBackdrop : Form {
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out RECT r);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window,uint flags);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint processId);
+    public static Rectangle AppBounds(IntPtr handle) {
+        RECT r;
+        return GetWindowRect(handle,out r)?Rectangle.FromLTRB(r.left,r.top,r.right,r.bottom):Rectangle.Empty;
+    }
+    public static bool HasExactForeground(IntPtr handle,int expectedProcess) {
+        if(handle==IntPtr.Zero)return false;
+        IntPtr foreground=GetForegroundWindow();
+        if(foreground==IntPtr.Zero || GetAncestor(foreground,2)!=handle)return false;
+        uint owner;
+        GetWindowThreadProcessId(handle,out owner);
+        return owner==(uint)expectedProcess;
+    }
+    public static bool FocusExact(IntPtr handle,int expectedProcess) {
+        uint owner;
+        if(handle==IntPtr.Zero || GetWindowThreadProcessId(handle,out owner)==0 || owner!=(uint)expectedProcess)return false;
+        SetWindowPos(handle,IntPtr.Zero,0,0,0,0,0x13);
+        SetForegroundWindow(handle);
+        for(int i=0;i<10;i++){
+            if(HasExactForeground(handle,expectedProcess))return true;
+            Thread.Sleep(90);
+        }
+        return false;
+    }
     private MdlQaBackdrop() {
         BackColor=Marker; StartPosition=FormStartPosition.Manual; Bounds=Screen.PrimaryScreen.WorkingArea;
         ShowInTaskbar=false; FormBorderStyle=FormBorderStyle.None;
@@ -354,8 +540,9 @@ try {
     $releaseCheck['webview2'] = Runtime-Version
     Write-Output ('WebView2 loopback discovery: ' + ($releaseCheck | ConvertTo-Json -Compress))
     if (!$page) {
-        Capture-Native-CDPUnavailable
-        throw 'The real portable WebView2 page was not reachable on its verified isolated loopback listener; see the discovery status above.'
+        Capture-VerifiedDesktop '00-native-window-before-uia'
+        Verify-NativeQA
+        return
     }
     $endpoint = $null
     if (![Uri]::TryCreate((Property $page 'webSocketDebuggerUrl'),[UriKind]::Absolute,[ref]$endpoint) -or
