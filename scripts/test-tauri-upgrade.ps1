@@ -55,6 +55,43 @@ function Assert-OK([string]$Executable,[string[]]$Flags,[int]$Timeout=90) {
     $code = Run-Setup $Executable $Flags $Timeout
     if ($code -ne 0) { throw "$([IO.Path]::GetFileName($Executable)) returned $code." }
 }
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class MdlUpgradeVisibleWindow {
+    private delegate bool EnumCallback(IntPtr window, IntPtr state);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumCallback callback, IntPtr state);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr window,StringBuilder text,int max);
+    [StructLayout(LayoutKind.Sequential)] private struct Rect { internal int L,T,R,B; }
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window,out Rect rect);
+    public static int Count(int targetPid) {
+        int count=0;
+        EnumWindows(delegate(IntPtr h,IntPtr unused) {
+            uint pid; Rect bounds;
+            GetWindowThreadProcessId(h,out pid);
+            if(pid!=(uint)targetPid||!IsWindowVisible(h)||!GetWindowRect(h,out bounds)
+               ||bounds.R-bounds.L<50||bounds.B-bounds.T<40)return true;
+            var title=new StringBuilder(160);
+            GetWindowText(h,title,title.Capacity);
+            if(String.Equals(title.ToString(),"MinioDropLink",StringComparison.Ordinal))count++;
+            return true;
+        },IntPtr.Zero);
+        return count;
+    }
+}
+'@
+function Wait-ActualWebView($Process) {
+    for($i=0;$i -lt 20;$i++) {
+        if ($Process.HasExited) { throw 'The restored app exited before creating its WebView2 window.' }
+        if ([MdlUpgradeVisibleWindow]::Count($Process.Id) -eq 1 -and
+            @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($Process.Id) AND Name='msedgewebview2.exe'").Count) { return }
+        Start-Sleep -Milliseconds 350
+    }
+    throw 'The tray resume path did not open one actual application window with a WebView2 child.'
+}
 function Hash([string]$File) {
     (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
 }
@@ -262,7 +299,9 @@ try {
             Start-Sleep -Seconds 3
             $process.Refresh()
             if ($process.HasExited) { throw "Simulated login exited rather than starting the tray host ($($process.ExitCode))." }
-            if ($process.MainWindowHandle -ne 0) { throw 'Simulated login exposed an unexpected top-level HWND.' }
+            $visibleWindows = [MdlUpgradeVisibleWindow]::Count($process.Id)
+            "Quiet login diagnostic: visible application windows=$visibleWindows; helper HWND reported by .NET=$($process.MainWindowHandle -ne 0)."
+            if ($visibleWindows -ne 0) { throw 'Simulated login opened a visible MinioDropLink application window.' }
             $webview = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='msedgewebview2.exe'")
             if ($webview.Count) { throw 'Quiet login must not create a WebView2 process before opening the tray.' }
             Assert-OK $app @('--startup') 8
@@ -272,8 +311,8 @@ try {
             $env:MINIODROPLINK_UPGRADE_QA = '1'
             try {
                 $process = Start-Process -FilePath $app -ArgumentList '--startup-restore-self-test' -WorkingDirectory $directory -PassThru
-                Wait-MainWindow $process
-                "PASS: the same tray restore path opened its first window; the QA event substitutes only for the Explorer click."
+                Wait-ActualWebView $process
+                "PASS: the same tray restore path opened one actual WebView2 window; the QA event substitutes only for the Explorer click."
             } finally { $env:MINIODROPLINK_UPGRADE_QA = $savedQa }
         } else {
             $process = Start-Process -FilePath $app -WorkingDirectory $directory -PassThru
