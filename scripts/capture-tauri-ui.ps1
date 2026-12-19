@@ -114,6 +114,101 @@ function Capture-VerifiedDesktop([string]$name) {
     } else { Write-Output "LIMIT: compositor/foreground verification unavailable for $name; only WebView2 pixels are included." }
 }
 
+$http = $null
+$releaseCheck = [ordered]@{ hwnd=$false; portFile=$false; port=0; ipv4=0; ipv6=0; otherAddress=0; ownerVerified=$false; versionHttp=0; listHttp=0; targets=0; appTarget=$false; lastError='none' }
+$other = @([Diagnostics.Process]::GetProcessesByName('MinioDropLink'))
+foreach ($p in $other) { $p.Dispose() }
+if ($other.Count) { throw 'Another MinioDropLink instance is running; the QA script will not inspect it.' }
+
+function Read-ActiveDevToolsPort {
+    # Microsoft/vscode-js-debug uses this path for a disposable WebView2 profile.
+    foreach ($file in @((Join-Path $view 'EBWebView\DevToolsActivePort'),(Join-Path $view 'DevToolsActivePort'))) {
+        $meta = Get-Item -LiteralPath $file -ErrorAction SilentlyContinue
+        if (!$meta -or $meta.PSIsContainer -or $meta.Length -gt 256 -or
+            ($meta.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        $releaseCheck.portFile = $true
+        $n = 0
+        $line = Get-Content -LiteralPath $file -TotalCount 1 -ErrorAction SilentlyContinue
+        if ($line -match '^[0-9]{1,5}$' -and [int]::TryParse($line,[ref]$n) -and $n -ge 1024 -and $n -le 65535) {
+            return $n
+        }
+    }
+    return 0
+}
+function Is-QAListenerOwner([int]$owner,[int]$appId) {
+    # Query only the candidate listener process and its parent chain in this disposable runner.
+    # Not a single command line, user identity or profile path is written into the diagnostic.
+    if ($owner -eq $appId) { return $true }
+    $row = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $owner" -Property @('ProcessId','ParentProcessId','Name','CommandLine') -ErrorAction SilentlyContinue
+    if (!$row -or $row.Name -ine 'msedgewebview2.exe') { return $false }
+    if ($row.CommandLine -and $row.CommandLine.IndexOf($view,[StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+    $parent = [int]$row.ParentProcessId
+    for ($j=0;$j -lt 6 -and $parent -gt 0;$j++) {
+        if ($parent -eq $appId) { return $true }
+        $ancestor = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $parent" -Property @('ParentProcessId') -ErrorAction SilentlyContinue
+        if (!$ancestor) { break }
+        $parent = [int]$ancestor.ParentProcessId
+    }
+    return $false
+}
+function Get-DevToolsResponse([string]$origin,[string]$resource,[string]$statusKey) {
+    $response = $null
+    try {
+        $response = $http.GetAsync("$origin/$resource").GetAwaiter().GetResult()
+        $releaseCheck[$statusKey] = [int]$response.StatusCode
+        if (!$response.IsSuccessStatusCode) { return $null }
+        if ($response.Content.Headers.ContentLength -gt 1048576) { throw 'Debug discovery response larger than QA limit.' }
+        $raw = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        if ($raw.Length -gt 1048576) { throw 'Debug discovery response larger than QA limit.' }
+        return ConvertFrom-Json -InputObject $raw
+    } catch {
+        # Only a type, never HTTP bodies, page URLs, websocket IDs or exception text.
+        $releaseCheck.lastError = $_.Exception.GetBaseException().GetType().Name
+        return $null
+    } finally { if ($response) { $response.Dispose() } }
+}
+function Is-QAPage($item) {
+    $kind = Property $item 'type'
+    if ($kind -notin @('page','webview')) { return $false }
+    $u = $null
+    if (![Uri]::TryCreate((Property $item 'url'),[UriKind]::Absolute,[ref]$u)) { return $false }
+    return ($u.IsDefaultPort -and !$u.UserInfo -and !$u.Query -and !$u.Fragment -and $u.AbsolutePath -in @('/','/index.html') -and
+        (($u.Scheme -in @('http','https') -and $u.Host -eq 'tauri.localhost') -or
+         ($u.Scheme -eq 'tauri' -and $u.Host -eq 'localhost')))
+}
+function Runtime-Version {
+    $edge = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    foreach ($reg in @("HKCU:\SOFTWARE\$edge","HKLM:\SOFTWARE\WOW6432Node\$edge","HKLM:\SOFTWARE\$edge")) {
+        $o = Get-ItemProperty -LiteralPath $reg -Name pv -ErrorAction SilentlyContinue
+        $v = Property $o 'pv'
+        if ($v -match '^[0-9]+(\.[0-9]+){3}$') { return $v }
+    }
+    return 'unknown'
+}
+function Capture-Native-CDPUnavailable {
+    # A composited image is useful even if the runtime disables external inspection. It is
+    # not a pass for the DOM, popup, or keyboard and never suppresses the CDP failure.
+    Capture-VerifiedDesktop '00-native-window-cdp-unavailable'
+    if (!$hasBackdrop -or !$process.MainWindowHandle) { return }
+    try {
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $element = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+        if (!$element) { return }
+        $label = -join ([char[]]@(0x6dfb,0x52a0,0x4e0a,0x4f20,0x6a21,0x677f)) # exact app-owned Add upload template label
+        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$label)
+        $button = $element.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
+        if (!$button) { return }
+        $control = $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+        if (!$control) { return }
+        $control.Invoke()
+        Start-Sleep -Milliseconds 800
+        Capture-VerifiedDesktop '00-native-settings-cdp-unavailable'
+        Write-Output 'Native UIA invoked the first-run template control; CDP assertions are still unverified.'
+    } catch {
+        Write-Output ('Native UIA fallback unavailable: ' + $_.Exception.GetBaseException().GetType().Name)
+    }
+}
+
 if ($Desktop) {
     Add-Type -ReferencedAssemblies @('System.dll','System.Drawing.dll','System.Windows.Forms.dll') -TypeDefinition @'
 using System;
@@ -197,37 +292,80 @@ try {
     Expand-Archive -LiteralPath $zip -DestinationPath $portable -Force
     if ($Desktop) { $hasBackdrop = [MdlQaBackdrop]::Start() }
     $exe = Join-Path $portable 'MinioDropLink.exe'
-    $free = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
-    $free.Start()
-    try { $port = $free.LocalEndpoint.Port } finally { $free.Stop() }
+    # Use Chromium's OS-selected port; never take an address from a target description.
     $launch = [Diagnostics.ProcessStartInfo]::new($exe)
     $launch.UseShellExecute = $false
     $launch.WorkingDirectory = $portable
-    # Ignore an inherited developer override; use a new data directory and loopback only.
     $launch.EnvironmentVariables['LOCALAPPDATA'] = $local
     $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $view
-    $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"
-    $launch.EnvironmentVariables.Remove('WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER')
-    $launch.EnvironmentVariables.Remove('MINIODROPLINK_UPGRADE_QA')
+    $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-port=0 --remote-debugging-address=127.0.0.1'
+    foreach ($key in @('WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER','WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER','MINIODROPLINK_UPGRADE_QA')) {
+        $launch.EnvironmentVariables.Remove($key)
+    }
+    Add-Type -AssemblyName System.Net.Http
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.UseProxy = $false
+    $handler.AllowAutoRedirect = $false
+    $http = [Net.Http.HttpClient]::new($handler,$true)
+    $http.Timeout = [TimeSpan]::FromMilliseconds(1000)
+    $http.MaxResponseContentBufferSize = 1048576
     $process = [Diagnostics.Process]::Start($launch)
     $page = $null
-    for ($i=0;$i -lt 60;$i++) {
+    $selectedAddress = $null
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $hadWindow = $false
+    while ($clock.Elapsed.TotalSeconds -lt 40) {
         if ($process.HasExited) { throw "The portable app exited before its WebView2 entry point ($($process.ExitCode))." }
-        try {
-            $entries = @((Invoke-WebRequest -Uri "http://127.0.0.1:$port/json/list" -UseBasicParsing -TimeoutSec 2).Content | ConvertFrom-Json)
-            $page = $entries | Where-Object { $_.type -eq 'page' -and $_.url -match '^https?://tauri\.localhost(/|$)' } | Select-Object -First 1
-            if ($page) { break }
-        } catch {}
+        $process.Refresh()
+        $hadWindow = $hadWindow -or ($process.MainWindowHandle -ne [IntPtr]::Zero)
+        $port = Read-ActiveDevToolsPort
+        if ($port) {
+            $releaseCheck.port = $port
+            $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+            $releaseCheck.ipv4 = @($listeners | Where-Object LocalAddress -eq '127.0.0.1').Count
+            $releaseCheck.ipv6 = @($listeners | Where-Object LocalAddress -eq '::1').Count
+            $releaseCheck.otherAddress = @($listeners | Where-Object LocalAddress -NotIn @('127.0.0.1','::1')).Count
+            if ($releaseCheck.otherAddress) { throw 'Refusing to attach: the QA debug listener is not loopback-only.' }
+            if ($listeners.Count) {
+                $unknown = @($listeners | Where-Object { !(Is-QAListenerOwner $_.OwningProcess $process.Id) })
+                $releaseCheck.ownerVerified = !$unknown.Count
+                if (!$releaseCheck.ownerVerified) { throw 'Refusing to attach: could not verify the QA listener belongs to the disposable app.' }
+                foreach ($address in @('127.0.0.1','::1')) {
+                    if (!@($listeners | Where-Object LocalAddress -eq $address).Count) { continue }
+                    $authority = if ($address -eq '::1') { "[$address]:$port" } else { "$($address):$port" }
+                    $origin = "http://$authority"
+                    if (!$releaseCheck.versionHttp) { $null = Get-DevToolsResponse $origin 'json/version' 'versionHttp' }
+                    $entries = Get-DevToolsResponse $origin 'json/list' 'listHttp'
+                    $releaseCheck.targets = @($entries | Where-Object { $null -ne $_ }).Count
+                    foreach ($entry in $entries) {
+                        if (Is-QAPage $entry) { $page = $entry; $selectedAddress = $authority; break }
+                    }
+                    if ($page) { break }
+                }
+            }
+        }
+        if ($page) { break }
         Start-Sleep -Milliseconds 250
     }
-    if (!$page) { throw 'The real portable WebView2 page was not reachable on the isolated loopback listener.' }
-    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port)
-    if (!$listeners.Count -or @($listeners | Where-Object LocalAddress -NotIn @('127.0.0.1','::1')).Count) {
-        throw 'Refusing to attach: the debug listener is not loopback-only.'
+    $releaseCheck.hwnd = $hadWindow
+    $releaseCheck.appTarget = ($null -ne $page)
+    $who = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    $releaseCheck['elevated'] = $who.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $releaseCheck['webview2'] = Runtime-Version
+    Write-Output ('WebView2 loopback discovery: ' + ($releaseCheck | ConvertTo-Json -Compress))
+    if (!$page) {
+        Capture-Native-CDPUnavailable
+        throw 'The real portable WebView2 page was not reachable on its verified isolated loopback listener; see the discovery status above.'
     }
-    $dest = [Uri]$page.webSocketDebuggerUrl
-    if ($dest.Scheme -ne 'ws' -or $dest.Host -ne '127.0.0.1' -or $dest.Port -ne $port) { throw 'Unexpected debug websocket origin.' }
+    $endpoint = $null
+    if (![Uri]::TryCreate((Property $page 'webSocketDebuggerUrl'),[UriKind]::Absolute,[ref]$endpoint) -or
+        $endpoint.Scheme -ne 'ws' -or $endpoint.DnsSafeHost -notin @('localhost','127.0.0.1','::1','[::1]') -or
+        $endpoint.Port -ne $releaseCheck.port -or $endpoint.UserInfo -or $endpoint.Query -or $endpoint.Fragment -or
+        $endpoint.AbsolutePath -notmatch '^/devtools/page/[A-Za-z0-9_-]{1,128}$') { throw 'Unexpected debug websocket endpoint.' }
+    # Force the already verified numeric loopback endpoint even if DevTools advertises localhost.
+    $dest = [Uri]("ws://$selectedAddress" + $endpoint.AbsolutePath)
     $socket = [Net.WebSockets.ClientWebSocket]::new()
+    $socket.Options.Proxy = [Net.GlobalProxySelection]::GetEmptyWebProxy()
     $cts = [Threading.CancellationTokenSource]::new(8000)
     try { $null = $socket.ConnectAsync($dest,$cts.Token).GetAwaiter().GetResult() } finally { $cts.Dispose() }
 
@@ -263,6 +401,7 @@ try {
     'LIMIT: WebView2 screenshots do not measure native mixed-monitor DPI or physical wallpaper blur. Desktop screenshots, when included, are CI compositor captures over a synthetic background.'
 } finally {
     if ($socket) { $socket.Dispose() }
+    if ($http) { $http.Dispose() }
     if ($process) {
         if (!$process.HasExited) {
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue

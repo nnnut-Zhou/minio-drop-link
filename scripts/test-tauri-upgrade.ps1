@@ -18,7 +18,7 @@ $settingsDir = Join-Path $env:LOCALAPPDATA 'MinioDropLink'
 $state = Join-Path $settingsDir 'templates.dat'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $markerKey = 'HKCU:\Software\MinioDropLink'
-$uninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+$uninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $expectedKeyId = '{E084215C-7B2B-4681-9D43-EA36D19456F1}_is1'
 $startMenu = [Environment]::GetFolderPath('Programs')
 $correctCommand = '"' + $app + '" --startup'
@@ -68,20 +68,64 @@ function Start-MenuLinks {
     Get-ChildItem -LiteralPath $startMenu -File -Filter 'MinioDropLink.lnk' -Recurse
 }
 function Uninstall-Entries {
-    foreach ($k in @(Get-ChildItem -LiteralPath $uninstallRoot -ErrorAction SilentlyContinue)) {
-        if ((Read-RegistryValue ($k.PSPath) 'DisplayName') -eq $appName) { $k }
+    # HKCU\Software is shared between WOW64 logical views. Read its physical key
+    # once; check an explicitly written HKCU WOW6432Node as a distinct location.
+    # HKLM\Software is redirected, so its two views are distinct and both count.
+    $locations = @(
+        [pscustomobject]@{ Hive='CurrentUser'; View='Registry64'; Label='HKCU shared'; Subkey=$uninstallSubkey }
+        [pscustomobject]@{ Hive='CurrentUser'; View='Registry64'; Label='HKCU explicit WOW6432Node'; Subkey='Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall' }
+        [pscustomobject]@{ Hive='LocalMachine'; View='Registry64'; Label='HKLM Registry64'; Subkey=$uninstallSubkey }
+        [pscustomobject]@{ Hive='LocalMachine'; View='Registry32'; Label='HKLM Registry32'; Subkey=$uninstallSubkey }
+    )
+    foreach ($scope in $locations) {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]$scope.Hive,[Microsoft.Win32.RegistryView]$scope.View)
+        try {
+            $root = $base.OpenSubKey($scope.Subkey)
+            if ($null -eq $root) { continue }
+            try {
+                foreach ($id in $root.GetSubKeyNames()) {
+                    $entry = $root.OpenSubKey($id)
+                    if ($null -eq $entry) { continue }
+                    try {
+                        $display = [string]$entry.GetValue('DisplayName')
+                        $installLocation = [string]$entry.GetValue('InstallLocation')
+                        # Inno defaults to AppVerName (e.g. "MinioDropLink 0.4.0"),
+                        # not AppName. Count any other registration of this product;
+                        # an extra NSIS/MSI or wrong-view entry must remain visible.
+                        if ($id -ine $expectedKeyId -and
+                            $display -notmatch '^Minio[ -]?Drop[ -]?Link(?:$|[\s(])' -and
+                            $installLocation.TrimEnd('\') -ine $directory) { continue }
+                        [pscustomobject]@{
+                            Id=$id; Location=$scope.Label; Version=[string]$entry.GetValue('DisplayVersion')
+                        }
+                    } finally { $entry.Dispose() }
+                }
+            } finally { $root.Dispose() }
+        } finally { $base.Dispose() }
     }
 }
-function Assert-Identity([string]$RunCommand) {
+function Registry-Diagnostic([string]$Phase,[object[]]$Entries) {
+    # Say exactly which candidate key/view was found without logging user paths
+    # or any registry values other than the candidate's numeric product version.
+    $parts = foreach ($entry in $Entries) {
+        $id = ($entry.Id -replace '[^a-zA-Z0-9{}_.-]','?')
+        if ($id.Length -gt 80) { $id = $id.Substring(0,80) }
+        $version = if ($entry.Version -match '^[0-9.]{1,20}$') { $entry.Version } else { '<not-numeric>' }
+        "$($entry.Location):$id@$version"
+    }
+    Write-Host ("Uninstall registry [" + $Phase + "]: count=" + $Entries.Count + "; " + ($parts -join '; '))
+}
+function Assert-Identity([string]$RunCommand,[string]$Phase) {
+    $entries = @(Uninstall-Entries)
+    Registry-Diagnostic $Phase $entries
     if ((Read-RegistryValue $markerKey 'InstalledExe') -ne $app) {
         throw 'Installation marker does not point to the original v0.4.0 executable path.'
     }
     if ([string](Read-RegistryValue $runKey $appName) -cne $RunCommand) {
         throw 'Setup did not preserve the original Run preference and exactly quoted command.'
     }
-    $entries = @(Uninstall-Entries)
-    if ($entries.Count -ne 1 -or $entries[0].PSChildName -ne $expectedKeyId) {
-        throw 'Upgrade must keep exactly the original Inno uninstall entry.'
+    if ($entries.Count -ne 1 -or $entries[0].Id -ne $expectedKeyId -or $entries[0].Location -ne 'HKCU shared') {
+        throw "Expected exactly the original current-user Inno uninstall entry at phase: $Phase."
     }
     $links = @(Start-MenuLinks)
     if ($links.Count -ne 1) { throw 'Expected exactly one current-user Start menu entry.' }
@@ -170,7 +214,7 @@ try {
             $null = New-Item -Path $runKey -Force
             $null = New-ItemProperty -LiteralPath $runKey -PropertyType String -Name $appName -Value $runCommand -Force
         }
-        Assert-Identity $runCommand
+        Assert-Identity $runCommand "historic baseline; startup=$startupEnabled"
         if ($startupEnabled) {
             $process = Start-Process -FilePath $app -WorkingDirectory $directory -PassThru
             Wait-MainWindow $process
@@ -179,7 +223,7 @@ try {
             if ($process.HasExited -or (Hash $app) -ne $oldHash -or (Hash $state) -ne $profileHash) {
                 throw 'Refused upgrade stopped or changed the running v0.4.0 application.'
             }
-            Assert-Identity $runCommand
+            Assert-Identity $runCommand 'after running-instance refusal'
             Stop-TestApp $process
             $process = $null
 
@@ -190,7 +234,7 @@ try {
                 (Hash $app) -ne $oldHash -or (Hash $state) -ne $profileHash) {
                 throw 'Forced missing-runtime preflight did not leave the old binary and encrypted templates intact.'
             }
-            Assert-Identity $runCommand
+            Assert-Identity $runCommand 'after missing-runtime refusal'
             # Actually boot the intact historic application after the refused upgrade.
             $process = Start-Process -FilePath $app -WorkingDirectory $directory -PassThru
             Wait-MainWindow $process
@@ -201,7 +245,7 @@ try {
 
         # This is an overlay install, not an uninstall/reinstall.
         Assert-OK $installer $installFlags
-        Assert-Identity $runCommand
+        Assert-Identity $runCommand "after overlay; startup=$startupEnabled"
         if ((Hash $app) -ne $expectedExe -or (Hash (Join-Path $directory 'mc.exe')) -ne $expectedMc -or
             (Hash $state) -ne $profileHash) { throw 'Overlay produced an unexpected executable, mc, or changed the DPAPI file.' }
         $env:MINIODROPLINK_UPGRADE_QA = '1'
@@ -219,10 +263,12 @@ try {
         }
         Stop-TestApp $process
         $process = $null
-        Assert-Identity $runCommand
+        Assert-Identity $runCommand "before uninstall; startup=$startupEnabled"
         Assert-OK (Join-Path $directory 'unins000.exe') $uninstallFlags
+        $remainingEntries = @(Uninstall-Entries)
+        Registry-Diagnostic "after uninstall; startup=$startupEnabled" $remainingEntries
         if ((Test-Path -LiteralPath $app) -or (Read-RegistryValue $markerKey 'InstalledExe') -or
-            (Read-RegistryValue $runKey $appName) -or @(Uninstall-Entries).Count -or @(Start-MenuLinks).Count -or
+            (Read-RegistryValue $runKey $appName) -or $remainingEntries.Count -or @(Start-MenuLinks).Count -or
             (Hash $state) -ne $profileHash) {
             throw 'Uninstall did not clean its entry/shortcut/Run value or failed to preserve the DPAPI state.'
         }
