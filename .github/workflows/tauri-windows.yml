@@ -179,3 +179,37 @@ jobs:
           if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or $env:TLS_RESULT -ne 'success' -or $env:EXPLORER_RESULT -ne 'success' -or $env:EXPLORER_APP_RESULT -ne 'success' -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and ($env:WEBVIEW_RESULT -ne 'success' -or $env:DRAWER_RESULT -ne 'success'))) {
             throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; tls=$env:TLS_RESULT; shell=$env:EXPLORER_RESULT; explorer-app=$env:EXPLORER_APP_RESULT; webview=$env:WEBVIEW_RESULT; drawer=$env:DRAWER_RESULT"
           }
+
+  host-backdrop-proof:
+    if: github.ref == 'refs/heads/feature/tauri-desktop-rework'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compare pure Win32 system-composited host backdrop on a clipped visual
+        shell: powershell
+        run: |
+          $csv = @()
+          foreach ($variant in @('default','bitmap')) {
+            $out = Join-Path $env:RUNNER_TEMP ("mdl-host-glass-" + $variant)
+            $csv += @('opaque','raw','blur') | ForEach-Object { Join-Path $out ($_ + '.csv') }
+            try {
+              ./tests/windows-host-backdrop/measure-host-backdrop.ps1 -OutputDirectory $out -Redirection:($variant -eq 'bitmap')
+            } catch {
+              Write-Warning ("Standalone Win32 probe " + $variant + " was inconclusive: " + $_.Exception.Message)
+            }
+          }
+          python tests/verify_tauri_glass.py @csv
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone compositor classifier failed.' }
+      - name: Keep synthetic comparison crops briefly
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: host-backdrop-native-proof
+          path: |
+            ${{ runner.temp }}/mdl-host-glass-*/*.png
+            ${{ runner.temp }}/mdl-host-glass-*/*.csv
+          if-no-files-found: warn
+          retention-days: 1

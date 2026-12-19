@@ -345,6 +345,13 @@ function Verify-NativeQA {
     if (!(Is-NativeVisibleRect $add) -or (Find-NativeUI $labelDrop ([Windows.Automation.ControlType]::Button))) {
         throw 'First run did not show the expected action or exposed a picker without a template.'
     }
+    if ($GlassProbe) {
+        if (![MdlQaBackdrop]::CaptureSplit($script:nativeQaWindow,$process.Id,(Join-Path $out "glass-$GlassMode-split"))) {
+            throw "Glass $GlassMode diagnostic did not establish foreground, invariant bounds and bare reference."
+        }
+        Write-Output "Glass $GlassMode diagnostic: sampled actual Windows compositor against a moved synthetic split."
+        return
+    }
     Native-Frame '01-first-run-native'
     $homeProof = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'first-run'
     # Actual pointer on the fresh control in the exact process after outline
@@ -851,27 +858,6 @@ try {
     $http.Timeout = [TimeSpan]::FromMilliseconds(1000)
     $http.MaxResponseContentBufferSize = 1048576
     $process = [Diagnostics.Process]::Start($launch)
-    if ($GlassProbe) {
-        $glassCaptured = $false
-        try {
-            Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-            $script:nativeQaWindow = Wait-NativeUI {
-                $process.Refresh()
-                if ($process.MainWindowHandle -ne [IntPtr]::Zero) { $process.MainWindowHandle }
-            } 'the dedicated glass HWND' 125
-            $labelAdd = Native-Label @(0x6dfb,0x52a0,0x4e0a,0x4f20,0x6a21,0x677f)
-            $null = Wait-NativeUI { Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button) } 'first-run glass surface' 125
-            $glassCaptured = $hasBackdrop -and [MdlQaBackdrop]::CaptureSplit($process.MainWindowHandle,$process.Id,(Join-Path $out "glass-$GlassMode-split"))
-        } catch {
-            Write-Warning 'Glass diagnostic inconclusive: compositor capture raised an error.'
-        }
-        if ($glassCaptured) {
-            Write-Host 'Glass diagnostic: captured two actual compositor crops and RGB rows, including sharp reference y_app=-6. Inspect for a soft edge that follows the moved split; captures alone are not a pass.'
-        } else {
-            Write-Warning 'Glass diagnostic inconclusive: foreground, app geometry or sharp reference could not be verified.'
-        }
-        return
-    }
     $page = $null
     $selectedAddress = $null
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -920,6 +906,7 @@ try {
         Capture-VerifiedDesktop '00-native-window-before-uia'
         Add-Type -AssemblyName System.Security
         Verify-NativeQA
+        if ($GlassProbe) { return }
         $aboutFailure = $null
         try { Verify-NativeAbout } catch {
             $aboutFailure = $_
