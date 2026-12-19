@@ -17,9 +17,12 @@ import zlib
 
 
 SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# This native capture never points into a row: its opaque body can only be
+# the popup surface or the selected row. The hover tone is not body evidence:
+# in dark mode it can coincide with the popup's shadow on underlying UI.
 PALETTES = {
-    "light": ((138, 108, 176), ((253, 251, 249), (238, 230, 248), (241, 237, 243))),
-    "dark": ((167, 138, 203), ((48, 45, 55), (68, 53, 83), (57, 52, 67))),
+    "light": ((138, 108, 176), ((253, 251, 249), (238, 230, 248))),
+    "dark": ((167, 138, 203), ((48, 45, 55), (68, 53, 83))),
 }
 PREFIXES = ("motion-open", "motion-close", "motion-dark-open", "motion-dark-close")
 
@@ -167,12 +170,15 @@ def stable_stroke(closed, stable, accent):
     return max((item for item in found if item[2] >= max_run*.82), key=lambda item: item[0])
 
 
-def body_ratio(closed, image, y, columns, fills, tolerance=15):
+def body_ratio(closed, image, y, columns, fills):
     hit = 0
     for x in columns:
         color = pixel(image,x,y)
         base = pixel(closed,x,y)
-        if delta(color,base) >= 3 and any(delta(color,fill) <= tolerance for fill in fills):
+        # The real fill is opaque. Shadow may differ slightly from the closed
+        # frame and must not drive the search below the actual moving border.
+        # AA is instead allowed when evaluating the two neighboring ink rows.
+        if delta(color,base) >= 3 and any(delta(color,fill) <= 3 for fill in fills):
             hit += 1
     return hit/len(columns)
 
@@ -220,7 +226,7 @@ def verify(capture, prefix):
     # row's one-pixel border, but do not join across the gap to the trigger.
     anchor, gap = distal, 0
     for y in range(distal-1,max(3,distal-260),-1):
-        if body_ratio(closed,stable,y,columns,fills[:2],tolerance=5) >= .58:
+        if body_ratio(closed,stable,y,columns,fills) >= .58:
             anchor, gap = y, 0
         else:
             gap += 1
@@ -253,7 +259,8 @@ def verify(capture, prefix):
     for height in sorted(item[2]-anchor for item in moving if not any(abs(y-item[4])<=1 for y in static_lines)):
         if not grouped or height-grouped[-1] >= 4:
             grouped.append(height)
-    trace = ", ".join(f"{i}@{t}ms:h{y-anchor}/ink{cover:.0%}" for i,t,y,cover,_ in moving) or "none"
+    trace = ", ".join(f"{i}@{t}ms:h{y-anchor}/stroke-y{stroke}/ink{cover:.0%}"
+                      for i,t,y,cover,stroke in moving) or "none"
     print(f"{prefix}: settled stroke y={distal}, panel y≈{anchor}..{distal}, motion [{trace}]")
     if missing:
         raise ValueError(f"{len(missing)} materially visible frame(s) lack continuous distal stroke")

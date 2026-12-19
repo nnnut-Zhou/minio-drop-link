@@ -100,6 +100,14 @@ jobs:
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
           ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots') -Desktop -HistoryFixture
+      - name: Check drawer strokes in native opening and closing frames
+        id: drawer_motion
+        if: always() && github.ref == 'refs/heads/feature/tauri-desktop-rework' && steps.webview.outcome != 'skipped'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python tests/verify_tauri_drawer_motion.py (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots')
+          if ($LASTEXITCODE -ne 0) { throw 'Native drawer moving-edge pixel check failed.' }
       - name: Sample desktop launch and idle process-tree sizes
         if: github.ref == 'refs/heads/feature/tauri-desktop-rework'
         continue-on-error: true
@@ -125,10 +133,11 @@ jobs:
           MC_RESULT: ${{ steps.mc_loopback.outcome }}
           UPGRADE_RESULT: ${{ steps.upgrade.outcome }}
           WEBVIEW_RESULT: ${{ steps.webview.outcome }}
+          DRAWER_RESULT: ${{ steps.drawer_motion.outcome }}
           TLS_RESULT: ${{ steps.winhttp_tls.outcome }}
           EXPLORER_RESULT: ${{ steps.explorer_shell.outcome }}
           EXPLORER_APP_RESULT: ${{ steps.explorer_app.outcome }}
         run: |
-          if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or $env:TLS_RESULT -ne 'success' -or $env:EXPLORER_RESULT -ne 'success' -or $env:EXPLORER_APP_RESULT -ne 'success' -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and $env:WEBVIEW_RESULT -ne 'success')) {
-            throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; tls=$env:TLS_RESULT; shell=$env:EXPLORER_RESULT; explorer-app=$env:EXPLORER_APP_RESULT; webview=$env:WEBVIEW_RESULT"
+          if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or $env:TLS_RESULT -ne 'success' -or $env:EXPLORER_RESULT -ne 'success' -or $env:EXPLORER_APP_RESULT -ne 'success' -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and ($env:WEBVIEW_RESULT -ne 'success' -or $env:DRAWER_RESULT -ne 'success'))) {
+            throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; tls=$env:TLS_RESULT; shell=$env:EXPLORER_RESULT; explorer-app=$env:EXPLORER_APP_RESULT; webview=$env:WEBVIEW_RESULT; drawer=$env:DRAWER_RESULT"
           }

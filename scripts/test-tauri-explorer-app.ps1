@@ -91,18 +91,32 @@ $ownsRun = $false
 $ownsClipboard = $false
 $priorClipboard = $null
 
-function Start-OwnedApp([string]$Arguments) {
+function Start-OwnedApp([string]$Arguments,[string]$Application=$exe,[string]$ViewDirectory=(Join-Path $run 'webview-data')) {
     $info = [Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = $exe
+    $info.FileName = $Application
     $info.Arguments = $Arguments
-    $info.WorkingDirectory = $packageDir
+    $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Application)
     $info.UseShellExecute = $false
     $info.EnvironmentVariables['LOCALAPPDATA'] = $appData
-    $info.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $run 'webview-data'
+    $info.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $ViewDirectory
     foreach ($name in @('MINIODROPLINK_UPGRADE_QA','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS')) {
         $info.EnvironmentVariables.Remove($name)
     }
     return [Diagnostics.Process]::Start($info)
+}
+function Clear-OwnedRun {
+    # Closing the app can precede Windows releasing executable mappings. Do not
+    # turn a successful product check into a FileInUse failure or wait forever.
+    for ($attempt=0; $attempt -lt 10; $attempt++) {
+        if (!(Test-Path -LiteralPath $run)) { return }
+        try {
+            Remove-Item -LiteralPath $run -Recurse -Force -ErrorAction Stop
+            return
+        } catch [IO.IOException],[UnauthorizedAccessException] {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    Write-Warning 'A Windows mapping outlived the bounded cleanup wait. This runner owns the synthetic directory and will discard it.'
 }
 function Remove-OwnedApp($proc) {
     if ($null -eq $proc) { return }
@@ -238,8 +252,8 @@ function Assert-OnlyTargetA($other,$download) {
         throw 'Unchosen template or signing listener was contacted.'
     }
 }
-function Start-Relay([string]$File) {
-    return Start-OwnedApp ('--explorer-upload -- "' + $File + '"')
+function Start-Relay([string]$File,[string]$Application=$exe,[string]$ViewDirectory=(Join-Path $run 'webview-data')) {
+    return Start-OwnedApp ('--explorer-upload -- "' + $File + '"') $Application $ViewDirectory
 }
 function Wait-Relay($relay) {
     if (!$relay.WaitForExit(10000) -or $relay.ExitCode -ne 0) {
@@ -319,10 +333,15 @@ try {
     'PASS: hidden same-instance Explorer dispatch launched genuine pinned mc serially for two exact Unicode paths, using only explicit default A; certificate trust was not changed.'
     Remove-OwnedApp $owner
 
-    # Replace the official sidecar only *after* the genuine dispatch test, in
-    # the scratch copy. A run of this inert fixture is a failure, never success.
-    Remove-Item -LiteralPath $mc -Force
-    Add-Type -OutputAssembly $mc -OutputType ConsoleApplication -TypeDefinition @'
+    # Start the unchanged application from a second directory with its own
+    # WebView profile. No overwrites or deletes of the live genuine sidecar.
+    $negativeDir = Join-Path $run 'negative-package'
+    $negativeView = Join-Path $run 'negative-webview-data'
+    $negativeExe = Join-Path $negativeDir 'MinioDropLink.exe'
+    $negativeMc = Join-Path $negativeDir 'mc.exe'
+    $null = New-Item -ItemType Directory -Path $negativeDir
+    Copy-Item -LiteralPath $exe -Destination $negativeExe
+    Add-Type -OutputAssembly $negativeMc -OutputType ConsoleApplication -TypeDefinition @'
 using System;
 using System.IO;
 public static class MdlExplorerAppQaRejectedSidecar {
@@ -335,13 +354,13 @@ public static class MdlExplorerAppQaRejectedSidecar {
     }
 }
 '@
-    $reopened = Start-OwnedApp ''
+    $reopened = Start-OwnedApp '' $negativeExe $negativeView
     $processes += $reopened
     $nextWindow = Wait-MainWindow $reopened
     if (![MdlExplorerAppQaWindow]::IsTopmost($nextWindow)) { throw 'AlwaysOnTop did not persist on clean app reopen.' }
     if (![MdlExplorerAppQaWindow]::RequestClose($nextWindow)) { throw 'Could not send the second normal close request.' }
     Wait-Hidden $reopened
-    $badRelay = Start-Relay $paths[0]
+    $badRelay = Start-Relay $paths[0] $negativeExe $negativeView
     $processes += $badRelay
     Wait-Relay $badRelay
     Start-Sleep -Milliseconds 2400
@@ -372,7 +391,7 @@ public static class MdlExplorerAppQaRejectedSidecar {
             foreach ($listener in @($targetA,$targetB,$signer)) {
                 if ($null -ne $listener) { $listener.Stop() }
             }
-            if ($ownsRun) { Remove-Item -LiteralPath $run -Recurse -Force }
+            if ($ownsRun) { Clear-OwnedRun }
         }
     }
 }

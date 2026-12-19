@@ -431,18 +431,63 @@ function Verify-NativeQA {
     Native-Frame '07-about-dark-native'
     Send-NativeKey '{ESC}'
     $null = Wait-NativeUI { !(Current-UpdateButton) -and (Is-NativeFocus (Current-AboutButton)) } 'Escape restores About trigger focus'
-    $pinLabel = Native-Label @(0x7a97,0x53e3,0x7f6e,0x9876)
-    $pin = Wait-NativeUI { Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button) } 'titlebar pin'
-    if ([MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow)) { throw 'A fresh window unexpectedly starts topmost.' }
-    $pin.SetFocus()
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button)) } 'pin button focus'
-    Send-NativeKey '{ENTER}'
-    $null = Wait-NativeUI { [MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow) } 'Windows WS_EX_TOPMOST became active'
-    Send-NativeKey '{ENTER}'
-    $null = Wait-NativeUI { ![MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow) } 'Windows WS_EX_TOPMOST cleared'
-    Write-Output 'PASS: titlebar pin toggles real Win32 topmost style on and off via keyboard; a fresh profile starts unpinned.'
     Write-Output "PASS: actual Windows WebView2 via UIA + native keyboard and pointer; first run, settings, exact About version $versionText, fixed project/release controls (not clicked), light/dark (header luma $light/$dark), aligned visible options, Escape and restored focus, reachable Save and verified desktop frames."
     Write-Output 'LIMIT: runner exposed no isolated CDP endpoint; DOM-only simulated 150% short viewport test was not run. Native screenshots are synthetic Windows CI compositor evidence, not physical mixed-monitor scaling, actual wallpaper/acrylic appearance, or real login.'
+}
+
+function Read-SyntheticPinPreference {
+    # Read only the app profile created by this script, never the runner's own profile.
+    $file = Join-Path $local 'MinioDropLink/templates.dat'
+    if (!(Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
+    $cipher = [IO.File]::ReadAllBytes($file)
+    $plain = [Security.Cryptography.ProtectedData]::Unprotect($cipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    try {
+        $book = [Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json
+        $stored = Property $book 'AlwaysOnTop'
+        if ($stored -isnot [bool]) { throw 'The scratch profile does not contain a boolean pin setting.' }
+        return $stored
+    } finally { [Array]::Clear($plain,0,$plain.Length) }
+}
+function Set-NativePin([bool]$enabled) {
+    $pinLabel = Native-Label @(0x7a97,0x53e3,0x7f6e,0x9876)
+    $pin = Wait-NativeUI { Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button) } 'titlebar pin'
+    $current = [MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow)
+    if ($current -ne $enabled) {
+        if (!(Is-NativeVisibleRect $pin) -or ![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
+            throw 'The exact titlebar pin is not safe to click.'
+        }
+        $b = $pin.Current.BoundingRectangle
+        if (![MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,[int]($b.Left+$b.Width/2),[int]($b.Top+$b.Height/2))) {
+            throw 'No pin click was sent outside the owned window.'
+        }
+    }
+    $null = Wait-NativeUI {
+        ([MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow) -eq $enabled) -and
+        ((Read-SyntheticPinPreference) -eq $enabled)
+    } "Windows style and saved preference both reflect topmost=$enabled" 65
+    # The native command saves the preference before responding to the renderer.
+    # Where WebView2 exposes the accessible toggle, also require its reply.
+    for ($i=0;$i -lt 25;$i++) {
+        $currentPin = Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button)
+        if (!$currentPin) { throw 'The titlebar pin disappeared while its change settled.' }
+        $toggle = $null
+        if (!$currentPin.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)) {
+            Start-Sleep -Milliseconds 200
+            return
+        }
+        if (($toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On) -eq $enabled) { return }
+        Start-Sleep -Milliseconds 70
+    }
+    throw 'The renderer did not acknowledge the persisted pin state.'
+}
+function Verify-NativePin {
+    if ([MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow) -or (Read-SyntheticPinPreference)) {
+        throw 'A fresh template profile unexpectedly starts topmost.'
+    }
+    Set-NativePin $true
+    Native-Frame '08-window-pinned-native'
+    Set-NativePin $false
+    Write-Output 'PASS: actual titlebar clicks toggle real Win32 topmost both ways, with saved preferences checked between clicks.'
 }
 
 function Verify-NativeHistory {
@@ -498,12 +543,7 @@ function Verify-PackagedExplorerHandoff {
     $closeLabel = Native-Label @(0x5173,0x95ed)
     $background = Native-Label @(0x8f6c,0x5165,0x540e,0x53f0)
     $notUploaded = Native-Label @(0x6587,0x4ef6,0x5c1a,0x672a,0x4e0a,0x4f20,0x3002,0x8bf7,0x5148,0x6dfb,0x52a0,0x6a21,0x677f,0xff0c,0x518d,0x5c06,0x5b83,0x8bbe,0x4e3a,0x9ed8,0x8ba4,0x3002)
-    $pinLabel = Native-Label @(0x7a97,0x53e3,0x7f6e,0x9876)
-    $pin = Wait-NativeUI { Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button) } 'pin before tray handoff'
-    $pin.SetFocus()
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button)) } 'exact pin focus before tray handoff'
-    Send-NativeKey '{ENTER}'
-    $null = Wait-NativeUI { [MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow) } 'topmost before closing to tray'
+    Set-NativePin $true
     $closeBtn = Wait-NativeUI { Find-NativeUI $closeLabel ([Windows.Automation.ControlType]::Button) } 'titlebar Close button'
     $closeBtn.SetFocus()
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $closeLabel ([Windows.Automation.ControlType]::Button)) } 'Close button focus'
@@ -789,7 +829,13 @@ try {
     if (!$page -or $Desktop) {
         # Keep the native suite and motion captures authoritative even if a future runner permits CDP.
         Capture-VerifiedDesktop '00-native-window-before-uia'
+        Add-Type -AssemblyName System.Security
         Verify-NativeQA
+        $pinFailure = $null
+        try { Verify-NativePin } catch {
+            $pinFailure = $_
+            Capture-VerifiedDesktop '08-pin-diagnostic-native'
+        }
         $historyFailure = $null
         try { Verify-NativeHistory } catch {
             $historyFailure = $_
@@ -797,6 +843,7 @@ try {
         }
         Verify-PackagedExplorerHandoff
         if ($historyFailure) { throw $historyFailure }
+        if ($pinFailure) { throw $pinFailure }
         return
     }
     $endpoint = $null
