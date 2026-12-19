@@ -13,7 +13,7 @@
 ## 参考与取舍
 
 - [Apple 的 continuous corner 概念](https://developer.apple.com/documentation/quartzcore/calayercornercurve/continuous)启发曲率逐渐变化。不是复制 Apple 曲线或拷贝标志。Windows 原生区域遵循 [SetWindowRgn](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwindowrgn)；原生区域按设备像素取样，内部 WebView 描边负责柔和视觉边缘。
-- Windows 11 22621 起尝试系统 [Desktop Acrylic](https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type)。不使用手绘模糊冒充桌面材质；关闭透明、高对比、远程会话或系统拒绝时应有不透明背景。两个合成底色只能证明裁形，单独观察真实桌面图样是否被模糊才算 Acrylic 验收。
+- Windows 11 22621 起标准系统形状可以尝试系统 [Desktop Acrylic](https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type)。首轮 Runner 证实启用这层底材时四个裁剪掉的 HWND 角仍呈灰色，尽管鼠标能穿过；因此自定义形状默认用不透明纸白 / 灰黑，不让底材覆盖窗外，也不使用手绘模糊冒充桌面材质。关闭透明、高对比、远程会话或系统拒绝时也应有不透明背景。两个合成底色只能验证裁形，不能证明 Acrylic。
 - [Fluent 2 Motion](https://fluent2.microsoft.design/motion)的短、自然、有目的动效；[Radix Select](https://www.radix-ui.com/primitives/docs/components/select)的锚点、可用高度和键盘思路。实现自身的轻量定位，不引入组件库。依照[使用实际界面验证设计](https://developers.openai.com/blog/designing-delightful-frontends-with-gpt-5-4)，检视打开/关闭和异常状态，不只看静态首页。
 - 品牌源文件：`web/brand.svg`。跟踪的 `src-tauri/icons/icon.ico` 用 `python scripts/generate-tauri-brand-icons.py --out-dir <新目录>` 从同一 SVG 生成（需 Inkscape 与 Pillow）；常规构建直接使用通过格式校验的 ICO，不要求安装这两个工具。
 

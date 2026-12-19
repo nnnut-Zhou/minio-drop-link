@@ -1,7 +1,7 @@
 # Windows WebView2 migration verification
 This is a feature branch, not a release. It retains the v0.4.0 Inno installer ID and install path. The WebView2 build is a Rust executable, its frontend is bundled offline, and MinIO traffic is handled by the same pinned external mc, not by the renderer.
  
-For a clean Windows x64 build, use `npm ci`, `npm run build`, then generate the app icon using `scripts/write-icon.ps1` into `src-tauri/icons/icon.ico`. Build with `cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --locked`. The binary is `src-tauri/target/release/MinioDropLink.exe` and requires the matching adjacent `mc.exe` for transfers. Package it with `scripts/package-tauri.ps1 -Application ...`.
+For a clean Windows x64 build, use `npm ci`, `npm run build`, then verify the committed app icon using `python tests/verify_tauri_brand.py`. See [visual QA](tauri-visual-qa.md) for the vector source and how to regenerate the shared Windows icon. Build with `cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --locked`. The binary is `src-tauri/target/release/MinioDropLink.exe` and requires the matching adjacent `mc.exe` for transfers. Package it with `scripts/package-tauri.ps1 -Application ...`.
  
 - The GitHub updates command opens the fixed Releases page in the default system browser. There's no background update check or download. A portable copy does not register startup or overwrite an installed copy.
 - The installer checks Microsoft Evergreen WebView2 **before replacing** any installed files. Obtain the official Evergreen Standalone x64 runtime first on an offline PC if it is missing. No bundled browser or automatic network fetch at application start.

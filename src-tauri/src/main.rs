@@ -87,7 +87,11 @@ fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
     let Ok(handle)=window.hwnd() else{return false;};let handle=handle.0 as HWND;
     let radius=if custom_outline {1i32} else {2i32}; // native fallback only if Win32 clipping fails
     let no_system_border=0xFFFFFFFE_u32;
-    let permitted=enabled!=0&&contrast_ok&&contrast.dwFlags&HCF_HIGHCONTRASTON==0&&unsafe{GetSystemMetrics(SM_REMOTESESSION)}==0;
+    // The HWND region affects pointer targeting, but the Windows Runner
+    // showed this DWM material painting grey into its excluded corner pixels.
+    // Prefer a correct real outline. Let Acrylic run only with the normal
+    // system-geometry fallback until a clipped backdrop is independently proven.
+    let permitted=!custom_outline&&enabled!=0&&contrast_ok&&contrast.dwFlags&HCF_HIGHCONTRASTON==0&&unsafe{GetSystemMetrics(SM_REMOTESESSION)}==0;
     // DWMSBT_TRANSIENTWINDOW ("Desktop Acrylic") is documented from Windows 11 22621.
     let mode=if permitted {3i32}else{1i32};
     unsafe {

@@ -27,6 +27,7 @@ function Choice({value,options,label,change,compact=false,disabled=false}){
     const next=window.matchMedia('(prefers-reduced-motion: reduce)').matches?'closed':'closing';
     phaseNow.current=next;
     if(restore&&!disabled)button.current?.focus({preventScroll:true});
+    else if(document.activeElement===list.current)list.current?.blur();
     setPhase(next);
   }
   function show(preferred=selected){
@@ -247,7 +248,7 @@ function App(){
     }
   }
   const examples={name:'例如：现场资料',upload:'https://upload.example.com',download:'https://download.example.com',
-    access:'填写访问密钥',secret:'填写秘密密钥',bucket:'images',prefix:'daily/'};
+    access:'向 MinIO 管理员获取',secret:'与 Access Key 配套的密钥',bucket:'images',prefix:'daily/'};
   const editField=(name,title,type='text',optional=false)=>{
     const message=fieldErrors[name];
     const credential=name==='secret'||name==='access';
