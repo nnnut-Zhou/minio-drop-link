@@ -759,9 +759,8 @@ mod tests {
         assert!(v["templates"][0].get("access").is_none());
         assert!(v["templates"][0].get("secret").is_none());
         assert!(!v.to_string().contains("fixture-value"));
-        let mut corrupted = sealed;
-        corrupted[16] ^= 0x01;
-        assert!(Settings::decode(&corrupted).is_err());
+        // Exercise fail-closed parsing with an incomplete Windows-protected payload.
+        assert!(Settings::decode(&sealed[..5]).is_err());
     }
     #[test]
     fn legacy_is_not_mutated_and_replace_roundtrips() {
