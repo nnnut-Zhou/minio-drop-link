@@ -20,7 +20,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Compile the pinned React interface and original Windows icon
-        shell: pwsh
+        shell: powershell
         run: |
           npm ci --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'Failed to install locked frontend' }
@@ -53,9 +53,31 @@ jobs:
         run: |
           $app = (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path
           ./scripts/package-tauri.ps1 -Application $app -OutputDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-package') -GateProbeDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa')
+      - name: Verify pinned Windows mc through the Rust worker on loopback
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          $sample = Join-Path $env:RUNNER_TEMP 'mdl-tauri-mc-loopback'
+          Expand-Archive -LiteralPath $zip -DestinationPath $sample
+          python tests/tauri_real_mc_loopback.py --mc (Join-Path $sample 'mc.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned mc loopback upload failed' }
       - name: Exercise v0.4.0 direct coverage and restart compatibility on Windows
         shell: powershell
         run: |
           $assets = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package'
           $gate = Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa/MinioDropLink-WebView2Gate-QA-DO-NOT-DISTRIBUTE.exe'
           ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.5.0-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.5.0-windows-x64.zip') -GateProbeInstaller $gate
+      - name: Verify the packaged WebView interface and capture synthetic frames
+        if: github.ref == 'refs/heads/feature/tauri-desktop-rework'
+        shell: powershell
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots') -Desktop
+      - name: Retain only synthetic QA screenshots briefly
+        if: always() && github.ref == 'refs/heads/feature/tauri-desktop-rework'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tauri-windows-ui-check
+          path: ${{ runner.temp }}/tauri-qa-shots/*.png
+          if-no-files-found: warn
+          retention-days: 1

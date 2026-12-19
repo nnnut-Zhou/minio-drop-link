@@ -987,6 +987,62 @@ mod tests {
         assert!(engine.batch_links().is_none());
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run with tests/tauri_real_mc_loopback.py and pinned Windows mc.exe"]
+    fn pinned_mc_uploads_synthetic_bytes_over_loopback() {
+        // Fixture mode is available only to the compiled test harness, never to the shipped app.
+        // The supplied tool must pass exactly the same pinned-binary check as the normal worker.
+        let mc = PathBuf::from(std::env::var_os("MDL_TEST_MC_PATH").expect("use the loopback test helper"));
+        let upload = std::env::var("MDL_TEST_LOOPBACK_URL").expect("use the loopback test helper");
+        let u = endpoint(&upload, false).expect("valid loopback endpoint");
+        assert_eq!(u.scheme(), "http");
+        assert_eq!(u.host_str(), Some("127.0.0.1"));
+        assert!(u.port().is_some_and(|port| port >= 1024));
+        let _pinned = verify_mc(&mc).expect("verified pinned mc.exe");
+        let root = std::env::temp_dir().join(format!("mdl-real-mc-{}", Uuid::new_v4().simple()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let local = root.join("合成 源.bin");
+        {
+            use std::io::Write;
+            let mut f = File::create(&local).unwrap();
+            let fixture: Vec<_> = (0..65536).map(|i| ((i * 29 + 7) % 251) as u8).collect();
+            for _ in 0..160 { f.write_all(&fixture).unwrap(); }
+        }
+        let local_lock = stable_file(&local).expect("read-share lock on the synthetic source");
+        let destination = Destination::validate(Profile {
+            upload, download: "https://127.0.0.1:9".into(), access: "fixture-key".into(),
+            secret: "fixture-secret".into(), bucket: "test-bucket".into(), prefix: "fixture".into(),
+        }).unwrap_or_else(|_| panic!("valid test profile"));
+        let key = destination.object_key("合成 源.bin").expect("Unicode object key");
+        let engine = Engine::new(mc, root.join("sessions"));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_after = Arc::clone(&cancel);
+        let (done, timer) = std::sync::mpsc::channel();
+        let watchdog = thread::spawn(move || {
+            if matches!(timer.recv_timeout(Duration::from_secs(75)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                cancel_after.store(true, Ordering::Release);
+            }
+        });
+        let mut intermediate_speed = false;
+        let mut samples = 0usize;
+        let result = engine.run_mc(&destination, &key, Some(&local), &cancel, |p| {
+            if p.percent > 0.0 && p.percent < 100.0 && !p.speed.is_empty() { intermediate_speed = true; }
+            samples += 1;
+        });
+        let _ = done.send(());
+        let _ = watchdog.join();
+        drop(local_lock);
+        assert!(result.is_ok(), "the pinned mc copy did not succeed");
+        assert!(intermediate_speed, "no intermediate upload sample with real transfer speed");
+        println!("PASS: pinned Windows mc completed the synthetic loopback copy ({} progress samples)", samples);
+    }
+
     #[test]
     fn bounded_status_frames_contain_only_metrics() {
         let mut data = vec![b'x'; MAX_FRAME + 16];

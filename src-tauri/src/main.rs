@@ -26,9 +26,10 @@ use tauri_plugin_dialog::DialogExt;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::System::Registry::{RegGetValueW,HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE,RRF_RT_REG_DWORD,RRF_RT_REG_SZ,RRF_SUBKEY_WOW6432KEY};
+use windows_sys::Win32::UI::Accessibility::{HIGHCONTRASTW,HCF_HIGHCONTRASTON};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics,SystemParametersInfoW,HIGHCONTRASTW,HCF_HIGHCONTRASTON,SM_REMOTESESSION,SPI_GETHIGHCONTRAST,
+    GetSystemMetrics,SystemParametersInfoW,SM_REMOTESESSION,SPI_GETHIGHCONTRAST,
     MessageBoxW, IDYES, MB_ICONERROR,MB_ICONWARNING, MB_OK,MB_YESNO,SW_SHOWNORMAL,
 };
 
@@ -248,7 +249,7 @@ pub fn run(){
             tray.set_visible(start)?;
             let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()))
                 .title("MinioDropLink").inner_size(430.0,165.0).resizable(false).maximizable(false)
-                .transparent(true).decorations(false).shadow(true).center().visible(false).drag_and_drop(true)
+                .transparent(true).decorations(false).shadow(true).center().visible(false)
                 .on_navigation(|url|match (url.scheme(),url.host_str(),url.port()){
                     ("tauri",Some("localhost"),_)|("http"|"https",Some("tauri.localhost"),_)=>true,
                     ("http",Some("127.0.0.1"),Some(5173))=>cfg!(debug_assertions),
