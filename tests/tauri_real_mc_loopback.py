@@ -123,7 +123,7 @@ def main():
             env = os.environ.copy()
             env.update(MDL_TEST_MC_PATH=str(mc), MDL_TEST_LOOPBACK_URL=f"http://127.0.0.1:{server.server_port}")
             subprocess.run([
-                "cargo", "test", "--release", "--locked", "--manifest-path", str(args.manifest_path), "--lib",
+                "cargo", "test", "--release", "--locked", "--manifest-path", str(args.manifest_path), "--bin", "MinioDropLink", "--features", "custom-protocol",
                 "engine::tests::pinned_mc_uploads_synthetic_bytes_over_loopback", "--", "--exact", "--ignored", "--nocapture"
             ], env=env, check=True, timeout=720)
         finally:

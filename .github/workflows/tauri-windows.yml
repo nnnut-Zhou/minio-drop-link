@@ -54,6 +54,8 @@ jobs:
           $app = (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path
           ./scripts/package-tauri.ps1 -Application $app -OutputDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-package') -GateProbeDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa')
       - name: Verify pinned Windows mc through the Rust worker on loopback
+        id: mc_loopback
+        continue-on-error: true
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
@@ -62,22 +64,46 @@ jobs:
           python tests/tauri_real_mc_loopback.py --mc (Join-Path $sample 'mc.exe')
           if ($LASTEXITCODE -ne 0) { throw 'Pinned mc loopback upload failed' }
       - name: Exercise v0.4.0 direct coverage and restart compatibility on Windows
+        id: upgrade
+        continue-on-error: true
         shell: powershell
         run: |
           $assets = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package'
           $gate = Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa/MinioDropLink-WebView2Gate-QA-DO-NOT-DISTRIBUTE.exe'
           ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.5.0-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.5.0-windows-x64.zip') -GateProbeInstaller $gate
       - name: Verify the packaged WebView interface and capture synthetic frames
+        id: webview
+        continue-on-error: true
         if: github.ref == 'refs/heads/feature/tauri-desktop-rework'
         shell: powershell
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
           ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots') -Desktop
+      - name: Sample desktop launch and idle process-tree sizes
+        if: github.ref == 'refs/heads/feature/tauri-desktop-rework'
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          ./scripts/measure-tauri-desktop.ps1 -NewPortableZip $zip -OutputJson (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots/desktop-benchmark.json')
       - name: Retain only synthetic QA screenshots briefly
         if: always() && github.ref == 'refs/heads/feature/tauri-desktop-rework'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: tauri-windows-ui-check
-          path: ${{ runner.temp }}/tauri-qa-shots/*.png
+          path: |
+            ${{ runner.temp }}/tauri-qa-shots/*.png
+            ${{ runner.temp }}/tauri-qa-shots/desktop-benchmark.json
           if-no-files-found: warn
           retention-days: 1
+      - name: Require all applicable acceptance checks
+        if: always()
+        shell: pwsh
+        env:
+          MC_RESULT: ${{ steps.mc_loopback.outcome }}
+          UPGRADE_RESULT: ${{ steps.upgrade.outcome }}
+          WEBVIEW_RESULT: ${{ steps.webview.outcome }}
+        run: |
+          if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and $env:WEBVIEW_RESULT -ne 'success')) {
+            throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; webview=$env:WEBVIEW_RESULT"
+          }
