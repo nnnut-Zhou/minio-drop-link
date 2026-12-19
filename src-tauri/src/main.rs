@@ -94,6 +94,27 @@ fn has_runtime()->bool {
            .split('.').any(|v|v.parse::<u32>().unwrap_or(0)>0)
     })
 }
+// Experimental native compositor comparison. This never turns on material
+// on an installed or portable user session; the Windows QA job measures pixels.
+fn qa_accent_probe(hwnd:HWND, mode:&str)->bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW,GetProcAddress};
+    #[repr(C)]
+    struct Accent {state:i32,flags:u32,tint:u32,animation:u32}
+    #[repr(C)]
+    struct Attribute {key:i32,data:*mut std::ffi::c_void,size:usize}
+    let state=match mode {"accent"=>4,"blur"=>3,_=>return false};
+    let module_name=w("user32.dll");
+    let module=unsafe{GetModuleHandleW(module_name.as_ptr())};
+    if module.is_null(){return false;}
+    let Some(raw)= (unsafe{GetProcAddress(module,b"SetWindowCompositionAttribute\0".as_ptr())}) else {return false;};
+    // This legacy attribute is a QA experiment, not a shipping compatibility promise.
+    type Set = unsafe extern "system" fn(HWND,*mut Attribute)->i32;
+    let set:Set=unsafe{std::mem::transmute(raw)};
+    let tint=if state==4{0x30909090}else{0};
+    let mut policy=Accent{state,flags:0,tint,animation:0};
+    let mut data=Attribute{key:19,data:(&mut policy as *mut Accent).cast(),size:std::mem::size_of::<Accent>()};
+    unsafe{set(hwnd,&mut data)!=0}
+}
 fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
     let key=w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");let setting=w("EnableTransparency");
     let mut enabled=1u32;let mut bytes=4;
@@ -116,6 +137,13 @@ fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
         DwmSetWindowAttribute(handle,33,(&radius as *const i32).cast(),4);
         DwmSetWindowAttribute(handle,34,(&no_system_border as *const u32).cast(),4);
         let result=DwmSetWindowAttribute(handle,38,(&mode as *const i32).cast(),4);
+        if custom_outline&&enabled!=0&&contrast_ok&&contrast.dwFlags&HCF_HIGHCONTRASTON==0&&
+           std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true")&&
+           std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()==Ok("1") {
+            if let Ok(probe)=std::env::var("MINIODROPLINK_GLASS_PROBE") {
+                return qa_accent_probe(handle,&probe);
+            }
+        }
         permitted&&result>=0
     }
 }

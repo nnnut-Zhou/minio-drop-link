@@ -3,10 +3,13 @@ param(
     [Parameter(Mandatory=$true)][string]$PortableZip,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
     [switch]$Desktop,
-    [switch]$HistoryFixture
+    [switch]$HistoryFixture,
+    [switch]$GlassProbe,
+    [ValidateSet('off','accent','blur')][string]$GlassMode = 'off'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($GlassProbe -and !$Desktop) { throw '-GlassProbe requires -Desktop.' }
 # The debug listener is for a single disposable process, never regular app startup.
 if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {
     throw 'Use only on a disposable Windows CI runner.'
@@ -619,6 +622,38 @@ public sealed class MdlQaBackdrop : Form {
     private static readonly ManualResetEvent Ready = new ManualResetEvent(false);
     private static MdlQaBackdrop instance;
     private static Thread thread;
+    private int split = int.MinValue;
+    [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+    public static bool CaptureSplit(IntPtr handle,int pid,string prefix) {
+        if(instance==null || !FocusExact(handle,pid))return false;
+        var app=AppBounds(handle);
+        var area=Rectangle.Inflate(app,6,6);
+        if(app.Width<160 || app.Height<80 || !Screen.PrimaryScreen.WorkingArea.Contains(area))return false;
+        var csv=new System.Collections.Generic.List<string>();
+        csv.Add("phase,x_screen,y_screen,r,g,b,split_screen_x,x_app,y_app");
+        try {
+            for(int phase=0;phase<2;phase++){
+                int edge=app.Left+(phase==0?app.Width*3/8:app.Width*5/8);
+                instance.Invoke((Action)(() => { instance.split=edge; instance.Refresh(); }));
+                DwmFlush(); Thread.Sleep(350);
+                if(!HasExactForeground(handle,pid)||AppBounds(handle)!=app)return false;
+                using(var frame=new Bitmap(area.Width,area.Height)){
+                    using(var g=Graphics.FromImage(frame)){g.CopyFromScreen(area.Location,Point.Empty,area.Size);}
+                    // Verify that a sharp synthetic reference is really visible above the app.
+                    if(frame.GetPixel(2,0).R>30 || frame.GetPixel(frame.Width-3,0).R<225)return false;
+                    frame.Save(prefix+"-"+phase+".png",ImageFormat.Png);
+                    foreach(int y in new[]{-6,0,1,3,7,12,18,24,30,36,48,60}){
+                        for(int x=-6;x<app.Width+6;x++){
+                            var c=frame.GetPixel(x+6,y+6);
+                            csv.Add(phase+","+(app.Left+x)+","+(app.Top+y)+","+c.R+","+c.G+","+c.B+","+edge+","+x+","+y);
+                        }
+                    }
+                }
+            }
+            System.IO.File.WriteAllLines(prefix+".csv",csv.ToArray());
+            return true;
+        } finally { instance.Invoke((Action)(() => { instance.split=int.MinValue; instance.Refresh(); })); }
+    }
     private static volatile bool available;
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int left, top, right, bottom; }
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int x, y; }
@@ -712,6 +747,12 @@ public sealed class MdlQaBackdrop : Form {
         get { var p=base.CreateParams; p.ExStyle |= 0x08000080; return p; }
     }
     protected override void OnPaint(PaintEventArgs e) {
+        if(split!=int.MinValue){
+            e.Graphics.Clear(Color.FromArgb(16,16,16));
+            int x=split-Left;
+            using(var light=new SolidBrush(Color.FromArgb(240,240,240))) e.Graphics.FillRectangle(light,x,0,ClientSize.Width-x,ClientSize.Height);
+            return;
+        }
         e.Graphics.Clear(Marker);
         e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
         int wide=ClientSize.Width,high=ClientSize.Height;
@@ -791,11 +832,16 @@ try {
         $to = New-Item -ItemType Directory -Path (Join-Path $local 'MinioDropLink\history-v1') -Force
         foreach ($item in $sealed) { Copy-Item -LiteralPath $item.FullName -Destination $to.FullName }
     }
+    $launch.EnvironmentVariables.Remove('MINIODROPLINK_GLASS_PROBE')
     $launch.EnvironmentVariables['LOCALAPPDATA'] = $local
     $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $view
     $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-port=0 --remote-debugging-address=127.0.0.1'
     foreach ($key in @('WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER','WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER','MINIODROPLINK_UPGRADE_QA')) {
         $launch.EnvironmentVariables.Remove($key)
+    }
+    if ($GlassProbe) {
+        $launch.EnvironmentVariables['MINIODROPLINK_UPGRADE_QA'] = '1'
+        $launch.EnvironmentVariables['MINIODROPLINK_GLASS_PROBE'] = $GlassMode
     }
     Add-Type -AssemblyName System.Net.Http
     $handler = [Net.Http.HttpClientHandler]::new()
@@ -805,6 +851,27 @@ try {
     $http.Timeout = [TimeSpan]::FromMilliseconds(1000)
     $http.MaxResponseContentBufferSize = 1048576
     $process = [Diagnostics.Process]::Start($launch)
+    if ($GlassProbe) {
+        $glassCaptured = $false
+        try {
+            Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+            $script:nativeQaWindow = Wait-NativeUI {
+                $process.Refresh()
+                if ($process.MainWindowHandle -ne [IntPtr]::Zero) { $process.MainWindowHandle }
+            } 'the dedicated glass HWND' 125
+            $labelAdd = Native-Label @(0x6dfb,0x52a0,0x4e0a,0x4f20,0x6a21,0x677f)
+            $null = Wait-NativeUI { Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button) } 'first-run glass surface' 125
+            $glassCaptured = $hasBackdrop -and [MdlQaBackdrop]::CaptureSplit($process.MainWindowHandle,$process.Id,(Join-Path $out "glass-$GlassMode-split"))
+        } catch {
+            Write-Warning 'Glass diagnostic inconclusive: compositor capture raised an error.'
+        }
+        if ($glassCaptured) {
+            Write-Host 'Glass diagnostic: captured two actual compositor crops and RGB rows, including sharp reference y_app=-6. Inspect for a soft edge that follows the moved split; captures alone are not a pass.'
+        } else {
+            Write-Warning 'Glass diagnostic inconclusive: foreground, app geometry or sharp reference could not be verified.'
+        }
+        return
+    }
     $page = $null
     $selectedAddress = $null
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -892,6 +959,7 @@ try {
     Await-UI "!!document.querySelector('.empty .primary') && !document.querySelector('.drop')" 'clean first-run state'
     Capture-Web '01-first-run-webview'
     Capture-VerifiedDesktop '01-first-run-windows'
+
 
     $null = Evaluate "document.querySelector('.empty .primary').click(); true"
     Await-UI "!!document.querySelector('.settings input[name=upload][placeholder]')" 'template settings and first-use example'
