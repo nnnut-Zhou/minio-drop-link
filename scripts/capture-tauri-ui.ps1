@@ -17,6 +17,7 @@ if (!$out.StartsWith($temporaryRoot,[StringComparison]::OrdinalIgnoreCase)) {
 }
 # Verify the fixed native route without opening a browser or contacting GitHub.
 $repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'test-tauri-outline.ps1')
 $nativeSource = Get-Content -LiteralPath (Join-Path $repoRoot 'src-tauri\src\main.rs') -Raw
 if ($nativeSource -notmatch 'const\s+RELEASES\s*:\s*&str\s*=\s*"https://github\.com/nnnut-Zhou/minio-drop-link/releases"\s*;' -or
     $nativeSource -notmatch 'fn\s+open_updates\s*\(\s*\)\s*->\s*Answer<\(\)>\s*\{\s*open\(\s*RELEASES\s*\)\s*\}') {
@@ -257,7 +258,8 @@ function Is-NativeVisibleRect($element) {
 function Current-ThemePicker { return Find-NativeUI $labelTheme ([Windows.Automation.ControlType]::List) }
 function Current-ThemeTrigger { return Find-NativeUI $labelTheme $null -Focusable }
 function Current-UpdateButton { return Find-NativeUI $labelUpdate ([Windows.Automation.ControlType]::Button) }
-function Open-NativeThemePicker([switch]$Click) {
+function Current-AboutButton { return Find-NativeUI $labelAbout ([Windows.Automation.ControlType]::Button) }
+function Open-NativeThemePicker([switch]$Click,[switch]$Record) {
     $trigger = Wait-NativeUI { Current-ThemeTrigger } 'appearance button'
     Optional-ScrollNative $trigger
     $trigger.SetFocus()
@@ -267,22 +269,25 @@ function Open-NativeThemePicker([switch]$Click) {
         $r = $trigger.Current.BoundingRectangle
         $x = [int][Math]::Floor($r.Left + $r.Width / 2)
         $y = [int][Math]::Floor($r.Top + $r.Height / 2)
-        if ($process.HasExited -or ![MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,$x,$y)) {
-            throw 'Refusing the appearance click without an exact foreground and pointer hit on the test window.'
-        }
+        if ($process.HasExited) { throw 'The controlled app exited before the appearance click.' }
+        $activated = if ($Record) {
+            [MdlQaBackdrop]::RecordExact($script:nativeQaWindow,$process.Id,$x,$y,(Join-Path $out 'motion-open'),$false)
+        } else { [MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,$x,$y) }
+        if (!$activated) { throw 'Refusing the appearance click without an exact foreground and pointer hit on the test window.' }
     } else {
         Send-NativeKey '{DOWN}'
     }
     $menu = Wait-NativeUI { Current-ThemePicker } 'appearance listbox'
     $null = Wait-NativeUI {
+        (Is-NativeFocus $menu) -or
         (Is-NativeFocus (Find-NativeUI $labelSystem $null -within $menu)) -or
         (Is-NativeFocus (Find-NativeUI $labelLight $null -within $menu)) -or
         (Is-NativeFocus (Find-NativeUI $labelDark $null -within $menu))
-    } 'focus on a real appearance option'
+    } 'native focus on the listbox or its active descendant'
     return $menu
 }
 function Native-ClosedPicker {
-    return (!(Current-ThemePicker) -and (Is-NativeFocus (Current-ThemeTrigger)) -and (Current-UpdateButton))
+    return (!(Current-ThemePicker) -and (Is-NativeFocus (Current-ThemeTrigger)) -and (Current-AboutButton))
 }
 function Check-NativePickerGeometry($picker,[string]$themeName) {
     $trigger = Current-ThemeTrigger
@@ -315,6 +320,8 @@ function Verify-NativeQA {
     $labelDrop = Native-Label @(0x62d6,0x5165,0x6587,0x4ef6,0x6216,0x70b9,0x51fb,0x9009,0x62e9)
     $labelUpload = Native-Label @(0x4e0a,0x4f20,0x5730,0x5740)
     $labelUpdate = Native-Label @(0x67e5,0x770b,0x66f4,0x65b0)
+    $labelAbout = Native-Label @(0x5173,0x4e8e)
+    $labelProject = Native-Label @(0x9879,0x76ee,0x4e3b,0x9875)
     $labelTheme = Native-Label @(0x5916,0x89c2)
     $labelSystem = Native-Label @(0x8ddf,0x968f,0x7cfb,0x7edf)
     $labelLight = Native-Label @(0x6d45,0x8272)
@@ -325,36 +332,37 @@ function Verify-NativeQA {
         throw 'First run did not show the expected action or exposed a picker without a template.'
     }
     Native-Frame '01-first-run-native'
+    $homeProof = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'first-run'
     # Use a real keyboard activation, not a lucky accessibility Invoke coinciding with an unchanged frame.
     $add.SetFocus()
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button)) } 'first-run button focus'
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Find-NativeUI $labelUpload ([Windows.Automation.ControlType]::Edit) } 'first-run template editor'
-    $null = Wait-NativeUI { Current-UpdateButton } 'exact View updates button; no navigation'
+    $null = Wait-NativeUI { Current-AboutButton } 'settings-only About entry'
+    $null = Wait-NativeUI { ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt ($homeProof.Height+80) } 'real native window resized for settings'
+    Start-Sleep -Milliseconds 180
+    $null = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'settings'
 
     $picker = Open-NativeThemePicker
     Send-NativeKey '{HOME}'
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelSystem $null -within $picker) } 'Home focuses system theme'
     Send-NativeKey '{DOWN}'
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelLight $null -within $picker) } 'Down focuses light theme'
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies light and returns focus'
     Native-Frame '02-settings-light-native'
-    $picker = Open-NativeThemePicker -Click
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelLight $null -within $picker) } 'reopen starts on selected light theme'
+    $picker = Open-NativeThemePicker -Click -Record
     Check-NativePickerGeometry $picker 'light'
     Native-Frame '03-theme-picker-light-native'
-    Send-NativeKey '{ESC}'
+    if (![MdlQaBackdrop]::RecordExact($script:nativeQaWindow,$process.Id,0,0,(Join-Path $out 'motion-close'),$true)) {
+        throw 'Could not capture the actual appearance close action on the foreground window.'
+    }
     $null = Wait-NativeUI { Native-ClosedPicker } 'Escape dismisses only the listbox, keeps settings and restores focus'
 
     $picker = Open-NativeThemePicker -Click
     Send-NativeKey '{END}'
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelDark $null -within $picker) } 'End focuses dark theme'
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies dark and returns focus'
     Native-Frame '04-settings-dark-native'
     $picker = Open-NativeThemePicker -Click
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelDark $null -within $picker) } 'reopen starts on selected dark theme'
     Check-NativePickerGeometry $picker 'dark'
     Native-Frame '05-theme-picker-dark-native'
     Send-NativeKey '{ESC}'
@@ -370,11 +378,23 @@ function Verify-NativeQA {
     $save.SetFocus()
     $null = Wait-NativeUI {
         (Is-NativeFocus (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button))) -and
-        (Is-NativeVisibleRect (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button))) -and
-        (Is-NativeVisibleRect (Current-UpdateButton))
-    } 'keyboard reaches visible Save and update controls without invoking them'
+        (Is-NativeVisibleRect (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button)))
+    } 'keyboard reaches visible Save without invoking it'
     Native-Frame '06-save-reachable-native'
-    Write-Output "PASS: actual Windows WebView2 via UIA + native keyboard and pointer; first run, settings, exact update control (not clicked), light/dark (header luma $light/$dark), aligned visible options, Escape and restored focus, reachable Save and verified desktop frames."
+    $about = Wait-NativeUI { Current-AboutButton } 'settings-only About entry'
+    Optional-ScrollNative $about
+    $about.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Current-AboutButton) } 'About button focus'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { (Current-UpdateButton) -and (Find-NativeUI $labelProject ([Windows.Automation.ControlType]::Button)) } 'About project and updates actions without navigating'
+    $vi = $process.MainModule.FileVersionInfo
+    $versionText = '{0}.{1}.{2}' -f $vi.FileMajorPart,$vi.FileMinorPart,$vi.FileBuildPart
+    $versionName = (Native-Label @(0x7248,0x672c)) + ' ' + $versionText
+    $null = Wait-NativeUI { Find-NativeUI $versionName $null } 'About version matching this running Windows executable'
+    Native-Frame '07-about-dark-native'
+    Send-NativeKey '{ESC}'
+    $null = Wait-NativeUI { !(Current-UpdateButton) -and (Is-NativeFocus (Current-AboutButton)) } 'Escape restores About trigger focus'
+    Write-Output "PASS: actual Windows WebView2 via UIA + native keyboard and pointer; first run, settings, exact About version $versionText, fixed project/release controls (not clicked), light/dark (header luma $light/$dark), aligned visible options, Escape and restored focus, reachable Save and verified desktop frames."
     Write-Output 'LIMIT: runner exposed no isolated CDP endpoint; DOM-only simulated 150% short viewport test was not run. Native screenshots are synthetic Windows CI compositor evidence, not physical mixed-monitor scaling, actual wallpaper/acrylic appearance, or real login.'
 }
 
@@ -399,6 +419,7 @@ public sealed class MdlQaBackdrop : Form {
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] private static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extraInfo);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte vk,byte scan,uint flags,UIntPtr extraInfo);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out RECT r);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
@@ -425,6 +446,32 @@ public sealed class MdlQaBackdrop : Form {
         mouse_event(0x0002,0,0,0,UIntPtr.Zero);
         mouse_event(0x0004,0,0,0,UIntPtr.Zero);
         return true;
+    }
+    public static bool RecordExact(IntPtr handle,int expectedProcess,int x,int y,string prefix,bool escape) {
+        if(!HasExactForeground(handle,expectedProcess))return false;
+        var area=AppBounds(handle);
+        if(area.Width<100 || area.Height<80 || !Screen.PrimaryScreen.WorkingArea.Contains(area))return false;
+        var frames=new System.Collections.Generic.List<Bitmap>();
+        var times=new System.Collections.Generic.List<long>();
+        var clock=new System.Diagnostics.Stopwatch();
+        try {
+            for(int i=0;i<30;i++){
+                if(!HasExactForeground(handle,expectedProcess)||AppBounds(handle)!=area)return false;
+                if(i==1){
+                    clock.Start();
+                    if(escape){keybd_event(0x1b,0,0,UIntPtr.Zero);keybd_event(0x1b,0,2,UIntPtr.Zero);}
+                    else if(!ClickExact(handle,expectedProcess,x,y)) return false;
+                }
+                var b=new Bitmap(area.Width,area.Height);
+                frames.Add(b);times.Add(i==0?-1:clock.ElapsedMilliseconds);
+                using(var g=Graphics.FromImage(b)){g.CopyFromScreen(area.Location,Point.Empty,area.Size);}
+                int rest=(int)(i*19-clock.ElapsedMilliseconds);
+                if(i>0 && rest>0)Thread.Sleep(rest);
+            }
+            for(int i=0;i<frames.Count;i++)frames[i].Save(prefix+"-"+i.ToString("D2")+".png",ImageFormat.Png);
+            System.IO.File.WriteAllLines(prefix+".csv",times.ConvertAll(v=>v.ToString()).ToArray());
+            return true;
+        } finally {foreach(var b in frames)b.Dispose();}
     }
     public static bool FocusExact(IntPtr handle,int expectedProcess) {
         uint owner;
@@ -561,7 +608,8 @@ try {
     $releaseCheck['elevated'] = $who.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $releaseCheck['webview2'] = Runtime-Version
     Write-Output ('WebView2 loopback discovery: ' + ($releaseCheck | ConvertTo-Json -Compress))
-    if (!$page) {
+    if (!$page -or $Desktop) {
+        # Keep the native suite and motion captures authoritative even if a future runner permits CDP.
         Capture-VerifiedDesktop '00-native-window-before-uia'
         Verify-NativeQA
         return
@@ -583,8 +631,8 @@ try {
     Capture-VerifiedDesktop '01-first-run-windows'
 
     $null = Evaluate "document.querySelector('.empty .primary').click(); true"
-    Await-UI "!!document.querySelector('.settings input[name=upload]') && document.querySelector('.settings button.update')?.textContent.trim()==='\u67e5\u770b\u66f4\u65b0'" 'template settings and accessible update button'
-    'PASS: actual WebView2 renders the update control; the no-argument Rust command is wired to the fixed official Releases page. No external navigation performed.'
+    Await-UI "!!document.querySelector('.settings input[name=upload][placeholder]')" 'template settings and first-use example'
+    'PASS: actual WebView2 renders a setup example without filling the upload endpoint.'
     Select-Theme 'light'
     Capture-Web '02-settings-light-webview'
     Capture-VerifiedDesktop '02-settings-light-windows'

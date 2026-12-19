@@ -5,6 +5,8 @@
 mod engine;
 #[cfg(windows)]
 mod settings;
+#[cfg(any(windows, test))]
+mod outline;
 
 #[cfg(not(windows))]
 fn main() {
@@ -15,7 +17,8 @@ fn main() {
 mod app {
 use super::{engine,settings};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc,Mutex};
+use super::outline::windows::Outline;
 use tauri::{
     AppHandle, DragDropEvent, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
@@ -33,6 +36,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, IDYES, MB_ICONERROR,MB_ICONWARNING, MB_OK,MB_YESNO,SW_SHOWNORMAL,
 };
 
+const PROJECT:&str="https://github.com/nnnut-Zhou/minio-drop-link";
 const RELEASES:&str="https://github.com/nnnut-Zhou/minio-drop-link/releases";
 const RUNTIME_HELP:&str="https://developer.microsoft.com/microsoft-edge/webview2/#download";
 type Answer<T>=Result<T,String>;
@@ -72,7 +76,7 @@ fn has_runtime()->bool {
            .split('.').any(|v|v.parse::<u32>().unwrap_or(0)>0)
     })
 }
-fn glass_effect(window:&WebviewWindow)->bool {
+fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
     let key=w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");let setting=w("EnableTransparency");
     let mut enabled=1u32;let mut bytes=4;
     let mut contrast:HIGHCONTRASTW=unsafe{std::mem::zeroed()};
@@ -81,7 +85,7 @@ fn glass_effect(window:&WebviewWindow)->bool {
     // Do not use legacy undocumented BlurBehind (lags badly on some Windows 10/11 builds).
     let _=unsafe{RegGetValueW(HKEY_CURRENT_USER,key.as_ptr(),setting.as_ptr(),RRF_RT_REG_DWORD,std::ptr::null_mut(),(&mut enabled as *mut u32).cast(),&mut bytes)};
     let Ok(handle)=window.hwnd() else{return false;};let handle=handle.0 as HWND;
-    let radius=2i32;
+    let radius=if custom_outline {1i32} else {2i32}; // native fallback only if Win32 clipping fails
     let no_system_border=0xFFFFFFFE_u32;
     let permitted=enabled!=0&&contrast_ok&&contrast.dwFlags&HCF_HIGHCONTRASTON==0&&unsafe{GetSystemMetrics(SM_REMOTESESSION)}==0;
     // DWMSBT_TRANSIENTWINDOW ("Desktop Acrylic") is documented from Windows 11 22621.
@@ -135,6 +139,13 @@ fn mutate<F:FnOnce(&mut settings::Settings)->Answer<()>>(s:&AppState, f:F)->Answ
     fit(&window,dims)
 }
 #[tauri::command] fn minimize_window(window:WebviewWindow)->Answer<()>{window.minimize().map_err(|_|"无法最小化窗口".into())}
+#[derive(serde::Serialize)]
+struct AboutInfo { name:String, version:String }
+#[tauri::command] fn about_info(app:AppHandle)->AboutInfo {
+    let info=app.package_info();
+    AboutInfo{name:info.name.clone(),version:info.version.to_string()}
+}
+#[tauri::command] fn open_project()->Answer<()>{open(PROJECT)}
 #[tauri::command] fn open_updates()->Answer<()>{open(RELEASES)}
 fn profile(s:&AppState)->Answer<Option<engine::Profile>>{
     let p=s.preferences.lock().map_err(|_|"设置暂不可用")?;
@@ -236,7 +247,9 @@ fn make_window(app:&AppHandle)->tauri::Result<WebviewWindow>{
                     ("http",Some("127.0.0.1"),Some(5173))=>cfg!(debug_assertions),
                     _=>false
                 }).build()?;
-            let glass=glass_effect(&window);
+            let outline=Arc::new(Outline::new());
+            let shaped=window.hwnd().ok().is_some_and(|h|outline.refresh(h.0 as HWND));
+            let glass=glass_effect(&window,shaped);
             if let Ok(mut r)=app.state::<AppState>().runtime.lock(){r.glass=glass;}
             let a=app.clone();let view=window.clone();
             window.on_window_event(move |event|{
@@ -253,8 +266,16 @@ fn make_window(app:&AppHandle)->tauri::Result<WebviewWindow>{
                             match enqueue(&s,files){Ok(x)=>{let _=panel.emit("mdl://incoming",x);},Err(e)=>{let _=panel.emit("mdl://error",e);}}
                         });
                     }
-                    WindowEvent::ScaleFactorChanged{..}=>{let w=view.clone();let d=s.runtime.lock().ok().map(|r|r.dimensions);let _=a.run_on_main_thread(move||{if let Some(d)=d{let _=fit(&w,d);}});}
-                    WindowEvent::Focused(true)=>{let effect=glass_effect(&view);if let Ok(mut r)=s.runtime.lock(){if effect!=r.glass{r.glass=effect;let _=view.emit("mdl://glass",effect);}}}
+                    WindowEvent::Resized(_)=>outline.schedule(&a,&view),
+                    WindowEvent::ScaleFactorChanged{..}=>{
+                        let w=view.clone();let d=s.runtime.lock().ok().map(|r|r.dimensions);
+                        let app=a.clone();let outline=outline.clone();
+                        let _=a.run_on_main_thread(move||{
+                            if let Some(d)=d{let _=fit(&w,d);}
+                            outline.schedule(&app,&w);
+                        });
+                    }
+                    WindowEvent::Focused(true)=>{let shaped=view.hwnd().ok().is_some_and(|h|outline.refresh(h.0 as HWND));let effect=glass_effect(&view,shaped);if let Ok(mut r)=s.runtime.lock(){if effect!=r.glass{r.glass=effect;let _=view.emit("mdl://glass",effect);}}}
                     _=>{}
                 }
             });
@@ -293,7 +314,7 @@ pub fn run(){
     let _guard=match settings::acquire_guard(){Ok(Some(g))=>g,Ok(None)=>return,Err(_)=>{let _=native_message("MinioDropLink","无法获取程序单实例锁。",MB_OK|MB_ICONERROR);return;}};
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_close,set_theme,set_startup,fit_window,minimize_window,open_updates,pick_files,resolve_http,queue_state,stop_queue,retry_sign,copy_link,copy_finished_if_foreground,request_close,resolve_close])
+        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,open_project,open_updates,pick_files,resolve_http,queue_state,stop_queue,retry_sign,copy_link,copy_finished_if_foreground,request_close,resolve_close])
         .setup(move |app|{
             let exe=std::env::current_exe()?;
             let sidecar=exe.with_file_name("mc.exe");

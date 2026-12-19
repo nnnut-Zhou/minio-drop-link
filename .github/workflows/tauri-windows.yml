@@ -19,15 +19,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Compile the pinned React interface and original Windows icon
+      - name: Compile the pinned React interface and verify the shared Windows icon
         shell: powershell
         run: |
           npm ci --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'Failed to install locked frontend' }
           npm run build
           if ($LASTEXITCODE -ne 0) { throw 'Failed to build frontend' }
-          New-Item -ItemType Directory -Force ./src-tauri/icons | Out-Null
-          ./scripts/write-icon.ps1 -Output (Join-Path $PWD 'src-tauri/icons/icon.ico')
+          python tests/verify_tauri_brand.py
+          if ($LASTEXITCODE -ne 0) { throw 'Brand icon resource verification failed.' }
       - name: Build the real Windows executable and run Rust native tests
         shell: pwsh
         run: |
@@ -93,6 +93,7 @@ jobs:
           name: tauri-windows-ui-check
           path: |
             ${{ runner.temp }}/tauri-qa-shots/*.png
+            ${{ runner.temp }}/tauri-qa-shots/motion-*.csv
             ${{ runner.temp }}/tauri-qa-shots/desktop-benchmark.json
           if-no-files-found: warn
           retention-days: 1

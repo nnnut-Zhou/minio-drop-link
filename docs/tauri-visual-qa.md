@@ -1,0 +1,20 @@
+# MinioDropLink 视觉改进和验收
+
+在 Rust + Tauri/WebView2 + React 工作分支完成。保留主窗口一个明确操作，不增加新的依赖、自动更新服务或远程素材。
+
+| 顺序 | 范围 | 验收 |
+|---|---|---|
+| 1 | 主窗口真实连续圆角 | Windows HWND 使用 24 DIP 的四次超椭圆，不依赖内卡片遮住矩形窗框。首页和设置均对照两个实际合成背景，检查四角外沿像素、原生窗口区域及鼠标命中。窗体 DPI 变化后重算。 |
+| 2 | 纸白 / 灰黑 / 紫色及统一组件 | 浅暗都使用中性主体和紫色强调；组件共用间距、字重、描边、聚焦及禁用状态，不借装饰撑满界面。检查首页、列表、设置、菜单、对话框；错误仍用可辨认的语义色。 |
+| 3 | 抽屉式下拉 | 从贴近触发器的一侧展开，通过透明度和短位移辅助识别，退出瞬间停止交互；能在窄窗口向上或向下选边，超长菜单独立滚动。检查 Escape、方向键、快速重开、焦点回归及系统减少动态效果。留实际运行帧，不用手绘补过渡。 |
+| 4 | 识别与首次使用 | 折角文件和双链环保留到真实 ICO 的所有尺寸，但上传按钮仍使用动作图标。设置中打开关于，展示运行中程序的版本和固定的项目 / 发布页；空模板显示不提交的端点、桶、前缀示例，真实凭据无示例、无预填。 |
+| 5 | Windows 回归和边界 | 可执行程序、便携包、覆盖安装与旧模板读取、托盘、自启、mc 上传、UIA 原生键盘和鼠标。Windows Runner 及编程 DPI 不能替代实机混合屏 DPI、Explorer 或实际注销重登。 |
+
+## 参考与取舍
+
+- [Apple 的 continuous corner 概念](https://developer.apple.com/documentation/quartzcore/calayercornercurve/continuous)启发曲率逐渐变化。不是复制 Apple 曲线或拷贝标志。Windows 原生区域遵循 [SetWindowRgn](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwindowrgn)；原生区域按设备像素取样，内部 WebView 描边负责柔和视觉边缘。
+- Windows 11 22621 起尝试系统 [Desktop Acrylic](https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type)。不使用手绘模糊冒充桌面材质；关闭透明、高对比、远程会话或系统拒绝时应有不透明背景。两个合成底色只能证明裁形，单独观察真实桌面图样是否被模糊才算 Acrylic 验收。
+- [Fluent 2 Motion](https://fluent2.microsoft.design/motion)的短、自然、有目的动效；[Radix Select](https://www.radix-ui.com/primitives/docs/components/select)的锚点、可用高度和键盘思路。实现自身的轻量定位，不引入组件库。依照[使用实际界面验证设计](https://developers.openai.com/blog/designing-delightful-frontends-with-gpt-5-4)，检视打开/关闭和异常状态，不只看静态首页。
+- 品牌源文件：`web/brand.svg`。跟踪的 `src-tauri/icons/icon.ico` 用 `python scripts/generate-tauri-brand-icons.py --out-dir <新目录>` 从同一 SVG 生成（需 Inkscape 与 Pillow）；常规构建直接使用通过格式校验的 ICO，不要求安装这两个工具。
+
+便携版和同 Windows 用户的安装版仍共用原有设置文件，不要把“便携”理解为数据隔离。Windows CI 测试旧文件可读，不承诺旧版能回读新版本写过的文件。
