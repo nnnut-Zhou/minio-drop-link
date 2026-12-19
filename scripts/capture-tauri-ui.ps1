@@ -189,9 +189,9 @@ function Runtime-Version {
     return 'unknown'
 }
 function Native-Label([int[]]$points) { return (-join ([char[]]$points)) }
-function Wait-NativeUI([scriptblock]$probe,[string]$description) {
+function Wait-NativeUI([scriptblock]$probe,[string]$description,[int]$Attempts=35) {
     $last = 'none'
-    for ($attempt=0;$attempt -lt 35;$attempt++) {
+    for ($attempt=0;$attempt -lt $Attempts;$attempt++) {
         if ($process.HasExited) { throw "The portable app exited while awaiting $description." }
         try { $observed = & $probe; if ($observed) { return $observed } }
         catch { $last = $_.Exception.GetBaseException().GetType().Name }
@@ -421,7 +421,16 @@ function Verify-NativeHistory {
     }
     $label = Native-Label @(0x5386,0x53f2,0x8bb0,0x5f55)
     $unknown = Native-Label @(0x5230,0x671f,0x65f6,0x95f4,0x672a,0x77e5)
-    $button = Wait-NativeUI { Find-NativeUI $label ([Windows.Automation.ControlType]::Button) } 'history entry despite no saved templates'
+    $labelAdd = Native-Label @(0x6dfb,0x52a0,0x4e0a,0x4f20,0x6a21,0x677f)
+    try {
+        # The second instance owns its own fresh WebView2 profile. The mere
+        # existence of an HWND does not mean the React document has booted.
+        $null = Wait-NativeUI { Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button) } 'restarted WebView document and first-run action' 125
+        $button = Wait-NativeUI { Find-NativeUI $label ([Windows.Automation.ControlType]::Button) } 'history entry despite no saved templates' 90
+    } catch {
+        Capture-VerifiedDesktop '08-history-fixture-diagnostic'
+        throw
+    }
     for ($i=5;$i -le 9;$i++) {
         $expected = "QA-link-$i.txt"
         $null = Wait-NativeUI { Find-NativeUI $expected $null } "recent item $i"
