@@ -9,6 +9,10 @@ mod settings;
 mod link_health;
 #[cfg(windows)]
 mod history;
+#[cfg(windows)]
+mod explorer_ipc;
+#[cfg(windows)]
+mod tray_badge;
 #[cfg(any(windows, test))]
 mod outline;
 
@@ -19,10 +23,12 @@ fn main() {
 
 #[cfg(windows)]
 mod app {
-use super::{engine,history,link_health,settings};
+use super::{engine,explorer_ipc,history,link_health,settings,tray_badge};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc,Mutex,OnceLock};
-use std::time::{SystemTime,UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration,SystemTime,UNIX_EPOCH};
 use super::outline::windows::Outline;
 use tauri::{
     AppHandle, DragDropEvent, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
@@ -43,6 +49,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const PROJECT:&str="https://github.com/nnnut-Zhou/minio-drop-link";
 const RELEASES:&str="https://github.com/nnnut-Zhou/minio-drop-link/releases";
+const CONTACT_EMAIL:&str="leechou1212@foxmail.com";
 const RUNTIME_HELP:&str="https://developer.microsoft.com/microsoft-edge/webview2/#download";
 type Answer<T>=Result<T,String>;
 struct AppState {
@@ -53,8 +60,12 @@ struct AppState {
     runtime:Mutex<Runtime>,
     history:Arc<OnceLock<Answer<history::History>>>,
     history_root:PathBuf,
+    explorer_notices:Mutex<VecDeque<ExplorerNotice>>,
+    explorer_waiting:AtomicUsize,
 }
 struct Runtime { glass:bool, dimensions:(bool,usize,bool,bool,bool),  }
+#[derive(serde::Serialize)]
+struct ExplorerNotice { kind:&'static str, detail:Option<String> }
 #[derive(serde::Serialize)]
 #[serde(rename_all="camelCase")]
 struct View {
@@ -141,6 +152,24 @@ fn mutate<F:FnOnce(&mut settings::Settings)->Answer<()>>(s:&AppState, f:F)->Answ
 #[tauri::command] fn bootstrap(s:State<'_,AppState>)->Answer<View>{state_view(&s)}
 #[tauri::command] fn save_template(s:State<'_,AppState>,draft:settings::TemplateInput)->Answer<View>{mutate(&s,|p|p.save_template_input(draft))}
 #[tauri::command] fn select_template(s:State<'_,AppState>,value:String)->Answer<View>{mutate(&s,|p|p.select_template(&value))}
+#[tauri::command] fn set_explorer_default(s:State<'_,AppState>,value:Option<String>)->Answer<View>{
+    mutate(&s,|prefs|prefs.set_explorer_default(value.as_deref()))
+}
+#[tauri::command] fn take_explorer_notices(s:State<'_,AppState>)->Vec<ExplorerNotice>{
+    s.explorer_notices.lock().map(|mut queue|queue.drain(..).collect()).unwrap_or_default()
+}
+#[tauri::command] fn set_always_on_top(window:WebviewWindow,s:State<'_,AppState>,value:bool)->Answer<bool>{
+    let mut preferences=s.preferences.lock().map_err(|_|"设置暂不可用")?;
+    let prefs=preferences.as_mut().map_err(|e|e.clone())?;
+    let previous=prefs.always_on_top;
+    if previous==value{return Ok(value);}
+    window.set_always_on_top(value).map_err(|_|"无法更改窗口置顶")?;
+    if let Err(e)=prefs.set_always_on_top(value){
+        let _=window.set_always_on_top(previous);
+        return Err(e)
+    }
+    Ok(value)
+}
 #[tauri::command] fn set_close(s:State<'_,AppState>,value:settings::CloseBehavior)->Answer<View>{mutate(&s,|p|p.set_close_behavior(value))}
 #[tauri::command] fn set_theme(s:State<'_,AppState>,value:settings::Theme)->Answer<View>{mutate(&s,|p|p.set_theme(value))}
 #[tauri::command] fn set_startup(s:State<'_,AppState>,value:bool)->Answer<View>{settings::set_startup(value)?;state_view(&s)}
@@ -151,29 +180,116 @@ fn mutate<F:FnOnce(&mut settings::Settings)->Answer<()>>(s:&AppState, f:F)->Answ
 }
 #[tauri::command] fn minimize_window(window:WebviewWindow)->Answer<()>{window.minimize().map_err(|_|"无法最小化窗口".into())}
 #[derive(serde::Serialize)]
-struct AboutInfo { name:String, version:String }
+#[serde(rename_all="camelCase")]
+struct AboutInfo { name:String, version:String, contact_email:&'static str }
 #[tauri::command] fn about_info(app:AppHandle)->AboutInfo {
     let info=app.package_info();
-    AboutInfo{name:info.name.clone(),version:info.version.to_string()}
+    AboutInfo{name:info.name.clone(),version:info.version.to_string(),contact_email:CONTACT_EMAIL}
 }
+#[tauri::command] fn copy_contact_email()->Answer<()>{copy(CONTACT_EMAIL.to_owned())}
 #[tauri::command] fn open_project()->Answer<()>{open(PROJECT)}
 #[tauri::command] fn open_updates()->Answer<()>{open(RELEASES)}
+fn resolved_profile(q:&settings::Profile,name:Option<String>)->engine::Profile {
+    engine::Profile{upload:q.upload.clone(),download:q.download.clone(),access:q.access.clone(),secret:q.secret.clone(),
+        bucket:q.bucket.clone(),prefix:q.prefix.clone(),expiry:q.expiry.clone(),template_name:name}
+}
 fn profile(s:&AppState)->Answer<Option<engine::Profile>>{
-    let p=s.preferences.lock().map_err(|_|"设置暂不可用")?;
-    let p=p.as_ref().map_err(Clone::clone)?;
-    Ok(p.active_profile().map(|q|engine::Profile{upload:q.upload.clone(),download:q.download.clone(),access:q.access.clone(),secret:q.secret.clone(),bucket:q.bucket.clone(),prefix:q.prefix.clone(),expiry:q.expiry.clone(),template_name:p.selected_template.clone()}))
+    let prefs=s.preferences.lock().map_err(|_|"设置暂不可用")?;
+    let p=prefs.as_ref().map_err(Clone::clone)?;
+    Ok(p.active_profile().map(|q|resolved_profile(q,p.selected_template.clone())))
+}
+fn explorer_profile(s:&AppState)->Answer<Option<engine::Profile>>{
+    let prefs=s.preferences.lock().map_err(|_|"设置暂不可用")?;
+    let p=prefs.as_ref().map_err(Clone::clone)?;
+    Ok(p.explorer_profile().map(|chosen|resolved_profile(&chosen.profile,Some(chosen.name.clone()))))
+}
+fn enqueue_profile(s:&AppState,paths:Vec<PathBuf>,p:engine::Profile)->Answer<&'static str>{
+    if paths.is_empty(){return Ok("empty");}
+    let needs_http=p.upload.get(..7).is_some_and(|x|x.eq_ignore_ascii_case("http://"));
+    // Other entry points may not leapfrog a displayed transport confirmation.
+    {
+        let mut pending=s.pending.lock().map_err(|_|"上传暂不可用")?;
+        if pending.is_some(){return Err("请先处理当前 HTTP 上传提示。".into());}
+        if needs_http {
+            *pending=Some((paths,p));
+            return Ok("confirm_http");
+        }
+    }
+    s.engine.enqueue(paths,p,false)?;
+    Ok("queued")
 }
 fn enqueue(s:&AppState,paths:Vec<PathBuf>)->Answer<&'static str>{
     if paths.is_empty(){return Ok("empty");}
     let p=match profile(s)?{Some(p)=>p,None=>return Ok("setup")};
-    if p.upload.get(..7).is_some_and(|x|x.eq_ignore_ascii_case("http://")) {
-        let mut pending=s.pending.lock().map_err(|_|"上传暂不可用")?;
-        if pending.is_some(){return Err("请先处理当前 HTTP 上传提示。".into());}
-        *pending=Some((paths,p));
-        return Ok("confirm_http");
+    enqueue_profile(s,paths,p)
+}
+fn explorer_notice(app:&AppHandle,s:&AppState,kind:&'static str,detail:Option<String>) {
+    if let Ok(mut out)=s.explorer_notices.lock() {
+        if out.len()>=12 {out.pop_front();}
+        out.push_back(ExplorerNotice{kind,detail});
     }
-    s.engine.enqueue(paths,p,false)?;
-    Ok("queued")
+    let _=app.emit("mdl://explorer",());
+}
+fn explorer_worker(app:AppHandle,listener:Option<explorer_ipc::Listener>,initial:Option<Vec<PathBuf>>) {
+    let mut first=initial;
+    let mut waiting=VecDeque::<(Vec<PathBuf>,engine::Profile)>::new();
+    let mut waiting_count=0usize;
+    const WAIT_LIMIT:usize=250;
+    loop {
+        let Some(s)=app.try_state::<AppState>() else{return;};
+        let incoming=if let Some(mut files)=first.take(){
+            if let Some(mut later)=listener.as_ref().and_then(|pipe|pipe.wait_take_batch(Duration::from_millis(320))){
+                files.append(&mut later);
+            }
+            let mut seen=std::collections::HashSet::new();
+            files.retain(|file|seen.insert(file.clone()));
+            Some(files)
+        }else if let Some(pipe)=listener.as_ref(){
+            pipe.wait_take_batch(if waiting.is_empty(){Duration::from_secs(20)}else{Duration::from_millis(120)})
+        }else{
+            if waiting.is_empty(){return;}
+            std::thread::sleep(Duration::from_millis(120));
+            None
+        };
+        if let Some(files)=incoming{
+            if files.is_empty(){continue;}
+            // Snapshot the *explicit* default before showing the UI. A later
+            // change in either selector cannot redirect this accepted batch.
+            let selected=explorer_profile(&s);
+            // A valid HTTPS upload can run quietly in the existing tray app.
+            // Restore only when the user actually needs to resolve something.
+            match selected {
+                Ok(Some(p)) if waiting_count.saturating_add(files.len())<=WAIT_LIMIT=>{
+                    waiting_count+=files.len();
+                    s.explorer_waiting.store(waiting_count,Ordering::Relaxed);
+                    waiting.push_back((files,p));
+                    if (s.engine.is_running()||waiting.len()>1)&&app.get_webview_window("main").is_some_and(|w|w.is_visible().unwrap_or(false)){
+                        explorer_notice(&app,&s,"notice",Some("文件已排队".into()));
+                    }
+                }
+                Ok(Some(_))=>{restore(&app);explorer_notice(&app,&s,"error",Some("这批文件未加入，请稍后重试。".into()));},
+                Ok(None)=>{restore(&app);explorer_notice(&app,&s,"setup",Some("文件尚未上传，请先设置默认模板。".into()));},
+                Err(e)=>{restore(&app);explorer_notice(&app,&s,"setup",Some(e));},
+            }
+        }
+        if waiting.is_empty() || s.engine.is_running() ||
+            !s.pending.lock().is_ok_and(|p|p.is_none()){continue;}
+        let Some((files,p))=waiting.pop_front() else{continue;};
+        if let Err(e)=explorer_ipc::validate_files(&files){
+            waiting_count=waiting_count.saturating_sub(files.len());
+            s.explorer_waiting.store(waiting_count,Ordering::Relaxed);
+            restore(&app);explorer_notice(&app,&s,"error",Some(e));
+            continue;
+        }
+        match enqueue_profile(&s,files.clone(),p.clone()){
+            Ok("confirm_http")=>{restore(&app);explorer_notice(&app,&s,"confirmHttp",None);},
+            Ok(_)=>{},
+            Err(ref e) if e=="当前批次仍在运行。"||e=="请先处理当前 HTTP 上传提示。"=>{waiting.push_front((files,p));continue;},
+            Err(e)=>{restore(&app);explorer_notice(&app,&s,"error",Some(e));},
+        }
+        waiting_count=waiting_count.saturating_sub(files.len());
+        s.explorer_waiting.store(waiting_count,Ordering::Relaxed);
+    }
 }
 #[tauri::command] async fn pick_files(window:WebviewWindow,app:AppHandle)->Answer<&'static str>{
     let host=app.clone();
@@ -291,7 +407,7 @@ fn hide(window:&WebviewWindow,app:&AppHandle){
 fn qa_restore_trace(stage:&str) {
     if std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()!=Ok("1")||
        std::env::var("GITHUB_ACTIONS").as_deref()!=Ok("true")||
-       !std::env::args().any(|arg|arg=="--startup-restore-self-test"){return;}
+       !std::env::args_os().any(|arg|arg=="--startup-restore-self-test"){return;}
     let Some(root)=std::env::var_os("RUNNER_TEMP").map(PathBuf::from).filter(|p|p.is_absolute()) else{return;};
     use std::io::Write;
     if let Ok(mut log)=std::fs::OpenOptions::new().create(true).append(true).open(root.join("mdl-tray-restore-qa.log")){
@@ -333,8 +449,10 @@ fn close(window:&WebviewWindow,app:&AppHandle,s:&AppState){
     close(&window,&app,&s);Ok(())
 }
 fn make_window(app:&AppHandle)->tauri::Result<WebviewWindow>{
+            let always_on_top=app.state::<AppState>().preferences.lock().ok()
+                .and_then(|p|p.as_ref().ok().map(|p|p.always_on_top)).unwrap_or(false);
             let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()))
-                .title("MinioDropLink").inner_size(430.0,165.0).resizable(false).maximizable(false)
+                .title("MinioDropLink").always_on_top(always_on_top).inner_size(430.0,165.0).resizable(false).maximizable(false)
                 .transparent(true).background_color(tauri::window::Color(0,0,0,0)).decorations(false).shadow(false).center().visible(false)
                 .on_navigation(|url|match (url.scheme(),url.host_str(),url.port()){
                     ("tauri",Some("localhost"),_)|("http"|"https",Some("tauri.localhost"),_)=>true,
@@ -380,6 +498,7 @@ fn upgrade_test()->bool{
     let view=s.view();
     view.selected_template.as_deref()==Some("移行测试二")&&
         view.close_behavior==settings::CloseBehavior::Background&&view.theme==settings::Theme::Dark&&
+        !view.always_on_top&&view.explorer_default_template_id.is_none()&&
         ["升级测试一","移行测试二"].iter().enumerate().all(|(i,name)|s.profile_by_name(name).is_some_and(|p|
             p.access==format!("probe-access-{}",i+1)&&p.secret==format!("probe-secret-{}",i+1)&&
             p.upload=="https://minio-probe.example.invalid:9000"&&p.download=="https://files-probe.example.invalid"&&
@@ -391,24 +510,37 @@ pub fn run(){
         let allowed=std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()==Ok("1")&&std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true");
         std::process::exit(if allowed&&upgrade_test(){0}else{71});
     }
-    if std::env::args().any(|arg|arg=="--startup-self-test") {
+    if std::env::args_os().any(|arg|arg=="--startup-self-test") {
         let allowed=std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()==Ok("1")&&std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true");
         std::process::exit(if !allowed{71}else if !settings::is_installed(){72}else if !settings::startup_enabled(){73}else if !has_runtime(){74}else{0});
     }
-    let qa_restore=std::env::args().any(|arg|arg=="--startup-restore-self-test")&&
+    let qa_restore=std::env::args_os().any(|arg|arg=="--startup-restore-self-test")&&
         std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()==Ok("1")&&
         std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true");
-    let start=qa_restore||std::env::args().any(|arg|arg=="--startup");
+    let explorer=match explorer_ipc::parse_launch(std::env::args_os().skip(1)){
+        Ok(x)=>x, Err(e)=>{let _=native_message("MinioDropLink",&e,MB_OK|MB_ICONERROR);return;}
+    };
+    let start=explorer.is_none()&&(qa_restore||std::env::args_os().any(|arg|arg=="--startup"));
     if start&&(!settings::is_installed()||!settings::startup_enabled()){return;}
+    let _guard=match settings::acquire_guard(){
+        Ok(Some(g))=>g,
+        Ok(None)=>{
+            if let Some(files)=explorer.as_ref(){
+                if let Err(e)=explorer_ipc::forward(files){let _=native_message("MinioDropLink",&e,MB_OK|MB_ICONERROR);}
+            }
+            return;
+        }
+        Err(_)=>{let _=native_message("MinioDropLink","无法获取程序单实例锁。",MB_OK|MB_ICONERROR);return;}
+    };
     if !has_runtime(){
         if start {return;}
         if native_message("MinioDropLink","缺少 Microsoft Edge WebView2 Runtime。可在微软网页下载 x64 Evergreen 独立安装程序，装好后再打开。现在打开微软下载页吗？",MB_YESNO|MB_ICONWARNING)==IDYES{let _=open(RUNTIME_HELP);}
         return;
     }
-    let _guard=match settings::acquire_guard(){Ok(Some(g))=>g,Ok(None)=>return,Err(_)=>{let _=native_message("MinioDropLink","无法获取程序单实例锁。",MB_OK|MB_ICONERROR);return;}};
+    let explorer_listener=explorer_ipc::start().ok();
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,open_project,open_updates,pick_files,resolve_http,queue_state,stop_queue,history_recent,history_list,history_copy,history_check,check_link,read_bucket_limits,retry_sign,copy_link,copy_finished_if_foreground,request_close,resolve_close])
+        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_explorer_default,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,copy_contact_email,open_project,open_updates,pick_files,resolve_http,queue_state,stop_queue,history_recent,history_list,history_copy,history_check,check_link,read_bucket_limits,retry_sign,copy_link,copy_finished_if_foreground,request_close,resolve_close])
         .setup(move |app|{
             let exe=std::env::current_exe()?;
             let sidecar=exe.with_file_name("mc.exe");
@@ -430,7 +562,7 @@ pub fn run(){
             engine.sweep_stale_sessions();
             app.manage(AppState{preferences:Mutex::new(settings::Settings::load()),engine,pending:Mutex::new(None),
                 restore_lock:Mutex::new(()),runtime:Mutex::new(Runtime{glass:false,dimensions:(false,0,false,false,false)}),
-                history,history_root:state_path});
+                history,history_root:state_path,explorer_notices:Mutex::new(VecDeque::new()),explorer_waiting:AtomicUsize::new(0)});
             let handle=app.handle();
             let menu=Menu::with_items(handle,&[&MenuItem::with_id(handle,"quit","退出",true,None::<&str>)?])?;
             let mut tray=TrayIconBuilder::with_id("main-tray").menu(&menu).show_menu_on_left_click(false).tooltip("MinioDropLink")
@@ -440,12 +572,40 @@ pub fn run(){
             let tray=tray.build(handle)?;
             tray.set_visible(start)?;
             let watcher=app.handle().clone();
-            std::thread::Builder::new().name("foreground-copy".into()).spawn(move||loop{
-                std::thread::sleep(std::time::Duration::from_millis(450));
-                let Some(s)=watcher.try_state::<AppState>() else{break;};
-                if let Some(w)=watcher.get_webview_window("main"){let _=copy_finished_if_foreground(s,w);}
+            let brand=app.default_window_icon().cloned();
+            std::thread::Builder::new().name("desktop-feedback".into()).spawn(move||{
+                let mut last=(0usize,0usize);
+                loop {
+                    std::thread::sleep(Duration::from_millis(350));
+                    let Some(s)=watcher.try_state::<AppState>() else{break;};
+                    let (uploading,queued)=s.engine.transfer_counts();
+                    let queued=queued.saturating_add(s.explorer_waiting.load(Ordering::Relaxed));
+                    let counts=(uploading,queued);
+                    if counts!=last {
+                        if let Some(tray)=watcher.tray_by_id("main-tray"){
+                            let total=uploading.saturating_add(queued);
+                            if let Some(base)=brand.as_ref() {
+                                let icon=tray_badge::badge(base.rgba(),base.width(),base.height(),total)
+                                    .map(|rgba|tauri::image::Image::new_owned(rgba,base.width(),base.height()))
+                                    .unwrap_or_else(||base.clone());
+                                let _=tray.set_icon(Some(icon));
+                            }
+                            let tip=if total==0 {"MinioDropLink".to_owned()}else {
+                                format!("MinioDropLink · 上传中 {uploading} 个，排队 {queued} 个")
+                            };
+                            let _=tray.set_tooltip(Some(tip));
+                        }
+                        last=counts;
+                    }
+                    if let Some(w)=watcher.get_webview_window("main"){let _=copy_finished_if_foreground(s,w);}
+                }
             })?;
             if !start {make_window(app.handle())?.show()?;}
+            if explorer_listener.is_some()||explorer.is_some(){
+                let shell=app.handle().clone();
+                std::thread::Builder::new().name("explorer-batches".into())
+                    .spawn(move||explorer_worker(shell,explorer_listener,explorer))?;
+            }
             if qa_restore {
                 qa_restore_trace("registered-qa-event");
                 let handle=app.handle().clone();

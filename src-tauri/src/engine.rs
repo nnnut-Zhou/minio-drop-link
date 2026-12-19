@@ -181,6 +181,12 @@ fn endpoint(raw: &str, https: bool) -> Result<Url, String> {
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Phase { Queued, Uploading, Uploaded, Signing, Complete, Uncertain, SourceChanged, Skipped }
+fn transfer_counts(phases:impl IntoIterator<Item=Phase>)->(usize,usize){
+    phases.into_iter().fold((0,0),|(up,waiting),phase|match phase {
+        Phase::Uploading=>(up+1,waiting), Phase::Queued=>(up,waiting+1), _=>(up,waiting)
+    })
+}
+
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -412,6 +418,10 @@ impl Engine {
             }
             v
         }).collect(), running: s.run.is_some(), revision: s.revision, notice: s.notice }
+    }
+    pub fn is_running(&self) -> bool { self.state().run.is_some() }
+    pub fn transfer_counts(&self) -> (usize,usize) {
+        transfer_counts(self.state().jobs.iter().map(|job|job.view.phase))
     }
     pub fn enqueue(&self, paths: Vec<PathBuf>, profile: Profile, confirm_http: bool) -> Result<usize, String> {
         let destination = Arc::new(Destination::validate(profile)?);
@@ -1154,6 +1164,13 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tray_transfer_counts_ignore_signing_and_terminal_phases(){
+        use Phase::*;
+        assert_eq!(transfer_counts([Uploading,Queued,Queued,Signing,Complete]),(1,2));
+        assert_eq!(transfer_counts([Signing,Queued,Uncertain]),(0,1));
+        assert_eq!(transfer_counts([Signing,Uploaded,Complete,Uncertain,SourceChanged,Skipped]),(0,0));
+    }
     fn p() -> Profile {
         Profile { upload: "https://internal.invalid:9000".into(), download: "https://downloads.invalid:9443".into(),
             access: "fixture".into(), secret: "synthetic+#@ /%".into(), bucket: "footage-v1".into(), prefix: "南区/影像".into(), expiry: None, template_name: None }

@@ -153,6 +153,7 @@ pub enum Theme {
 
 #[derive(Clone)]
 pub struct Template {
+    pub template_id: String,
     pub name: String,
     pub profile: Profile,
 }
@@ -160,8 +161,10 @@ pub struct Template {
 #[derive(Clone)]
 pub struct Settings {
     pub selected_template: Option<String>,
+    pub explorer_default_template_id: Option<String>,
     pub close_behavior: CloseBehavior,
     pub theme: Theme,
+    pub always_on_top: bool,
     pub templates: Vec<Template>,
 }
 
@@ -169,14 +172,17 @@ pub struct Settings {
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
     pub selected_template: Option<String>,
+    pub explorer_default_template_id: Option<String>,
     pub close_behavior: CloseBehavior,
     pub theme: Theme,
+    pub always_on_top: bool,
     pub templates: Vec<TemplateView>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TemplateView {
+    pub template_id: String,
     pub name: String,
     pub upload: String,
     pub download: String,
@@ -189,6 +195,8 @@ pub struct TemplateView {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TemplateInput {
+    #[serde(default)]
+    pub template_id: Option<String>,
     pub name: String,
     pub upload: String,
     pub download: String,
@@ -205,16 +213,22 @@ pub struct TemplateInput {
 struct DiskBook {
     version: u32,
     selected_template: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    explorer_default_template_id: Option<String>,
     #[serde(default)]
     close_behavior: i32,
     #[serde(default)]
     theme: i32,
+    #[serde(default)]
+    always_on_top: bool,
     templates: Vec<DiskTemplate>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct DiskTemplate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template_id: Option<String>,
     name: String,
     profile: DiskProfile,
 }
@@ -272,8 +286,10 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             selected_template: None,
+            explorer_default_template_id: None,
             close_behavior: CloseBehavior::Ask,
             theme: Theme::System,
+            always_on_top: false,
             templates: Vec::new(),
         }
     }
@@ -304,7 +320,7 @@ impl Settings {
             }.normalized().map_err(|_| BAD_SETTINGS.to_owned())?;
             // Do not rewrite either old file on launch, including legacy single-template configuration.
             return Ok(Self {
-                selected_template: Some("默认".into()), templates: vec![Template { name: "默认".into(), profile }],
+                selected_template: Some("默认".into()), templates: vec![Template { template_id: new_template_id(), name: "默认".into(), profile }],
                 ..Self::default()
             });
         }
@@ -321,11 +337,20 @@ impl Settings {
             0 => CloseBehavior::Ask, 1 => CloseBehavior::Exit, 2 => CloseBehavior::Background, _ => return Err(BAD_SETTINGS.into()),
         };
         let theme = match raw.theme { 1 => Theme::Light, 2 => Theme::Dark, _ => Theme::System };
-        let mut settings = Self { selected_template: raw.selected_template, close_behavior, theme, templates: Vec::new() };
-        for raw in raw.templates {
-            checked_name(&raw.name).map_err(|_| BAD_SETTINGS.to_owned())?;
-            if settings.template(&raw.name).is_some() { return Err(BAD_SETTINGS.into()); }
-            settings.templates.push(Template { name: raw.name, profile: raw.profile.take_profile().map_err(|_| BAD_SETTINGS.to_owned())? });
+        let mut settings = Self { selected_template: raw.selected_template, close_behavior, theme, always_on_top: raw.always_on_top, ..Self::default() };
+        let mut ids = std::collections::HashMap::new();
+        for row in &raw.templates {
+            if let Some(id) = row.template_id.as_deref().filter(|id| valid_template_id(id)) {
+                *ids.entry(id.to_owned()).or_insert(0usize) += 1;
+            }
+        }
+        // A previously unset, missing, malformed or ambiguous target must not pick any bucket.
+        settings.explorer_default_template_id = raw.explorer_default_template_id.filter(|id| ids.get(id)==Some(&1));
+        for row in raw.templates {
+            checked_name(&row.name).map_err(|_| BAD_SETTINGS.to_owned())?;
+            if settings.template(&row.name).is_some() { return Err(BAD_SETTINGS.into()); }
+            let id = row.template_id.filter(|id| ids.get(id)==Some(&1)).unwrap_or_else(new_template_id);
+            settings.templates.push(Template { template_id:id, name:row.name, profile:row.profile.take_profile().map_err(|_| BAD_SETTINGS.to_owned())? });
         }
         Ok(settings)
     }
@@ -338,9 +363,11 @@ impl Settings {
         private_directory(root).map_err(|_| WRITE_SETTINGS.to_owned())?;
         let data = DiskBook {
             version: 1, selected_template: self.selected_template.clone(),
+            explorer_default_template_id: self.explorer_profile().map(|t|t.template_id.clone()),
             close_behavior: match self.close_behavior { CloseBehavior::Ask => 0, CloseBehavior::Exit => 1, CloseBehavior::Background => 2 },
             theme: match self.theme { Theme::System => 0, Theme::Light => 1, Theme::Dark => 2 },
-            templates: self.templates.iter().map(|t| DiskTemplate { name: t.name.clone(), profile: (&t.profile).into() }).collect(),
+            always_on_top: self.always_on_top,
+            templates: self.templates.iter().map(|t| DiskTemplate { template_id: Some(t.template_id.clone()), name: t.name.clone(), profile: (&t.profile).into() }).collect(),
         };
         let clear = Zeroizing::new(serde_json::to_vec(&data).map_err(|_| WRITE_SETTINGS.to_owned())?);
         let cipher = dpapi(&clear, true).map_err(|_| WRITE_SETTINGS.to_owned())?;
@@ -382,20 +409,45 @@ impl Settings {
             self.selected_template = Some(existing.name.clone());
         } else {
             if self.templates.len() >= MAX_TEMPLATES { return Err("最多保存 50 个模板。".into()); }
-            self.templates.push(Template { name: name.to_owned(), profile });
+            self.templates.push(Template { template_id:new_template_id(), name: name.to_owned(), profile });
             self.selected_template = Some(name.to_owned());
         }
         Ok(())
     }
 
     pub fn save_template_input(&mut self, input: TemplateInput) -> Result<(), String> {
+        let mut updated = self.clone();
+        updated.apply_template_input(input)?;
+        updated.save()?;
+        *self = updated;
+        Ok(())
+    }
+
+    fn apply_template_input(&mut self, input:TemplateInput) -> Result<(),String> {
+        let id = input.template_id.clone();
         let (name, profile) = self.template_input(input)?;
-        self.save_template(&name, profile)
+        if let Some(id) = id {
+            let row = self.templates.iter_mut().find(|t| t.template_id == id).ok_or("找不到这个上传模板。")?;
+            row.name = name.clone();
+            row.profile = profile;
+            self.selected_template = Some(name);
+            Ok(())
+        } else {
+            self.apply_template(&name,profile)
+        }
     }
 
     fn template_input(&self, input: TemplateInput) -> Result<(String, Profile), String> {
         let name = checked_name(&input.name)?;
-        let existing = self.template(name);
+        let existing = if let Some(id) = input.template_id.as_deref() {
+            let row = self.templates.iter().find(|t| t.template_id == id).ok_or("找不到这个上传模板。")?;
+            if self.template(name).is_some_and(|other| other.template_id != row.template_id) {
+                return Err("已存在同名上传模板。".into());
+            }
+            Some(row)
+        } else {
+            self.template(name)
+        };
         let replacement = |new: Option<String>, old: Option<&String>| {
             new.filter(|v| !v.is_empty()).or_else(|| old.cloned()).unwrap_or_default()
         };
@@ -407,6 +459,31 @@ impl Settings {
             expiry: input.expiry.or_else(|| existing.and_then(|t|t.profile.expiry.clone())),
         }.normalized()?;
         Ok((name.to_owned(),profile))
+    }
+
+    pub fn explorer_profile(&self) -> Option<&Template> {
+        let id = self.explorer_default_template_id.as_deref().filter(|id| valid_template_id(id))?;
+        let mut matching = self.templates.iter().filter(|t| t.template_id == id);
+        let found = matching.next()?;
+        matching.next().is_none().then_some(found)
+    }
+
+    fn apply_explorer_default(&mut self, value: Option<&str>) -> Result<(), String> {
+        if let Some(id) = value {
+            if !valid_template_id(id) || self.templates.iter().filter(|t| t.template_id == id).count()!=1 {
+                return Err("找不到这个上传模板。".into());
+            }
+        }
+        self.explorer_default_template_id = value.map(str::to_owned);
+        Ok(())
+    }
+
+    pub fn set_explorer_default(&mut self, value: Option<&str>) -> Result<(), String> {
+        let mut updated = self.clone();
+        updated.apply_explorer_default(value)?;
+        updated.save()?;
+        *self = updated;
+        Ok(())
     }
 
     pub fn select_template(&mut self, name: &str) -> Result<(), String> {
@@ -434,16 +511,37 @@ impl Settings {
         Ok(())
     }
 
+    pub fn set_always_on_top(&mut self, always_on_top: bool) -> Result<(), String> {
+        self.set_always_on_top_at(always_on_top, &data_root()?)
+    }
+
+    fn set_always_on_top_at(&mut self, always_on_top: bool, root: &Path) -> Result<(), String> {
+        let prior = std::mem::replace(&mut self.always_on_top, always_on_top);
+        if let Err(error) = self.save_at(root) {
+            self.always_on_top = prior;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn view(&self) -> SettingsView {
         SettingsView {
             selected_template: self.selected_template.clone(), close_behavior: self.close_behavior, theme: self.theme,
+            explorer_default_template_id: self.explorer_profile().map(|t| t.template_id.clone()),
+            always_on_top: self.always_on_top,
             templates: self.templates.iter().map(|t| TemplateView {
-                name: t.name.clone(), upload: t.profile.upload.clone(), download: t.profile.download.clone(),
+                template_id: t.template_id.clone(), name: t.name.clone(), upload: t.profile.upload.clone(), download: t.profile.download.clone(),
                 credentials_saved: !t.profile.access.is_empty() && !t.profile.secret.is_empty(),
                 bucket: t.profile.bucket.clone(), prefix: t.profile.prefix.clone(), expiry: t.profile.expiry.clone(),
             }).collect(),
         }
     }
+}
+
+fn new_template_id() -> String { Uuid::new_v4().simple().to_string() }
+
+fn valid_template_id(id: &str) -> bool {
+    id.len()==32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn has_recovery_book(root: &Path) -> io::Result<bool> {
@@ -832,6 +930,83 @@ mod tests {
         invalid["expiry"]="8d".into();
         assert!(settings.template_input(serde_json::from_value(invalid).unwrap()).is_err());
     }
+    #[test]
+    fn explorer_default_is_explicit_independent_and_survives_rename_and_reopen() {
+        let root = env::temp_dir().join(format!("mdl-explorer-default-{}", Uuid::new_v4().simple()));
+        let mut book=Settings::decode(&dpapi(&existing_fixture(),true).unwrap()).unwrap();
+        assert!(book.explorer_profile().is_none());
+        let mut other=book.active_profile().unwrap().clone();
+        other.bucket="second-bucket".into();
+        book.apply_template("selected",other).unwrap();
+        let first=book.template("upgrade").unwrap().template_id.clone();
+        let second=book.template("selected").unwrap().template_id.clone();
+        assert_ne!(first,second);
+        book.apply_explorer_default(Some(&first)).unwrap();
+        assert_eq!(book.active_profile().unwrap().bucket,"second-bucket");
+        assert_eq!(book.explorer_profile().unwrap().profile.bucket,"sample-bucket");
+        book.save_at(&root).unwrap();
+        let mut book=Settings::load_at(&root).unwrap();
+        assert_eq!(book.view().explorer_default_template_id.as_deref(),Some(first.as_str()));
+        assert_eq!(book.active_profile().unwrap().bucket,"second-bucket");
+        let draft=|name:&str| serde_json::from_value(serde_json::json!({"templateId":first,"name":name,"upload":"http://127.0.0.1:9000",
+            "download":"https://download.example.invalid","bucket":"sample-bucket"})).unwrap();
+        assert!(book.apply_template_input(draft("SELECTED")).is_err());
+        book.apply_template_input(draft("renamed")).unwrap();
+        assert_eq!(book.explorer_profile().unwrap().name,"renamed");
+        assert_eq!(book.explorer_profile().unwrap().profile.secret,"fixture-value");
+        book.apply_explorer_default(Some(&second)).unwrap();
+        assert_eq!(book.active_profile().unwrap().bucket,"sample-bucket");
+        assert_eq!(book.explorer_profile().unwrap().profile.bucket,"second-bucket");
+        book.templates.retain(|row|row.template_id!=second);
+        assert!(book.explorer_profile().is_none());
+        assert!(book.apply_explorer_default(Some(&second)).is_err());
+        book.save_at(&root).unwrap();
+        let mut book=Settings::load_at(&root).unwrap();
+        assert!(book.explorer_profile().is_none());
+        book.apply_explorer_default(Some(&first)).unwrap();
+        book.apply_explorer_default(None).unwrap();
+        assert!(book.explorer_profile().is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn explorer_default_rejects_ambiguous_and_missing_wire_ids() {
+        let mut json:serde_json::Value=serde_json::from_slice(&existing_fixture()).unwrap();
+        let id=new_template_id();
+        json["ExplorerDefaultTemplateId"]=id.clone().into();
+        let read=|v:&serde_json::Value| Settings::decode(&dpapi(&serde_json::to_vec(v).unwrap(),true).unwrap()).unwrap();
+        assert!(read(&json).explorer_profile().is_none());
+        json["Templates"][0]["TemplateId"]=id.into();
+        let mut duplicate=json["Templates"][0].clone();
+        duplicate["Name"]="duplicate".into();
+        json["Templates"].as_array_mut().unwrap().push(duplicate);
+        let book=read(&json);
+        assert!(book.explorer_profile().is_none());
+        assert_ne!(book.templates[0].template_id,book.templates[1].template_id);
+    }
+    #[test]
+    fn always_on_top_defaults_off_persists_and_rolls_back_on_save_failure() {
+        let root = env::temp_dir().join(format!("miniodroplink-topmost-test-{}", Uuid::new_v4().simple()));
+        let mut settings = Settings::decode(&dpapi(&existing_fixture(), true).unwrap()).unwrap();
+        assert!(!Settings::default().always_on_top);
+        assert!(!settings.always_on_top);
+        settings.set_always_on_top_at(true, &root).unwrap();
+        let reopened = Settings::load_at(&root).unwrap();
+        assert!(reopened.always_on_top);
+        let view = serde_json::to_value(reopened.view()).unwrap();
+        assert_eq!(view["alwaysOnTop"], true);
+        assert_eq!(view["selectedTemplate"], "UPGRADE");
+
+        let blocked = root.join("not-a-directory");
+        fs::write(&blocked, b"block settings writes").unwrap();
+        assert!(settings.set_always_on_top_at(false, &blocked).is_err());
+        assert!(settings.always_on_top);
+        assert!(Settings::load_at(&root).unwrap().always_on_top);
+
+        settings.set_always_on_top_at(false, &root).unwrap();
+        assert!(!Settings::load_at(&root).unwrap().always_on_top);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn startup_argument_reuses_v04_path_quoting() {
         assert_eq!(startup_command(Path::new(r"C:\Users\Space Name\AppData\Local\Programs\MinioDropLink\MinioDropLink.exe")),

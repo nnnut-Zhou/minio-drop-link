@@ -8,8 +8,8 @@ import {HistoryPage,HistoryRows} from './History.jsx';
 import './style.css';
 
 const strings={system:'跟随系统',light:'浅色',dark:'暗色',ask:'询问',exit:'退出软件',background:'转入后台',off:'关闭',on:'开启',na:'仅安装版支持'};
-const initial={selectedTemplate:null,templates:[],closeBehavior:'ask',theme:'system',installed:false,startup:false,glass:false};
-const empty={name:'',upload:'',download:'',access:'',secret:'',bucket:'',prefix:'',expiry:''};
+const initial={selectedTemplate:null,explorerDefaultTemplateId:null,alwaysOnTop:false,templates:[],closeBehavior:'ask',theme:'system',installed:false,startup:false,glass:false};
+const empty={templateId:null,name:'',upload:'',download:'',access:'',secret:'',bucket:'',prefix:'',expiry:''};
 const expiryOptions=[{value:'',label:'默认（7 天）'},...Array.from({length:7},(_,i)=>({value:String(i+1)+'d',label:String(i+1)+' 天'}))];
 function displayedExpiry(raw){
   if(!raw)return '';
@@ -21,12 +21,12 @@ function displayedExpiry(raw){
   return seconds%86400===0&&seconds>=86400&&seconds<=604800?String(seconds/86400)+'d':text;
 }
 const rails={queued:'等待上传',uploading:'正在上传',uploaded:'已上传',signing:'正在生成链接',complete:'已生成链接',uncertain:'上传结果未确认',sourceChanged:'源文件已更改',skipped:'未上传',failed:'上传失败'};
-const drawn={upload:'M12 16V4m-5 5 5-5 5 5M5 14v5h14v-5',settings:'M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z',minus:'M5 12h14',close:'m6 6 12 12m0-12L6 18',down:'m6 9 6 6 6-6',back:'m13 6-6 6 6 6m-5-6h11',copy:'M8 8h11v12H8zM5 16V4h10',retry:'M19 10a7 7 0 1 0-2 8m-2-8h4V6',check:'m5 12 4 4L19 6',stop:'M7 7h10v10H7z',link:'M11 6h7v7m0-7-8 8m7 1v4H5V7h4',info:'M12 11v5m0-8h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',history:'M21 12a9 9 0 1 1-2.7-6.4M21 4v5h-5m-4-2v5l3 2',verify:'M12 3l7 3v5c0 4-3 7-7 9-4-2-7-5-7-9V6zm-3 8 2 2 4-4'};
+const drawn={pin:'M16 3l5 5-2 2-2-1-4 4 1 3-2 2-3-3-5 5m5-5-3-3 2-2 3 1 4-4-1-2z',upload:'M12 16V4m-5 5 5-5 5 5M5 14v5h14v-5',settings:'M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z',minus:'M5 12h14',close:'m6 6 12 12m0-12L6 18',down:'m6 9 6 6 6-6',back:'m13 6-6 6 6 6m-5-6h11',copy:'M8 8h11v12H8zM5 16V4h10',retry:'M19 10a7 7 0 1 0-2 8m-2-8h4V6',check:'m5 12 4 4L19 6',stop:'M7 7h10v10H7z',link:'M11 6h7v7m0-7-8 8m7 1v4H5V7h4',info:'M12 11v5m0-8h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',history:'M21 12a9 9 0 1 1-2.7-6.4M21 4v5h-5m-4-2v5l3 2',verify:'M12 3l7 3v5c0 4-3 7-7 9-4-2-7-5-7-9V6zm-3 8 2 2 4-4'};
 const Icon=({name})=><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={drawn[name]}/></svg>;
-const IconButton=({label,icon,onClick,...props})=><button {...props} type="button" title={label} aria-label={label} onClick={onClick}><Icon name={icon}/></button>;
+const IconButton=({label,icon,onClick,...props})=><button {...props} type="button" title={props.title??label} aria-label={props['aria-label']??label} onClick={onClick}><Icon name={icon}/></button>;
 
 function Choice({value,options,label,change,compact=false,disabled=false}){
-  const [phase,setPhase]=useState('closed'),[active,setActive]=useState(-1),[pos,setPos]=useState(null);
+  const [phase,setPhase]=useState('closed'),[active,setActive]=useState(-1),[pos,setPos]=useState(null),[drawerFrom,setDrawerFrom]=useState(null);
   const phaseNow=useRef('closed'),button=useRef(null),list=useRef(null),scroll=useRef(null),id=useId();
   const selected=options.findIndex(o=>o.value===value);
   const open=phase==='open';
@@ -36,6 +36,7 @@ function Choice({value,options,label,change,compact=false,disabled=false}){
   function close(restore=false){
     if(phaseNow.current!=='open')return;
     const next=window.matchMedia('(prefers-reduced-motion: reduce)').matches?'closed':'closing';
+    if(next==='closing')setDrawerFrom(list.current?.getBoundingClientRect().height??null);
     phaseNow.current=next;
     if(restore&&!disabled)button.current?.focus({preventScroll:true});
     else if(document.activeElement===list.current)list.current?.blur();
@@ -44,7 +45,10 @@ function Choice({value,options,label,change,compact=false,disabled=false}){
   function show(preferred=selected){
     if(disabled||first<0)return;
     setActive(preferred>=0&&!options[preferred]?.disabled?preferred:first);
-    setPos(null);phaseNow.current='open';setPhase('open');
+    const interrupted=phaseNow.current==='closing';
+    setDrawerFrom(interrupted?(list.current?.getBoundingClientRect().height??null):null);
+    if(!interrupted)setPos(null);
+    phaseNow.current='open';setPhase('open');
   }
   function commit(i){
     const o=options[i];
@@ -87,20 +91,22 @@ function Choice({value,options,label,change,compact=false,disabled=false}){
       if(clip&&(r.bottom<=clip.top||r.top>=clip.bottom)){close(true);return;}
       const below=Math.max(0,window.innerHeight-margin-r.bottom-gap);
       const above=Math.max(0,r.top-margin-gap);
-      const wanted=Math.min(248,body.scrollHeight+2);
+      const items=body.firstElementChild;
+      if(!items)return;
+      const wanted=Math.min(248,items.offsetHeight+2);
       const side=below>=wanted||below>=above?'down':'up';
       const height=Math.max(1,Math.floor(side==='down'?below:above));
       const width=Math.max(1,Math.min(r.width,window.innerWidth-margin*2));
       const left=Math.max(margin,Math.min(r.left,window.innerWidth-margin-width));
       const bottom=window.innerHeight-r.top+gap;
-      setPos({side,layout:{width,left,maxHeight:Math.min(wanted,height),
+      setPos({side,layout:{width,left,'--drawer-height':Math.min(wanted,height)+'px',
         ...(side==='down'?{top:r.bottom+gap}:{bottom})}});
     }
     function schedule(){cancelAnimationFrame(frame);frame=requestAnimationFrame(place);}
     function outside(e){if(!list.current?.contains(e.target)&&!button.current?.contains(e.target))close();}
     const observer=new ResizeObserver(schedule);
     if(button.current)observer.observe(button.current);
-    if(scroll.current)observer.observe(scroll.current);
+    if(scroll.current?.firstElementChild)observer.observe(scroll.current.firstElementChild);
     place();
     window.addEventListener('resize',schedule);
     window.addEventListener('scroll',schedule,true);
@@ -114,7 +120,7 @@ function Choice({value,options,label,change,compact=false,disabled=false}){
   },[open,positioned]);
   useLayoutEffect(()=>{
     if(!open||!scroll.current||active<0)return;
-    const body=scroll.current,row=body.children[active];
+    const body=scroll.current,row=body.firstElementChild?.children[active];
     if(!row)return;
     const y=row.offsetTop, bottom=y+row.offsetHeight;
     if(y<body.scrollTop)body.scrollTop=y;
@@ -139,18 +145,18 @@ function Choice({value,options,label,change,compact=false,disabled=false}){
         aria-activedescendant={open&&active>=0?optionId(active):undefined}
         aria-hidden={open?undefined:true} inert={open?undefined:true}
         data-state={phase} data-side={pos?.side||'down'} data-positioned={positioned}
-        style={pos?.layout} onKeyDown={e=>key(e)}
+        style={drawerFrom===null?pos?.layout:{...pos?.layout,'--drawer-from':drawerFrom+'px'}} onKeyDown={e=>key(e)}
         onAnimationEnd={e=>{
           if(e.target===e.currentTarget&&e.animationName==='choice-dismiss'&&phaseNow.current==='closing'){
             phaseNow.current='closed';setPhase('closed');
           }
         }}>
-        <div className="popup-scroll" ref={scroll}>
-          {options.map((o,i)=><div key={o.value} id={optionId(i)} role="option" aria-selected={o.value===value}
+        <div className="popup-scroll" ref={scroll} role="presentation">
+          <div className="popup-items" role="presentation">{options.map((o,i)=><div key={o.value} id={optionId(i)} role="option" aria-selected={o.value===value}
             aria-disabled={o.disabled||undefined} data-active={i===active} className="popup-option"
             onClick={()=>commit(i)}>
             <span>{o.label}</span>{o.value===value&&<Icon name="check"/>}
-          </div>)}
+          </div>)}</div>
         </div>
       </div>,document.body)}
   </>;
@@ -178,6 +184,8 @@ function App(){
   const [page,setPage]=useState(false),[edit,setEdit]=useState(empty),[fieldErrors,setFieldErrors]=useState({});
   const [error,setError]=useState(''),[notice,setNotice]=useState(''),[prompt,setPrompt]=useState('');
   const [drag,setDrag]=useState(false),[ready,setReady]=useState(false),[about,setAbout]=useState(null);
+  const [defaultIssue,setDefaultIssue]=useState('');
+  const pinChanging=useRef(false);
   const flashTimer=useRef(),lastRevision=useRef(-1),settingsFocus=useRef(null),modal=useRef(null);
   const aboutButton=useRef(null),aboutSequence=useRef(0),linkButton=useRef(null),linkSequence=useRef(0);
   const [linkCheck,setLinkCheck]=useState(null);
@@ -188,6 +196,12 @@ function App(){
   function apply(x){setPrefs(x);setReady(true);}
   function flash(n){clearTimeout(flashTimer.current);setNotice(n);flashTimer.current=setTimeout(()=>setNotice(''),1250);}
   async function execute(name,p,args={}){try{const r=await invoke(name,args);if(p)p(r);return true;}catch(e){setError(String(e));return false;}}
+  async function togglePin(){
+    if(!ready||pinChanging.current)return;
+    pinChanging.current=true;
+    try{await execute('set_always_on_top',alwaysOnTop=>setPrefs(current=>({...current,alwaysOnTop})),{value:!prefs.alwaysOnTop});}
+    finally{pinChanging.current=false;}
+  }
   function receive(result){if(result==='confirm_http')setPrompt('http');if(result==='setup')setPage(true);}
   function dismissPrompt(){if(prompt==='http')execute('resolve_http',null,{allow:false});setPrompt('');}
   function form(t){const m=t||empty;setEdit({...empty,...m,secret:'',expiry:m.expiry||''});setFieldErrors({});}
@@ -206,8 +220,16 @@ function App(){
   }
   async function aboutAction(command){
     const seq=aboutSequence.current;
-    try{await invoke(command);}
-    catch{if(seq===aboutSequence.current)setAbout(current=>current?{...current,error:'无法打开页面，请检查系统浏览器设置。'}:current);}
+    const copying=command==='copy_contact_email';
+    try{
+      await invoke(command);
+      if(copying&&seq===aboutSequence.current){
+        setAbout(current=>current?{...current,contactCopied:true,error:''}:current);
+        window.setTimeout(()=>{if(seq===aboutSequence.current)setAbout(current=>current?{...current,contactCopied:false}:current);},1200);
+      }
+    }catch{
+      if(seq===aboutSequence.current)setAbout(current=>current?{...current,error:copying?'无法复制邮箱。也可以选中邮箱手动复制。':'无法打开页面，请检查系统浏览器设置。'}:current);
+    }
   }
   function showHistory(){
     setError('');setPage(false);setHistoryOpen(true);
@@ -250,10 +272,28 @@ function App(){
   }
   useEffect(()=>{
     execute('bootstrap',apply);
-    const subscriptions=[listen('mdl://prompt',e=>setPrompt(e.payload)),listen('mdl://drag',e=>setDrag(!!e.payload)),listen('mdl://incoming',e=>receive(e.payload)),listen('mdl://notice',e=>flash(e.payload)),listen('mdl://error',e=>setError(String(e.payload))),listen('mdl://glass',e=>setPrefs(p=>({...p,glass:!!e.payload}))),listen('mdl://history',()=>refreshHistory())];
+    let loaded=true;
+    async function readExplorer(){
+      try{
+        const notices=await invoke('take_explorer_notices');
+        if(!loaded||!Array.isArray(notices))return;
+        for(const notice of notices){
+          if(notice.kind==='setup'){
+            setHistoryOpen(false);setPage(true);setDefaultIssue(notice.detail||'文件尚未上传，请先设置默认模板。');
+            flash(notice.detail||'文件尚未上传');
+          }else if(notice.kind==='confirmHttp')setPrompt('http');
+          else if(notice.kind==='notice'&&notice.detail)flash(notice.detail);
+          else if(notice.kind==='error'&&notice.detail)setError(notice.detail);
+        }
+      }catch{}
+    }
+    const explorer=listen('mdl://explorer',()=>{readExplorer();});
+    const subscriptions=[listen('mdl://prompt',e=>setPrompt(e.payload)),listen('mdl://drag',e=>setDrag(!!e.payload)),listen('mdl://incoming',e=>receive(e.payload)),listen('mdl://notice',e=>flash(e.payload)),listen('mdl://error',e=>setError(String(e.payload))),listen('mdl://glass',e=>setPrefs(p=>({...p,glass:!!e.payload}))),listen('mdl://history',()=>refreshHistory()),explorer];
+    // Register before draining: a notice sent before the WebView boot is still in memory.
+    explorer.then(()=>readExplorer()).catch(()=>{});
     let running=true;
     async function poll(){if(!running||document.hidden)return;try{const next=await invoke('queue_state');if(!running||next.revision===lastRevision.current)return;lastRevision.current=next.revision;setJobs(next);}catch{}}
-    const h=setInterval(poll,240);document.addEventListener('visibilitychange',poll);poll();return()=>{running=false;clearInterval(h);document.removeEventListener('visibilitychange',poll);subscriptions.forEach(p=>p.then(stop=>stop()).catch(()=>{}));clearTimeout(flashTimer.current);};
+    const h=setInterval(poll,240);document.addEventListener('visibilitychange',poll);poll();return()=>{running=false;loaded=false;clearInterval(h);document.removeEventListener('visibilitychange',poll);subscriptions.forEach(p=>p.then(stop=>stop()).catch(()=>{}));clearTimeout(flashTimer.current);};
   },[]);
   useEffect(()=>{if(page)settingsFocus.current?.focus();},[page]);
   useEffect(()=>{
@@ -353,13 +393,26 @@ function App(){
    <header className="titlebar" inert={dialogKind?true:undefined} data-tauri-drag-region>
     <span className="brand" data-tauri-drag-region><img alt="" draggable="false" src={brand}/></span><strong data-tauri-drag-region>MinioDropLink</strong><span className="space" data-tauri-drag-region/>
     {(!!recent.length||historyIssue)&&!page&&<IconButton ref={historyButton} className={'tool '+(historyOpen?'on':'')} label="历史记录" icon="history" onClick={()=>historyOpen?closeHistory():showHistory()}/>}
+    <IconButton className={'tool pin '+(prefs.alwaysOnTop?'on':'')} label="窗口置顶" title={prefs.alwaysOnTop?'取消置顶':'窗口置顶'} aria-pressed={Boolean(prefs.alwaysOnTop)} icon="pin" disabled={!ready} onClick={togglePin}/>
     <IconButton className={'tool '+(page?'on':'')} label="设置" icon="settings" onClick={()=>{setHistoryOpen(false);page?setPage(false):openPrefs();}}/><IconButton className="tool" label="最小化" icon="minus" onClick={()=>execute('minimize_window')}/><IconButton className="tool close" label="关闭" icon="close" onClick={()=>execute('request_close')}/>
    </header>
    <main className={page?'content settings':historyOpen?'content history':'content'} inert={dialogKind?true:undefined}>
    {historyOpen?<HistoryPage Choice={Choice} IconButton={IconButton} headingRef={historyHeading} close={closeHistory} epoch={historyEpoch} onRefresh={refreshHistory} flash={flash}/>
    :page?<form noValidate onSubmit={save}>
      <div className="section"><IconButton className="tool" label="返回" icon="back" onClick={()=>setPage(false)}/><h1 ref={settingsFocus} tabIndex={-1}>设置</h1></div>
-     {prefs.templates.length>0&&<label className="field"><span>已有模板</span><Choice label="选择已保存模板" value={edit.name} options={[...prefs.templates.map(t=>({label:t.name,value:t.name})),{label:'新增模板',value:'__new'}]} change={v=>form(prefs.templates.find(t=>t.name===v))}/></label>}
+     {prefs.templates.length>0&&<>
+      <div className="field"><span>已有模板</span><Choice label="选择已保存模板" value={edit.templateId||''}
+        options={[...prefs.templates.map(t=>({label:t.name,value:t.templateId})),{label:'新增模板',value:''}]}
+        change={v=>form(prefs.templates.find(t=>t.templateId===v))}/></div>
+      <div className="field"><span>默认模板</span>
+        <div className="field-control"><Choice label="默认模板" value={prefs.explorerDefaultTemplateId||''}
+          options={[{label:'未设置',value:''},...prefs.templates.map(t=>({label:t.name,value:t.templateId}))]}
+          change={v=>execute('set_explorer_default',next=>{apply(next);setDefaultIssue('');},{value:v||null})}/>
+          {defaultIssue&&<p className="field-issue" role="status">{defaultIssue}</p>}
+        </div>
+      </div>
+     </>}
+     {defaultIssue&&!prefs.templates.length&&<p className="error" role="status">文件尚未上传。请先添加模板，再将它设为默认。</p>}
      {editField('name','模板名称')}{editField('upload','上传地址')}{editField('download','下载链接地址')}{editField('access','Access Key','text',!!edit.credentialsSaved)}{editField('secret','Secret Key','password',!!edit.credentialsSaved)}{editField('bucket','Bucket')}    {editField('prefix','对象前缀','text',true)}
      <div className="field">
        <span>过期策略</span>
@@ -397,6 +450,10 @@ function App(){
            <p className="about-version">{about.info?'版本 '+about.info.version:about.loading?'正在读取版本…':'版本不可用'}</p></div>
        </div>
        <p className="about-description">拖入文件上传到 MinIO，并生成可分享的下载链接。</p>
+       {about.info?.contactEmail&&<section className="about-contact">
+         <div><span>联系邮箱</span><strong>{about.info.contactEmail}</strong></div>
+         <IconButton className="tool" label="复制邮箱" title={about.contactCopied?'已复制':'复制邮箱'} icon={about.contactCopied?'check':'copy'} onClick={()=>aboutAction('copy_contact_email')}/>
+       </section>}
        {about.error&&<p className="about-error" role="alert">{about.error}</p>}
        <div className="about-actions">
          <button type="button" className="quiet" onClick={()=>aboutAction('open_project')}><Icon name="link"/>项目主页</button>

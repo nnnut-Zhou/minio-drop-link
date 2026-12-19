@@ -18,6 +18,13 @@ $settingsDir = Join-Path $env:LOCALAPPDATA 'MinioDropLink'
 $state = Join-Path $settingsDir 'templates.dat'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $markerKey = 'HKCU:\Software\MinioDropLink'
+$explorerSubkey = 'Software\Classes\*\shell\MinioDropLink.Upload'
+$explorerPath = 'HKCU:\' + $explorerSubkey
+$explorerCommandSubkey = $explorerSubkey + '\command'
+$expectedExplorerOwner = '{E084215C-7B2B-4681-9D43-EA36D19456F1}'
+$expectedExplorerName = ([char]0x7528).ToString() + ' MinioDropLink ' + [char]0x4E0A + [char]0x4F20
+$expectedExplorerCommand = '"' + $app + '" --explorer-upload -- "%1"'
+$expectedExplorerIcon = '"' + $app + '",0'
 $uninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $expectedKeyId = '{E084215C-7B2B-4681-9D43-EA36D19456F1}_is1'
 $startMenu = [Environment]::GetFolderPath('Programs')
@@ -40,6 +47,25 @@ function Read-RegistryValue([string]$Key,[string]$Value) {
         if ($null -ne $p) { return $p.Value }
     }
     return $null
+}
+function Read-ExplorerValue([string]$Subkey,[string]$Name) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Subkey)
+    if ($null -eq $key) { return $null }
+    try {
+        return $key.GetValue($Name,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    } finally { $key.Dispose() }
+}
+function Assert-ExplorerRegistration {
+    if ((Read-ExplorerValue $explorerSubkey 'MinioDropLinkOwner') -cne $expectedExplorerOwner -or
+        (Read-ExplorerValue $explorerSubkey 'MUIVerb') -cne $expectedExplorerName -or
+        (Read-ExplorerValue $explorerSubkey 'Icon') -cne $expectedExplorerIcon -or
+        (Read-ExplorerValue $explorerSubkey 'MultiSelectModel') -cne 'Document' -or
+        (Read-ExplorerValue $explorerCommandSubkey '') -cne $expectedExplorerCommand) {
+        throw 'Per-user Explorer registration did not contain the exact owner, Chinese label, icon, selection model and quoted command.'
+    }
+}
+function Assert-NoExplorerRegistration {
+    if (Test-Path -LiteralPath $explorerPath) { throw 'Unexpected current-user MinioDropLink Explorer registration.' }
 }
 function Run-Setup([string]$Executable,[string[]]$Flags,[int]$Timeout = 90) {
     $proc = Start-Process -FilePath $Executable -ArgumentList $Flags -PassThru
@@ -245,6 +271,7 @@ function Write-FakeSettings {
 
 Verify-Sidecar $installer
 Verify-Sidecar $portable
+Assert-NoExplorerRegistration
 if ((Test-Path -LiteralPath $directory) -or (Test-Path -LiteralPath $settingsDir) -or (Test-Path -LiteralPath $markerKey) -or
     (Read-RegistryValue $runKey $appName) -or @(Uninstall-Entries).Count -or @(Start-MenuLinks).Count) {
     throw 'Unsafe to run: this test requires a completely clean disposable Windows user.'
@@ -280,6 +307,7 @@ try {
             $null = New-ItemProperty -LiteralPath $runKey -PropertyType String -Name $appName -Value $runCommand -Force
         }
         Assert-Identity $runCommand "historic baseline; startup=$startupEnabled"
+        Assert-NoExplorerRegistration
         if ($startupEnabled) {
             $process = Start-Process -FilePath $app -WorkingDirectory $directory -PassThru
             Wait-MainWindow $process
@@ -300,6 +328,7 @@ try {
                 throw 'Forced missing-runtime preflight did not leave the old binary and encrypted templates intact.'
             }
             Assert-Identity $runCommand 'after missing-runtime refusal'
+            Assert-NoExplorerRegistration
             # Actually boot the intact historic application after the refused upgrade.
             $process = Start-Process -FilePath $app -WorkingDirectory $directory -PassThru
             Wait-MainWindow $process
@@ -311,6 +340,7 @@ try {
         # This is an overlay install, not an uninstall/reinstall.
         Assert-OK $installer $installFlags
         Assert-Identity $runCommand "after overlay; startup=$startupEnabled"
+        Assert-ExplorerRegistration
         if ((Hash $app) -ne $expectedExe -or (Hash (Join-Path $directory 'mc.exe')) -ne $expectedMc -or
             (Hash $state) -ne $profileHash) { throw 'Overlay produced an unexpected executable, mc, or changed the DPAPI file.' }
         $env:MINIODROPLINK_UPGRADE_QA = '1'
@@ -350,6 +380,7 @@ try {
         $process = $null
         Assert-Identity $runCommand "before uninstall; startup=$startupEnabled"
         Assert-OK (Current-TestUninstaller) $uninstallFlags
+        Assert-NoExplorerRegistration
         $remainingEntries = @(Uninstall-Entries)
         Registry-Diagnostic "after uninstall; startup=$startupEnabled" $remainingEntries
         if ((Test-Path -LiteralPath $app) -or (Read-RegistryValue $markerKey 'InstalledExe') -or
@@ -360,6 +391,37 @@ try {
         Remove-Item -LiteralPath $state -Force
         "PASS: released v0.4.0 => Tauri overlay, exact install path and one entry, two DPAPI templates and preferences, startup=$startupEnabled; uninstall preserved settings."
     }
+    'PASS: both overlays registered the exact Explorer verb; both uninstalls removed the unchanged verb.'
+
+    # Exercise an existing registration customized between install and reinstall.
+    # The owner marker alone must not grant permission to reset or remove it.
+    Assert-OK $installer $installFlags
+    Assert-ExplorerRegistration
+    $differentCommand = '"C:\synthetic fixture\another.exe" "%1"'
+    $customized = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($explorerCommandSubkey,$true)
+    try {
+        $customized.SetValue('', $differentCommand, [Microsoft.Win32.RegistryValueKind]::String)
+        $customized.SetValue('FixtureOwnedValue', 'preserve', [Microsoft.Win32.RegistryValueKind]::String)
+    } finally { $customized.Dispose() }
+    try {
+        Assert-OK $installer $installFlags
+        if ((Read-ExplorerValue $explorerCommandSubkey '') -cne $differentCommand -or
+            (Read-ExplorerValue $explorerCommandSubkey 'FixtureOwnedValue') -cne 'preserve') {
+            throw 'Reinstall clobbered a customized Explorer association.'
+        }
+        Assert-OK (Current-TestUninstaller) $uninstallFlags
+        if ((Read-ExplorerValue $explorerCommandSubkey '') -cne $differentCommand -or
+            (Read-ExplorerValue $explorerCommandSubkey 'FixtureOwnedValue') -cne 'preserve' -or
+            (Read-ExplorerValue $explorerSubkey 'MinioDropLinkOwner') -cne $expectedExplorerOwner) {
+            throw 'Uninstall clobbered a customized Explorer association.'
+        }
+    } finally {
+        # Initial registry absence and this exact synthetic sentinel prove fixture ownership.
+        if ((Read-ExplorerValue $explorerCommandSubkey 'FixtureOwnedValue') -ceq 'preserve') {
+            Remove-Item -LiteralPath $explorerPath -Recurse -Force
+        }
+    }
+    'PASS: reinstall and uninstall preserved a customized Explorer command and its foreign value.'
 } finally {
     $env:MINIODROPLINK_UPGRADE_QA = $savedQa
     if ($process) { Stop-TestApp $process }

@@ -376,7 +376,7 @@ mod tests {
             row.file_name=format!("QA-link-{i}.txt");
             row.target.object_key=format!("jobs/synthetic-{i}/{}",row.file_name);
             row.url=format!("https://download.example.invalid:9443/test-bucket/{}?X-Amz-Signature=fixture-only",row.target.object_key);
-            row.expires_at=(i!=1).then_some(now+3600);
+            row.expires_at=(i!=1 && i!=9).then_some(now+3600);
             book.record_success(row).expect("could not protect synthetic checkpoint");
         }
         let recent=book.recent(now).unwrap();

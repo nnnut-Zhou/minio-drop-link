@@ -80,6 +80,11 @@ jobs:
         run: |
           python tests/tauri_link_health_windows.py --disposable-runner --check-untrusted-only
           if ($LASTEXITCODE -ne 0) { throw 'WinHTTP TLS loopback failed.' }
+      - name: Verify single and multi-file classic Windows Shell dispatch
+        id: explorer_shell
+        continue-on-error: true
+        shell: powershell
+        run: ./scripts/test-tauri-explorer.ps1
       - name: Verify the packaged WebView interface and capture synthetic frames
         id: webview
         continue-on-error: true
@@ -114,7 +119,8 @@ jobs:
           UPGRADE_RESULT: ${{ steps.upgrade.outcome }}
           WEBVIEW_RESULT: ${{ steps.webview.outcome }}
           TLS_RESULT: ${{ steps.winhttp_tls.outcome }}
+          EXPLORER_RESULT: ${{ steps.explorer_shell.outcome }}
         run: |
-          if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or $env:TLS_RESULT -ne 'success' -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and $env:WEBVIEW_RESULT -ne 'success')) {
-            throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; tls=$env:TLS_RESULT; webview=$env:WEBVIEW_RESULT"
+          if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or $env:TLS_RESULT -ne 'success' -or $env:EXPLORER_RESULT -ne 'success' -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and $env:WEBVIEW_RESULT -ne 'success')) {
+            throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; tls=$env:TLS_RESULT; shell=$env:EXPLORER_RESULT; webview=$env:WEBVIEW_RESULT"
           }

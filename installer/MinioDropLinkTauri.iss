@@ -56,6 +56,81 @@ Root: HKCU; Subkey: "Software\MinioDropLink"; ValueType: string; ValueName: "Ins
 const
   RuntimeKey = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  ExplorerVerbKey = 'Software\Classes\*\shell\MinioDropLink.Upload';
+  ExplorerCommandKey = 'Software\Classes\*\shell\MinioDropLink.Upload\command';
+  ExplorerOwnerValue = 'MinioDropLinkOwner';
+  ExplorerOwner = '{E084215C-7B2B-4681-9D43-EA36D19456F1}';
+  ExplorerCaption = '用 MinioDropLink 上传';
+  ExplorerModel = 'Document';
+  ShellAssociationChanged = $08000000;
+  ShellIdList = 0;
+
+{ Inno Setup 6's setup and uninstaller process is 32-bit even in x64 install mode.
+  The optional PIDL arguments to this notification are always null. }
+procedure NotifyShell(EventId: LongInt; Flags, Item1, Item2: LongWord);
+  external 'SHChangeNotify@shell32.dll stdcall';
+
+function ExplorerExecutable: String;
+begin
+  Result := '"' + ExpandConstant('{app}\MinioDropLink.exe') + '"';
+end;
+
+function ExplorerCommand: String;
+begin
+  { Explorer substitutes one file for %1. Do not pass through cmd.exe. }
+  Result := ExplorerExecutable + ' --explorer-upload -- "%1"';
+end;
+
+function RegistryHasString(const Key, Name, Expected: String): Boolean;
+var
+  Existing: String;
+begin
+  Result := RegQueryStringValue(HKCU, Key, Name, Existing) and (Existing = Expected);
+end;
+
+procedure DeleteExactString(const Key, Name, Expected: String);
+begin
+  if RegistryHasString(Key, Name, Expected) then
+    RegDeleteValue(HKCU, Key, Name);
+end;
+
+procedure RemoveRegisteredExplorerValues;
+begin
+  { Caller has checked ownership. Never delete recursively or remove a foreign value. }
+  DeleteExactString(ExplorerCommandKey, '', ExplorerCommand);
+  RegDeleteKeyIfEmpty(HKCU, ExplorerCommandKey);
+  DeleteExactString(ExplorerVerbKey, 'MUIVerb', ExplorerCaption);
+  DeleteExactString(ExplorerVerbKey, 'Icon', ExplorerExecutable + ',0');
+  DeleteExactString(ExplorerVerbKey, 'MultiSelectModel', ExplorerModel);
+  DeleteExactString(ExplorerVerbKey, ExplorerOwnerValue, ExplorerOwner);
+  RegDeleteKeyIfEmpty(HKCU, ExplorerVerbKey);
+  NotifyShell(ShellAssociationChanged, ShellIdList, 0, 0);
+end;
+
+procedure RegisterExplorerVerb;
+var
+  Wrote: Boolean;
+begin
+  { A same-path update needs no rewrite. Never shadow a same-name machine key or
+    overwrite any previous per-user verb, including one customized after setup. }
+  if RegKeyExists(HKCU, ExplorerVerbKey) or RegKeyExists(HKLM64, ExplorerVerbKey)
+     or RegKeyExists(HKLM32, ExplorerVerbKey) then begin
+    Log('MinioDropLink: preserving existing Explorer verb registration.');
+    exit;
+  end;
+  Wrote := RegWriteStringValue(HKCU, ExplorerVerbKey, ExplorerOwnerValue, ExplorerOwner);
+  if Wrote then Wrote := RegWriteStringValue(HKCU, ExplorerVerbKey, 'MUIVerb', ExplorerCaption);
+  if Wrote then Wrote := RegWriteStringValue(HKCU, ExplorerVerbKey, 'Icon', ExplorerExecutable + ',0');
+  if Wrote then Wrote := RegWriteStringValue(HKCU, ExplorerVerbKey, 'MultiSelectModel', ExplorerModel);
+  if Wrote then Wrote := RegWriteStringValue(HKCU, ExplorerCommandKey, '', ExplorerCommand);
+  if not Wrote then begin
+    if RegistryHasString(ExplorerVerbKey, ExplorerOwnerValue, ExplorerOwner) then
+      RemoveRegisteredExplorerValues;
+    Log('MinioDropLink: Explorer integration could not be registered.');
+    exit;
+  end;
+  NotifyShell(ShellAssociationChanged, ShellIdList, 0, 0);
+end;
 
 function LooksLikeRuntimeVersion(Value: String): Boolean;
 var
@@ -115,6 +190,11 @@ begin
   end;
 end;
 
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then RegisterExplorerVerb;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Existing, Expected: String;
@@ -124,5 +204,8 @@ begin
     if RegQueryStringValue(HKCU, RunKey, 'MinioDropLink', Existing)
        and (CompareText(Existing, Expected) = 0) then
       RegDeleteValue(HKCU, RunKey, 'MinioDropLink');
+    if RegistryHasString(ExplorerVerbKey, ExplorerOwnerValue, ExplorerOwner) and
+       RegistryHasString(ExplorerCommandKey, '', ExplorerCommand) then
+      RemoveRegisteredExplorerValues;
   end;
 end;

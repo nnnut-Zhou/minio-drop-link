@@ -40,7 +40,8 @@ function HistoryRow({IconButton,item,compact,flash,refresh}){
     <div className="history-details">
       <strong title={item.fileName}>{item.fileName}</strong>
       <span>{item.templateName||'未命名模板'}<span aria-hidden="true"> · </span>{readableDate(item.completedAt)}</span>
-      <span className={expired?'expired':''}>{expiry?(expired?'已过期：':'预计最晚到期：')+expiry:'到期时间未知'}</span>
+      {expiry?<span className={expired?'expired':''}>{(expired?'已过期：':'预计最晚到期：')+expiry}</span>
+        :<span role="note" aria-label="到期时间未知">到期时间未知</span>}
       {!compact&&check&&<span>{checkLabels[check.status]||checkLabels.unknown} · {readableDate(check.checkedAt)}</span>}
       {inline&&<span className="history-feedback" role="status">{inline}</span>}
     </div>

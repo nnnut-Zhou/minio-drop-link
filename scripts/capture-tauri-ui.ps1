@@ -261,7 +261,7 @@ function Current-ThemePicker { return Find-NativeUI $labelTheme ([Windows.Automa
 function Current-ThemeTrigger { return Find-NativeUI $labelTheme $null -Focusable }
 function Current-UpdateButton { return Find-NativeUI $labelUpdate ([Windows.Automation.ControlType]::Button) }
 function Current-AboutButton { return Find-NativeUI $labelAbout ([Windows.Automation.ControlType]::Button) }
-function Open-NativeThemePicker([switch]$Click,[switch]$Record) {
+function Open-NativeThemePicker([switch]$Click,[switch]$Record,[string]$Prefix="motion-open") {
     $trigger = Wait-NativeUI { Current-ThemeTrigger } 'appearance button'
     Optional-ScrollNative $trigger
     $trigger.SetFocus()
@@ -273,7 +273,7 @@ function Open-NativeThemePicker([switch]$Click,[switch]$Record) {
         $y = [int][Math]::Floor($r.Top + $r.Height / 2)
         if ($process.HasExited) { throw 'The controlled app exited before the appearance click.' }
         $activated = if ($Record) {
-            [MdlQaBackdrop]::RecordExact($script:nativeQaWindow,$process.Id,$x,$y,(Join-Path $out 'motion-open'),$false)
+            [MdlQaBackdrop]::RecordExact($script:nativeQaWindow,$process.Id,$x,$y,(Join-Path $out $Prefix),$false)
         } else { [MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,$x,$y) }
         if (!$activated) { throw 'Refusing the appearance click without an exact foreground and pointer hit on the test window.' }
     } else {
@@ -333,6 +333,16 @@ function Verify-NativeQA {
     if (!(Is-NativeVisibleRect $add) -or (Find-NativeUI $labelDrop ([Windows.Automation.ControlType]::Button))) {
         throw 'First run did not show the expected action or exposed a picker without a template.'
     }
+    $pinLabel = Native-Label @(0x7a97,0x53e3,0x7f6e,0x9876)
+    $pin = Wait-NativeUI { Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button) } 'titlebar pin'
+    if ([MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow)) { throw 'A fresh window unexpectedly starts topmost.' }
+    $pin.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button)) } 'pin button focus'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { [MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow) } 'Windows WS_EX_TOPMOST became active'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { ![MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow) } 'Windows WS_EX_TOPMOST cleared'
+    Write-Output 'PASS: titlebar pin toggles real Win32 topmost style on and off via keyboard; a fresh profile starts unpinned.'
     Native-Frame '01-first-run-native'
     $homeProof = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'first-run'
     # Use a real keyboard activation, not a lucky accessibility Invoke coinciding with an unchanged frame.
@@ -341,6 +351,16 @@ function Verify-NativeQA {
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Find-NativeUI $labelUpload ([Windows.Automation.ControlType]::Edit) } 'first-run template editor'
     $null = Wait-NativeUI { Current-AboutButton } 'settings-only About entry'
+    # One synthetically filled field alongside the other empty placeholders; do not save.
+    $sampleField = Find-NativeUI $labelUpload ([Windows.Automation.ControlType]::Edit)
+    $pattern = $null
+    if ($sampleField.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) {
+        $pattern.SetValue('https://upload.qa.example.invalid')
+    } else {
+        $sampleField.SetFocus()
+        $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelUpload ([Windows.Automation.ControlType]::Edit)) } 'sample upload field focus'
+        Send-NativeKey 'https://upload.qa.example.invalid'
+    }
     $closePreference = Native-Label @(0x5173,0x95ed,0x754c,0x9762,0x65f6)
     $null = Wait-NativeUI { Find-NativeUI $closePreference $null -Focusable } 'plain Close interface settings label'
     $null = Wait-NativeUI { ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt ($homeProof.Height+80) } 'real native window resized for settings'
@@ -366,10 +386,12 @@ function Verify-NativeQA {
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies dark and returns focus'
     Native-Frame '04-settings-dark-native'
-    $picker = Open-NativeThemePicker -Click
+    $picker = Open-NativeThemePicker -Click -Record -Prefix 'motion-dark-open'
     Check-NativePickerGeometry $picker 'dark'
     Native-Frame '05-theme-picker-dark-native'
-    Send-NativeKey '{ESC}'
+    if (![MdlQaBackdrop]::RecordExact($script:nativeQaWindow,$process.Id,0,0,(Join-Path $out 'motion-dark-close'),$true)) {
+        throw 'Could not record the dark drawer closing in the actual app.'
+    }
     $null = Wait-NativeUI { Native-ClosedPicker } 'Escape in dark theme keeps settings and restores focus'
 
     $light = Header-Lightness '02-settings-light-native'
@@ -394,6 +416,16 @@ function Verify-NativeQA {
     $vi = $process.MainModule.FileVersionInfo
     $versionText = '{0}.{1}.{2}' -f $vi.FileMajorPart,$vi.FileMinorPart,$vi.FileBuildPart
     $versionName = (Native-Label @(0x7248,0x672c)) + ' ' + $versionText
+    $contact = [regex]::Match($nativeSource,'const\s+CONTACT_EMAIL\s*:\s*&str\s*=\s*"([^"]+)"').Groups[1].Value
+    if ($contact -notmatch '^[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}$') { throw 'About contact was not present in the approved native metadata.' }
+    $null = Wait-NativeUI { Find-NativeUI $contact $null } 'exact About contact email'
+    $copyContactLabel = Native-Label @(0x590d,0x5236,0x90ae,0x7bb1)
+    $copyContact = Wait-NativeUI { Find-NativeUI $copyContactLabel ([Windows.Automation.ControlType]::Button) } 'About contact copy control'
+    $copyContact.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $copyContactLabel ([Windows.Automation.ControlType]::Button)) } 'copy contact focus'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { (Get-Clipboard -Raw) -ceq $contact } 'copy wrote exact published contact email'
+
     $null = Wait-NativeUI { Find-NativeUI $versionName $null } 'About version matching this running Windows executable'
     Native-Frame '07-about-dark-native'
     Send-NativeKey '{ESC}'
@@ -433,13 +465,70 @@ function Verify-NativeHistory {
         if (Find-NativeUI "QA-link-$i.txt" $null) { throw 'More than five completed links leaked into the home view.' }
     }
     Native-Frame '08-recent-five-native'
+    # The newest fixture also uses a missing expiry. Verify its readable
+    # label while the row is visible, rather than querying a clipped last row.
+    $observedUnknown = Wait-NativeUI { Find-NativeUI $unknown $null } 'unknown expiry within the visible recent synthetic records'
+    if (!(Is-NativeVisibleRect $observedUnknown)) { throw 'Unknown expiry exists but is not visible in the recent list.' }
+
     $button.SetFocus()
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $label ([Windows.Automation.ControlType]::Button)) } 'history trigger focus'
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Find-NativeUI 'QA-link-1.txt' $null } 'older entry from the encrypted history after a new app process'
-    $null = Wait-NativeUI { Find-NativeUI $unknown $null } 'old fixture unknown expiry shown as unknown'
     Native-Frame '09-history-after-restart-native'
     Write-Host 'PASS: actual packaged WebView reopened DPAPI history from a separate fixture process; exactly five completed entries appear at home, full history includes older entries and explicitly marks unknown expiry, including after templates are unavailable.'
+}
+
+function Verify-PackagedExplorerHandoff {
+    # Keep this check additive: same packaged app, same scoped profile; no external targets.
+    if (!$Desktop) { return }
+    $owner = $process.Id
+    $unicode = Native-Label @(0x822a,0x62cd)
+    $inputs = @((Join-Path $run ('QA '+$unicode+' 1.txt')),(Join-Path $run 'QA file 2.txt'))
+    $closeLabel = Native-Label @(0x5173,0x95ed)
+    $background = Native-Label @(0x8f6c,0x5165,0x540e,0x53f0)
+    $notUploaded = Native-Label @(0x6587,0x4ef6,0x5c1a,0x672a,0x4e0a,0x4f20,0x3002,0x8bf7,0x5148,0x6dfb,0x52a0,0x6a21,0x677f,0xff0c,0x518d,0x5c06,0x5b83,0x8bbe,0x4e3a,0x9ed8,0x8ba4,0x3002)
+    $pinLabel = Native-Label @(0x7a97,0x53e3,0x7f6e,0x9876)
+    $pin = Wait-NativeUI { Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button) } 'pin before tray handoff'
+    $pin.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $pinLabel ([Windows.Automation.ControlType]::Button)) } 'exact pin focus before tray handoff'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { [MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow) } 'topmost before closing to tray'
+    $closeBtn = Wait-NativeUI { Find-NativeUI $closeLabel ([Windows.Automation.ControlType]::Button) } 'titlebar Close button'
+    $closeBtn.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $closeLabel ([Windows.Automation.ControlType]::Button)) } 'Close button focus'
+    Send-NativeKey '{ENTER}'
+    $trayChoice = Wait-NativeUI { Find-NativeUI $background ([Windows.Automation.ControlType]::Button) } 'first-close background choice'
+    $trayChoice.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $background ([Windows.Automation.ControlType]::Button)) } 'background choice focus'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { ![MdlQaBackdrop]::IsWindowVisible($script:nativeQaWindow) } 'same app entered tray'
+    foreach ($file in $inputs) { [IO.File]::WriteAllText($file,'synthetic no-upload fixture') }
+    $children = @()
+    try {
+        foreach ($file in $inputs) {
+            $info = [Diagnostics.ProcessStartInfo]::new($exe)
+            $info.UseShellExecute = $false
+            $info.WorkingDirectory = $portable
+            $info.Arguments = '--explorer-upload -- "'+$file+'"'
+            $info.EnvironmentVariables['LOCALAPPDATA'] = $local
+            $children += [Diagnostics.Process]::Start($info)
+        }
+        foreach ($child in $children) {
+            if (!$child.WaitForExit(7000) -or $child.ExitCode -ne 0) { throw 'The packaged Explorer launcher did not exit after handoff.' }
+        }
+        $null = Wait-NativeUI { [MdlQaBackdrop]::IsWindowVisible($script:nativeQaWindow) } 'original window restored from the tray by Explorer handoff'
+        $null = Wait-NativeUI { Find-NativeUI $notUploaded $null } 'explicit no-default, no-upload state in original PID'
+        if (![MdlQaBackdrop]::AlwaysOnTop($script:nativeQaWindow)) { throw 'Topmost window style was lost on tray restore.' }
+
+        if ($process.HasExited -or $owner -ne $process.Id) { throw 'Original packaged app instance did not survive Explorer handoff.' }
+        Native-Frame '10-explorer-no-default-native'
+        Write-Output 'PASS: packaged app accepted two Unicode or spaced Explorer command-line launches into one tray instance, restored that same native window, and asked for a default template without uploading.'
+    } finally {
+        foreach ($child in $children) {
+            if (!$child.HasExited) { try { $child.Kill() } catch {} }
+            $child.Dispose()
+        }
+    }
 }
 
 if ($Desktop) {
@@ -479,6 +568,9 @@ public sealed class MdlQaBackdrop : Form {
     }
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window,uint flags);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint processId);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr handle,int index);
+    public static bool AlwaysOnTop(IntPtr handle) { return (GetWindowLongPtr(handle,-20).ToInt64()&8L)!=0; }
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
     public static Rectangle AppBounds(IntPtr handle) {
         RECT r;
         return GetWindowRect(handle,out r)?Rectangle.FromLTRB(r.left,r.top,r.right,r.bottom):Rectangle.Empty;
@@ -687,7 +779,13 @@ try {
         # Keep the native suite and motion captures authoritative even if a future runner permits CDP.
         Capture-VerifiedDesktop '00-native-window-before-uia'
         Verify-NativeQA
-        Verify-NativeHistory
+        $historyFailure = $null
+        try { Verify-NativeHistory } catch {
+            $historyFailure = $_
+            Capture-VerifiedDesktop '09-history-diagnostic-native'
+        }
+        Verify-PackagedExplorerHandoff
+        if ($historyFailure) { throw $historyFailure }
         return
     }
     $endpoint = $null
