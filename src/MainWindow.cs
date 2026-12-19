@@ -10,8 +10,8 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("MinioDropLink")]
-[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.4.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.4.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace MinioDropLink
@@ -19,20 +19,27 @@ namespace MinioDropLink
     internal static class Program
     {
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            bool startupRequest=args.Length==1&&String.Equals(args[0],"--startup",StringComparison.Ordinal);
+            if(startupRequest&&!WindowsStartup.IsEnabled(Application.ExecutablePath))return;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            using (var installerGuard = new Mutex(false, @"Local\MinioDropLinkInstallBlock"))
             using (var guard = new Mutex(false, @"Local\MinioDropLink-" + WindowsIdentity.GetCurrent().User.Value))
             {
                 bool held;
                 try { held=guard.WaitOne(0); } catch (AbandonedMutexException) { held=true; }
-                if (!held) { MessageBox.Show("MinioDropLink 已在运行。", "MinioDropLink"); return; }
+                if (!held) { if(!startupRequest)MessageBox.Show("MinioDropLink 已在运行。", "MinioDropLink"); return; }
                 try
                 {
                     try { StoragePaths.Sweep(); }
                     catch (Exception) { MessageBox.Show("无法准备私有配置目录，未启动上传。", "MinioDropLink"); return; }
-                    Application.Run(new MainWindow(WorkerIsolation.Install()));
+                    using(var window=new MainWindow(WorkerIsolation.Install()))
+                    {
+                        if(startupRequest)window.PrepareQuietStartup();
+                        Application.Run(window);
+                    }
                 }
                 finally { guard.ReleaseMutex(); }
             }
@@ -84,6 +91,7 @@ namespace MinioDropLink
     {
         readonly TextBox upload=NewBox(), download=NewBox(), access=NewBox(), secret=NewBox(), bucket=NewBox(), prefix=NewBox();
         readonly TextBox templates=new TextBox{Dock=DockStyle.Fill,MaxLength=40,AccessibleName="模板名称"};
+        readonly MiniSelect startupPicker=new MiniSelect("登录时启动");
         readonly MiniSelect themePicker=new MiniSelect("外观主题");
         readonly MiniSelect closeBehavior=new MiniSelect("窗口关闭行为");
         readonly Label status=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft};
@@ -99,6 +107,7 @@ namespace MinioDropLink
         readonly HashSet<string> trustedHttp=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         CancellationTokenSource running;
         TemplateBook state;
+        bool suppressFirstShow;
         bool closePending, explicitExit, writeFault, pickingTemplate, progressVisible;
         bool CanAdd {get{return workerSafe&&!writeFault&&!closePending&&(running==null||!running.IsCancellationRequested);}}
         bool HasTemplate {get{return state!=null&&state.Find(state.SelectedTemplate)!=null;}}
@@ -119,12 +128,12 @@ namespace MinioDropLink
             drop.Click+=(s,e)=>ChooseFiles();
             closeBehavior.SelectionChangeCommitted+=(sender,args)=>SaveCloseBehavior((ClosePreference)closeBehavior.SelectedIndex);
             themePicker.SelectionChangeCommitted+=(sender,args)=>SaveTheme((ThemePreference)themePicker.SelectedIndex);
+            startupPicker.SelectionChangeCommitted+=(sender,args)=>SaveStartup(startupPicker.SelectedIndex==1);
             list.SelectedIndexChanged+=(s,e)=>RefreshControls();
             save.Click+=(s,e)=>SaveTemplate();
             var trayImage=MiniBrand.TrayIcon();tray.Icon=trayImage;
-            var trayMenu=new ContextMenuStrip{ShowImageMargin=false,Font=MiniColors.Font(MiniColors.Body),ForeColor=MiniColors.Ink,
-                BackColor=MiniColors.Card,Renderer=new ToolStripProfessionalRenderer(new MiniMenuPalette())};
-            trayMenu.Items.Add("退出",null,(s,e)=>ExitFromTray());
+            var trayMenu=new MiniTrayMenu();
+            trayMenu.Items.Add(new ToolStripMenuItem("退出",null,(s,e)=>ExitFromTray()){Padding=new Padding(8,5,8,5),AccessibleName="退出 MinioDropLink"});
             tray.ContextMenuStrip=trayMenu;appearanceTrayMenu=trayMenu;
             tray.DoubleClick+=(s,e)=>ShowFromTray();
             FormClosed+=(s,e)=>{tray.Visible=false;tray.Dispose();trayImage.Dispose();trayMenu.Dispose();};
@@ -205,6 +214,34 @@ namespace MinioDropLink
             explicitExit=true;Close();
         }
 
+        internal void PrepareQuietStartup()
+        {
+            suppressFirstShow=true;
+            var windowHandle=Handle;
+            tray.Visible=true;
+        }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            if(value&&suppressFirstShow){suppressFirstShow=false;return;}
+            base.SetVisibleCore(value);
+        }
+
+        void SaveStartup(bool enabled)
+        {
+            try{WindowsStartup.SetEnabled(Application.ExecutablePath,enabled);}
+            catch(Exception){status.Text="未能修改登录启动，请检查当前用户的启动设置。";}
+            RefreshStartup();
+        }
+
+        void RefreshStartup()
+        {
+            string path=Application.ExecutablePath;
+            bool installed=WindowsStartup.IsInstalled(path);
+            startupPicker.Enabled=installed;
+            startupPicker.SelectedIndex=installed?(WindowsStartup.IsEnabled(path)?1:0):2;
+        }
+
         internal void EnterBackground()
         {
             if(Disposing||IsDisposed)return;
@@ -277,7 +314,7 @@ namespace MinioDropLink
 
         void OnDragEnter(object sender,DragEventArgs e)
         {
-            e.Effect=CanAdd&&e.Data!=null&&e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
+            e.Effect=CanAdd&&HasTemplate&&e.Data!=null&&e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;
             drop.Highlight(e.Effect==DragDropEffects.Copy);
         }
         async void AddDrop(object sender,DragEventArgs e)
@@ -317,9 +354,10 @@ namespace MinioDropLink
         void RefreshControls()
         {
             bool idle=running==null&&!writeFault;
-            drop.Enabled=CanAdd;
+            drop.Enabled=CanAdd&&HasTemplate;
             save.Enabled=templates.Enabled=idle;
             closeBehavior.Enabled=themePicker.Enabled=state!=null&&!writeFault;
+            RefreshStartup();
             stop.Enabled=running!=null&&!running.IsCancellationRequested&&!writeFault;
             foreach(var val in new[]{upload,download,bucket,prefix,access,secret})val.Enabled=idle;
             if(running==null){progressVisible=false;activity.Set(false);}

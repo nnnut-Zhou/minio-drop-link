@@ -22,7 +22,13 @@ $templates = Join-Path $root 'src\Templates.cs'
 $miniLook = Join-Path $root 'src\MiniLook.cs'
 $miniWindow = Join-Path $root 'src\MiniWindow.cs'
 $app = Join-Path $out 'MinioDropLink.exe'
-& $csc @common '/target:winexe' ("/out:" + $app) $engine $templates $miniLook $miniWindow (Join-Path $root 'src\MainWindow.cs')
+$brand = Join-Path $root 'src\BrandArt.cs'
+$startup = Join-Path $root 'src\WindowsStartup.cs'
+$icon = Join-Path $out 'MinioDropLink.ico'
+& (Join-Path $PSScriptRoot 'write-icon.ps1') -Output $icon
+$manifest = Join-Path $root 'src\App.manifest'
+$windowsResources = @(("/win32manifest:" + $manifest),("/win32icon:" + $icon))
+& $csc @common @windowsResources '/target:winexe' ("/out:" + $app) $engine $templates $miniLook $miniWindow $brand $startup (Join-Path $root 'src\MainWindow.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 Copy-Item (Join-Path $root 'src\App.config') ($app + '.config') -Force
 if ($Test) {
@@ -30,8 +36,9 @@ if ($Test) {
     $smoke = Join-Path $out 'Smoke.exe'
     & $csc @common '/target:exe' ("/out:" + $mock) (Join-Path $root 'tests\FakeMc.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Fake mc build failed.' }
-    & $csc @common '/target:exe' '/define:TEST' '/main:Smoke' ("/out:" + $smoke) $engine $templates $miniLook $miniWindow (Join-Path $root 'src\MainWindow.cs') (Join-Path $root 'tests\Smoke.cs')
+    & $csc @common @windowsResources '/target:exe' '/define:TEST' '/main:Smoke' ("/out:" + $smoke) $engine $templates $miniLook $miniWindow $brand $startup (Join-Path $root 'src\MainWindow.cs') (Join-Path $root 'tests\Smoke.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Smoke test build failed.' }
+    Copy-Item (Join-Path $root 'src\App.config') ($smoke + '.config') -Force
     & $smoke $mock
     if ($LASTEXITCODE -ne 0) { throw 'Smoke test failed.' }
 }

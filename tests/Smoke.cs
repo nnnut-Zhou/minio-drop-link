@@ -30,6 +30,19 @@ internal static class Smoke
     [STAThread]
     static int Main(string[] args)
     {
+        if(args.Length==3&&args[0]=="--installed-startup")
+        {
+            WindowsStartup.SetEnabled(args[2],args[1]=="on");
+            Check(WindowsStartup.IsEnabled(args[2])==(args[1]=="on"),"unexpected installed startup state");return 0;
+        }
+        if(args.Length==1&&args[0]=="--seed-installer-preferences")
+        {
+            Check(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true","requires a disposable CI account");
+            StoragePaths.TestRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MinioDropLink");
+            var preferences=TemplateStore.Load();preferences.Theme=ThemePreference.Dark;
+            preferences.SaveNamed("测试模板",new Profile("https://local.example.invalid","https://signed.example.invalid","synthetic-key","synthetic-secret","sample-bucket",null));
+            TemplateStore.Save(preferences);return 0;
+        }
         if(args.Length==3&&args[0]=="--worker")
         {
             if(!WorkerIsolation.Install())return 70;
@@ -85,6 +98,12 @@ internal static class Smoke
             a.ShowFromTray();System.Windows.Forms.Application.DoEvents();
             Check(a.Visible&&!a.TrayIsVisible,"tray restore failed");
             a.ExitFromTray();Check(a.IsDisposed,"explicit tray Exit wasn't a real exit");
+        }
+        using(var startup=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            startup.PrepareQuietStartup();startup.Show();System.Windows.Forms.Application.DoEvents();
+            Check(!startup.Visible&&startup.TrayIsVisible&&startup.TaskCount==0,"login startup must stay in tray and not recreate a queue");
+            startup.ExitFromTray();
         }
         using(var b=new MainWindow(true,()=>{prompts++;return ClosePreference.Background;}))
         {
@@ -162,7 +181,7 @@ internal static class Smoke
         {
             first.Show();PumpMini();
             Check(!first.TestDark&&TemplateStore.Load().Theme==ThemePreference.System,"legacy theme must follow the system");
-            Check(first.TestIconOnly&&!first.TestQueueVisible&&first.TestDestination=="设置上传目标","first launch was not clear or compact");
+            Check(first.TestSetupOnly&&!first.TestQueueVisible,"first launch was not clear or compact");
             CaptureMini(first,Path.Combine(output,"13-mini-first-run.png"));
             first.TestOpenUpload();PumpMini();Check(first.TestSettingsVisible,"first upload did not lead to settings");
             systemDark=true;first.TestThemeBroadcast();PumpMini();Check(first.TestDark,"system appearance notification did not switch the palette");
@@ -183,6 +202,9 @@ internal static class Smoke
             Check(window.TestAlignedMain(),"main cards/actions lost their shared grid");
             Console.WriteLine(window.TestLayoutDescription);
             CaptureMini(window,Path.Combine(output,"01-mini-home.png"));
+            MiniMotion.TestAnimate=false;window.TestCloseHover(true);PumpMini();
+            CaptureMini(window,Path.Combine(output,"26-close-red-hover.png"));
+            window.TestCloseHover(false);MiniMotion.TestAnimate=null;
             window.TestDropHighlight(true);PumpMini();
             CaptureMini(window,Path.Combine(output,"07-mini-drag-hover.png"));
             window.TestDropHighlight(false);PumpMini();
@@ -202,6 +224,12 @@ internal static class Smoke
             Console.WriteLine("PASS: "+motion.Count+" native settings animation ticks, "+milliseconds+" ms (without screenshot interference).");
             Check(window.TestSettingsVisible,"settings panel did not fully open");
             Check(window.TestAlignedDrawer(),"settings inputs/actions lost their shared grid");
+            Check(window.TestFieldInset,"native edit is not centered or overruns its frame");
+            window.TestFocusEdit();PumpMini();
+            string caret=window.TestCaretEvidence();
+            Console.WriteLine(caret);
+            Check(!caret.StartsWith("FAIL:"),"native caret did not fit its input row");
+            CaptureMini(window,Path.Combine(output,"27-settings-caret.png"));
             CaptureMini(window,Path.Combine(output,"02-mini-settings.png"));
             MiniMotion.TestAnimate=false;
             window.TestToggleSettings(false);
@@ -228,25 +256,77 @@ internal static class Smoke
             var closeImage=Path.Combine(output,"06-mini-close.png");
             window.PreviewCloseDialog(dialog=>CaptureMini(dialog,closeImage));
             Check(File.Exists(closeImage),"native first-close dialog was not captured");
+            VerifyTrayMenu(window,output,"light",100);
         }
-        foreach(float scale in new[]{1.25f,1.5f})
+        foreach(float scale in new[]{1.25f,1.5f,2f})
         {
             using(var scaled=new MainWindow(true,()=>ClosePreference.Exit))
             {
-                scaled.Scale(new System.Drawing.SizeF(scale,scale));scaled.Show();PumpMini();
+                scaled.TestVirtualDpi=(int)(96*scale);scaled.Scale(new System.Drawing.SizeF(scale,scale));scaled.Show();PumpMini();
                 Console.WriteLine("Simulated scale "+scale+": "+scaled.TestLayoutDescription);
                 Check(scaled.TestAlignedMain(),"main grid did not survive "+scale+"x simulated layout scale");
-                CaptureMini(scaled,Path.Combine(output,scale<1.4f?"10-mini-125-home.png":"11-mini-150-home.png"));
+                CaptureMini(scaled,Path.Combine(output,scale<1.4f?"10-mini-125-home.png":scale<1.7f?"11-mini-150-home.png":"29-mini-200-home.png"));
                 MiniMotion.TestAnimate=false;scaled.TestToggleSettings(true);PumpMini();
                 Check(scaled.TestAlignedDrawer(),"settings grid did not survive "+scale+"x simulated layout scale");
-                CaptureMini(scaled,Path.Combine(output,scale<1.4f?"08-mini-125-layout.png":"09-mini-150-layout.png"));
+                CaptureMini(scaled,Path.Combine(output,scale<1.4f?"08-mini-125-layout.png":scale<1.7f?"09-mini-150-layout.png":"30-mini-200-settings.png"));
+                if(scale==2f)Check(scaled.TestFieldInset,"native edit overruns its field at simulated 200%");
                 MiniMotion.TestAnimate=null;
             }
         }
+        var leftMonitor=new System.Drawing.Rectangle(-1200,60,780,360);
+        var clamped=MainWindow.FitInWorkArea(new System.Drawing.Rectangle(-600,300,60,100),leftMonitor,new System.Drawing.Size(896,1104));
+        Check(leftMonitor.Contains(clamped)&&clamped.Height==leftMonitor.Height&&clamped.Width==leftMonitor.Width,"negative-origin monitor work-area clamp failed");
+        using(var small=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            small.TestWorkArea=new System.Drawing.Rectangle(30,40,772,370);
+            small.Show();PumpMini();MiniMotion.TestAnimate=false;small.TestToggleSettings(true);PumpMini();
+            Check(small.TestWorkArea.Value.Contains(small.Bounds),"settings crossed the constrained work area");
+            CaptureMini(small,Path.Combine(output,"24-small-work-area.png"));
+            Check(small.TestScrollSave(),"settings Save not reachable in constrained window");
+            CaptureMini(small,Path.Combine(output,"25-small-work-area-save.png"));
+            MiniMotion.TestAnimate=null;
+        }
+        VerifyResponsiveQueue(temp,output);
         VerifyDark(temp,output);
+        foreach(var theme in new[]{ThemePreference.Light,ThemePreference.Dark})
+        foreach(int scale in new[]{125,150})
+        using(var trayWindow=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            trayWindow.Show();trayWindow.TestTheme(theme);PumpMini();
+            VerifyTrayMenu(trayWindow,output,theme==ThemePreference.Dark?"dark":"light",scale);
+        }
+        using(var trayWindow=new MainWindow(true,()=>ClosePreference.Background))
+        {
+            trayWindow.Show();PumpMini();trayWindow.TestShowTrayContext();PumpMini();
+            trayWindow.TestTrayContext.TestKey(System.Windows.Forms.Keys.Down);
+            Check(trayWindow.TestTrayContext.Items[0].Selected,"Down did not select the native Exit row");
+            trayWindow.TestTrayContext.TestKey(System.Windows.Forms.Keys.Enter);PumpMini();
+            Check(trayWindow.IsDisposed,"Enter on the tray menu did not really exit");
+            Console.WriteLine("PASS: native tray menu Down, Escape and Enter navigation.");
+        }
         MainWindow.TestSystemDark=null;
-        Console.WriteLine("PASS: aligned peer controls and surfaces, long filenames and multi-row queue, retry/close dialog, 125% and 150% simulated layout scale.");
+        Console.WriteLine("PASS: aligned peer controls and surfaces, long filenames and multi-row queue, retry/close dialog, 125%, 150% and 200% simulated layout scale.");
         Console.WriteLine("PASS: compact real WinForms layout, target summary, settings drawer open/close and rendered upload/success states (synthetic job).");
+    }
+
+    static void VerifyResponsiveQueue(string temp,string output)
+    {
+        var sample=NewFixture(Path.Combine(temp,"队列按钮缩放验证.bin"),16384);
+        using(var window=new MainWindow(true,()=>ClosePreference.Exit))
+        {
+            window.Show();PumpMini();
+            window.PreviewUpload(sample);PumpMini();
+            Check(window.TestQueueActionGeometry(false),"active row must not expose a copy/retry hit target");
+            window.PreviewSuccess();PumpMini();
+            foreach(int dpi in new[]{96,120,144,192,96})
+            {
+                window.TestPreviewDpi(dpi);PumpMini();
+                Check(window.TestQueueActionGeometry(true),"copy icon hit area drifted after layout scale "+dpi);
+            }
+            window.PreviewProblem();PumpMini();
+            Check(window.TestQueueActionGeometry(true)&&window.TestRowRetry,"retry must use the same hit target");
+        }
+        Console.WriteLine("PASS: existing queue keeps native row heights and exact copy/retry hit areas during simulated 100/125/150/200/100% layout changes.");
     }
 
     static void VerifyDark(string temp,string output)
@@ -277,10 +357,11 @@ internal static class Smoke
             var dialogPath=Path.Combine(output,"21-dark-close.png");
             window.PreviewCloseDialog(dialog=>CaptureMini(dialog,dialogPath));
             Check(File.Exists(dialogPath),"dark confirmation dialog was not rendered");
+            VerifyTrayMenu(window,output,"dark",100);
         }
         using(var reopened=new MainWindow(true,()=>ClosePreference.Exit))
         {
-            reopened.Scale(new System.Drawing.SizeF(1.5f,1.5f));reopened.Show();PumpMini();
+            reopened.TestVirtualDpi=144;reopened.Scale(new System.Drawing.SizeF(1.5f,1.5f));reopened.Show();PumpMini();
             Check(reopened.TestDark&&reopened.TestAlignedMain(),"persisted dark or simulated 150% scaling failed");
             CaptureMini(reopened,Path.Combine(output,"22-dark-150-home.png"));
             MiniMotion.TestAnimate=false;reopened.TestToggleSettings(true);PumpMini();
@@ -294,17 +375,99 @@ internal static class Smoke
         Console.WriteLine("PASS: persisted System/Light/Dark, simulated Windows theme notification, native dark states, and aligned 150% layout.");
     }
 
+    static void VerifyTrayMenu(MainWindow window,string output,string theme,int scale)
+    {
+        var menu=window.TestTrayContext;
+        var current=menu.Renderer;
+        var palette=MiniColors.Current;
+        if(scale!=100)
+        {
+            // This changes the actual native menu font and raster size, not the monitor DPI.
+            menu.Font=MiniColors.Font(MiniColors.Body*scale/100f);
+        }
+        System.Windows.Forms.Cursor.Position=window.PointToScreen(new System.Drawing.Point(0,0));
+        menu.MinimumSize=new System.Drawing.Size(116,0);
+        menu.Renderer=new System.Windows.Forms.ToolStripProfessionalRenderer(new MiniMenuPalette());
+        window.TestShowTrayContext();PumpMini();
+        Check(menu.Visible&&menu.Items.Count==1&&menu.Items[0].Text=="退出","unexpected app-owned tray menu");
+        var name="tray-"+theme+"-"+scale;
+        CaptureTrayInk(menu,output,name+"-before",palette.Ink,palette.Card,false);
+        menu.Close();
+        menu.MinimumSize=System.Drawing.Size.Empty;
+        menu.Renderer=current;
+        window.TestShowTrayContext();PumpMini();
+        CaptureTrayInk(menu,output,name+"-after",palette.Ink,palette.Card,true);
+        menu.TestKey(System.Windows.Forms.Keys.Down);PumpMini();
+        Check(menu.Items[0].Selected,"keyboard Down did not focus the real Exit item");
+        CaptureTrayInk(menu,output,name+"-keyboard",palette.Ink,palette.Mint,true);
+        menu.TestKey(System.Windows.Forms.Keys.Escape);PumpMini();
+        Check(!menu.Visible&&!window.IsDisposed,"Escape must close only the native menu");
+        window.TestShowTrayContext();PumpMini();
+        var row=menu.Items[0].Bounds;
+        System.Windows.Forms.Cursor.Position=menu.PointToScreen(new System.Drawing.Point(row.Left+row.Width/2,row.Top+row.Height/2));
+        PumpMini();
+        Check(menu.Items[0].Selected,"cursor hover did not highlight the real Exit item");
+        CaptureTrayInk(menu,output,name+"-hover",palette.Ink,palette.Mint,true);
+        menu.Close();PumpMini();
+    }
+
+    static int ColorDistance(System.Drawing.Color a,System.Drawing.Color b)
+    {
+        return Math.Abs(a.R-b.R)+Math.Abs(a.G-b.G)+Math.Abs(a.B-b.B);
+    }
+
+    static void CaptureTrayInk(MiniTrayMenu menu,string output,string name,System.Drawing.Color ink,System.Drawing.Color background,bool centered)
+    {
+        using(var bitmap=new System.Drawing.Bitmap(menu.Width,menu.Height))
+        {
+            var row=menu.Items[0].Bounds;
+            bool desktop=false;
+            try
+            {
+                using(var g=System.Drawing.Graphics.FromImage(bitmap))
+                    g.CopyFromScreen(menu.PointToScreen(System.Drawing.Point.Empty),System.Drawing.Point.Empty,bitmap.Size);
+                desktop=ColorDistance(bitmap.GetPixel(row.Left+row.Width/2,row.Top+row.Height/2),background)<=36;
+            }
+            catch(System.ComponentModel.Win32Exception){}
+            if(!desktop)menu.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,bitmap.Width,bitmap.Height));
+            int top=bitmap.Height,bottom=-1;
+            int tolerance=ColorDistance(ink,background)*45/100;
+            for(int y=Math.Max(2,row.Top);y<Math.Min(bitmap.Height-2,row.Bottom);y++)
+            for(int x=Math.Max(5,row.Left+3);x<Math.Min(bitmap.Width-2,row.Left+row.Width/2);x++)
+            {
+                if(ColorDistance(bitmap.GetPixel(x,y),ink)>tolerance)continue;
+                top=Math.Min(top,y);bottom=Math.Max(bottom,y);
+            }
+            Check(bottom-top>=7,"could not isolate visible Exit glyphs in "+name);
+            int above=top,below=bitmap.Height-1-bottom;
+            int rowAbove=top-row.Top,rowBelow=row.Bottom-1-bottom;
+            Console.WriteLine("{0}: {1} pixels above/below popup text {2}/{3}; row {4}/{5}; ink y={6}..{7}",
+                name,desktop?"screen":"native paint",above,below,rowAbove,rowBelow,top,bottom);
+            bitmap.Save(Path.Combine(output,name+".png"),System.Drawing.Imaging.ImageFormat.Png);
+            if(centered&&background==MiniColors.Current.Mint)
+            {
+                int y=row.Top+row.Height/2;
+                int left=Enumerable.Range(0,bitmap.Width).First(x=>ColorDistance(bitmap.GetPixel(x,y),background)<=14);
+                int right=bitmap.Width-1-Enumerable.Range(0,bitmap.Width).Last(x=>ColorDistance(bitmap.GetPixel(x,y),background)<=14);
+                Console.WriteLine("{0}: highlight pixels from left/right edge {1}/{2}",name,left,right);
+                Check(Math.Abs(left-right)<=3,"highlight does not span the full tray item: "+name);
+            }
+            Check(!centered||(Math.Abs(above-below)<=2&&Math.Abs(rowAbove-rowBelow)<=2),
+                "visible tray glyphs are not vertically centered: "+name);
+        }
+    }
+
     static void PumpMini()
     {
         var t=Stopwatch.StartNew();
         while(t.ElapsedMilliseconds<410){System.Windows.Forms.Application.DoEvents();Thread.Sleep(12);}
     }
-    static void CaptureMini(System.Windows.Forms.Form window,string path,System.Windows.Forms.Form floating=null)
+    static void CaptureMini(System.Windows.Forms.Control window,string path,System.Windows.Forms.Form floating=null)
     {
         using(var bitmap=new System.Drawing.Bitmap(window.Width,window.Height))
         {
             window.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,bitmap.Width,bitmap.Height));
-            Check(bitmap.GetPixel(16,16).ToArgb()!=0,"window bitmap was empty");
+            Check(bitmap.GetPixel(Math.Min(16,bitmap.Width-1),Math.Min(16,bitmap.Height-1)).ToArgb()!=0,"window bitmap was empty");
             if(floating!=null)
             {
                 var point=window.PointToClient(floating.Location);
