@@ -10,7 +10,7 @@ import './style.css';
 const strings={system:'跟随系统',light:'浅色',dark:'暗色',ask:'询问',exit:'退出软件',background:'转入后台',off:'关闭',on:'开启',na:'仅安装版支持'};
 const initial={selectedTemplate:null,templates:[],closeBehavior:'ask',theme:'system',installed:false,startup:false,glass:false};
 const empty={name:'',upload:'',download:'',access:'',secret:'',bucket:'',prefix:'',expiry:''};
-const expiryOptions=[{value:'',label:'默认(7天)'},...Array.from({length:7},(_,i)=>({value:String(i+1)+'d',label:String(i+1)+' 天'}))];
+const expiryOptions=[{value:'',label:'默认（7 天）'},...Array.from({length:7},(_,i)=>({value:String(i+1)+'d',label:String(i+1)+' 天'}))];
 function displayedExpiry(raw){
   if(!raw)return '';
   const text=String(raw).toLowerCase();
@@ -318,7 +318,7 @@ function App(){
         if(seen.has(u)){seconds=Infinity;break;}
         seen.add(u);seconds+=Number(n)*units[u];
       }
-      if(!format.test(expiry)||seconds<1||seconds>604800)errors.expiry='填写 1 秒到 7 天，例如 30m、2h 或 1d。';
+      if(!format.test(expiry)||seconds<1||seconds>604800)errors.expiry='请选择一个可用的有效期。';
     }
     const bucket=raw('bucket');
     if(!/^[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9]$/.test(bucket)||bucket.includes('..')||/^\d+(\.\d+){3}$/.test(bucket))errors.bucket='Bucket 需用小写字母、数字、点或连字符。';
@@ -365,11 +365,10 @@ function App(){
        <span>过期策略</span>
        <div className="field-control">
          <Choice label="过期策略" value={expiryShown} options={validExpiryOptions} change={v=>setEdit(e=>({...e,expiry:v}))}/>
-         <small className="field-hint">预签名最多 7 天，不支持按月。</small>
          {fieldErrors.expiry&&<p className="field-issue">{fieldErrors.expiry}</p>}
        </div>
      </div>
-     <label className="field"><span>点击 × 时</span><Choice label="关闭行为" value={prefs.closeBehavior} options={['ask','exit','background'].map(v=>({value:v,label:strings[v]}))} change={v=>execute('set_close',apply,{value:v})}/></label>
+     <label className="field"><span>关闭界面时</span><Choice label="关闭界面时" value={prefs.closeBehavior} options={['ask','exit','background'].map(v=>({value:v,label:strings[v]}))} change={v=>execute('set_close',apply,{value:v})}/></label>
      <label className="field"><span>外观</span><Choice label="外观" value={prefs.theme} options={['system','light','dark'].map(v=>({value:v,label:strings[v]}))} change={v=>execute('set_theme',apply,{value:v})}/></label>
      <label className="field"><span>登录时启动</span><Choice label="登录时启动" disabled={!prefs.installed} value={!prefs.installed?'na':prefs.startup?'on':'off'} options={(prefs.installed?['off','on']:['na']).map(v=>({value:v,label:strings[v]}))} change={v=>execute('set_startup',apply,{value:v==='on'})}/></label>
      <footer className="settings-footer">
@@ -426,8 +425,8 @@ function App(){
        </div>
      </section>
    </div>}
-   {prompt&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)dismissPrompt();}}><div className="modal" ref={modal} role="dialog" aria-modal="true" aria-label={prompt==='http'?'确认 HTTP 上传':'点击关闭时'}>
-      <strong>{prompt==='http'?'这个上传地址使用 HTTP':'关闭窗口时怎么处理？'}</strong>
+   {prompt&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)dismissPrompt();}}><div className="modal" ref={modal} role="dialog" aria-modal="true" aria-label={prompt==='http'?'确认 HTTP 上传':'关闭界面时'}>
+      <strong>{prompt==='http'?'这个上传地址使用 HTTP':'关闭界面时'}</strong>
       <p>{prompt==='http'?'只有在可信且获准的网络中才应继续。':'转入后台会继续当前上传；退出会停止上传。'}</p>
       <div>{prompt==='http'?<><button autoFocus onClick={dismissPrompt}>取消</button><button className="primary" onClick={()=>{setPrompt('');execute('resolve_http',null,{allow:true});}}>继续上传</button></>:<><button autoFocus onClick={()=>setPrompt('')}>取消</button><button onClick={()=>{setPrompt('');execute('resolve_close',null,{value:'exit'});}}>退出软件</button><button className="primary" onClick={()=>{setPrompt('');execute('resolve_close',null,{value:'background'});}}>转入后台</button></>}</div>
    </div></div>}

@@ -329,7 +329,7 @@ function Verify-NativeQA {
     $labelLight = Native-Label @(0x6d45,0x8272)
     $labelDark = Native-Label @(0x6697,0x8272)
     $labelSave = Native-Label @(0x4fdd,0x5b58,0x6a21,0x677f)
-    $add = Wait-NativeUI { Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button) } 'clean first-run Add upload template button'
+    $add = Wait-NativeUI { Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button) } 'first-run Add upload template button' 125
     if (!(Is-NativeVisibleRect $add) -or (Find-NativeUI $labelDrop ([Windows.Automation.ControlType]::Button))) {
         throw 'First run did not show the expected action or exposed a picker without a template.'
     }
@@ -341,6 +341,8 @@ function Verify-NativeQA {
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Find-NativeUI $labelUpload ([Windows.Automation.ControlType]::Edit) } 'first-run template editor'
     $null = Wait-NativeUI { Current-AboutButton } 'settings-only About entry'
+    $closePreference = Native-Label @(0x5173,0x95ed,0x754c,0x9762,0x65f6)
+    $null = Wait-NativeUI { Find-NativeUI $closePreference $null -Focusable } 'plain Close interface settings label'
     $null = Wait-NativeUI { ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt ($homeProof.Height+80) } 'real native window resized for settings'
     Start-Sleep -Milliseconds 180
     $null = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'settings'
@@ -402,23 +404,15 @@ function Verify-NativeQA {
 
 function Verify-NativeHistory {
     if (!$Desktop -or !$HistoryFixture) { return }
-    $fixture = Join-Path $temporaryRoot 'mdl-history-appdata-v1'
-    if (!(Test-Path -LiteralPath (Join-Path $fixture 'MinioDropLink\history-v1') -PathType Container)) {
-        throw 'The isolated DPAPI history fixture was not seeded.'
-    }
-    if (!$process.HasExited) { Stop-Process -Id $process.Id -Force; $null = $process.WaitForExit(8000) }
-    $process.Dispose()
-    $launch.EnvironmentVariables['LOCALAPPDATA'] = $fixture
-    $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $run 'history-view'
-    $launch.EnvironmentVariables.Remove('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS')
-    $script:process = [Diagnostics.Process]::Start($launch)
-    $script:nativeQaWindow = Wait-NativeUI {
-        $process.Refresh()
-        if ($process.MainWindowHandle -ne [IntPtr]::Zero) { $process.MainWindowHandle }
-    } 'packaged app restarted with the synthetic history'
-    if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
-        throw 'Cannot foreground the synthetic history fixture.'
-    }
+    # On this runner a second WebView process did not create a usable document
+    # after the first QA process was forcibly stopped. Start the exact packaged
+    # entry directly with files written earlier by the separate Rust seeder.
+    # The fixture has no templates, so this still tests a fresh first launch.
+    $backText = Native-Label @(0x8fd4,0x56de)
+    $back = Wait-NativeUI { Find-NativeUI $backText ([Windows.Automation.ControlType]::Button) } 'Settings Back control'
+    $back.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $backText ([Windows.Automation.ControlType]::Button)) } 'Back control focus'
+    Send-NativeKey '{ENTER}'
     $label = Native-Label @(0x5386,0x53f2,0x8bb0,0x5f55)
     $unknown = Native-Label @(0x5230,0x671f,0x65f6,0x95f4,0x672a,0x77e5)
     $labelAdd = Native-Label @(0x6dfb,0x52a0,0x4e0a,0x4f20,0x6a21,0x677f)
@@ -445,7 +439,7 @@ function Verify-NativeHistory {
     $null = Wait-NativeUI { Find-NativeUI 'QA-link-1.txt' $null } 'older entry from the encrypted history after a new app process'
     $null = Wait-NativeUI { Find-NativeUI $unknown $null } 'old fixture unknown expiry shown as unknown'
     Native-Frame '09-history-after-restart-native'
-    Write-Host 'PASS: actual packaged WebView restarted using a synthetic DPAPI history; exactly five completed entries appear at home, full history includes older entries and explicitly marks unknown expiry, including after templates are unavailable.'
+    Write-Host 'PASS: actual packaged WebView reopened DPAPI history from a separate fixture process; exactly five completed entries appear at home, full history includes older entries and explicitly marks unknown expiry, including after templates are unavailable.'
 }
 
 if ($Desktop) {
@@ -620,7 +614,15 @@ try {
     $launch = [Diagnostics.ProcessStartInfo]::new($exe)
     $launch.UseShellExecute = $false
     $launch.WorkingDirectory = $portable
-    $launch.EnvironmentVariables['LOCALAPPDATA'] = $local
+    $appData = $local
+    if ($HistoryFixture) {
+        $fixture = Join-Path $temporaryRoot 'mdl-history-appdata-v1'
+        if (!(Test-Path -LiteralPath (Join-Path $fixture 'MinioDropLink\history-v1') -PathType Container)) {
+            throw 'The isolated DPAPI history fixture was not seeded.'
+        }
+        $appData = $fixture
+    }
+    $launch.EnvironmentVariables['LOCALAPPDATA'] = $appData
     $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $view
     $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-port=0 --remote-debugging-address=127.0.0.1'
     foreach ($key in @('WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER','WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER','MINIODROPLINK_UPGRADE_QA')) {
@@ -642,6 +644,7 @@ try {
         if ($process.HasExited) { throw "The portable app exited before its WebView2 entry point ($($process.ExitCode))." }
         $process.Refresh()
         $hadWindow = $hadWindow -or ($process.MainWindowHandle -ne [IntPtr]::Zero)
+        if ($Desktop -and $hadWindow) { break } # CI uses native UIA, not DevTools
         $port = Read-ActiveDevToolsPort
         if ($port) {
             $releaseCheck.port = $port

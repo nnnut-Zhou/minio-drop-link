@@ -463,4 +463,3 @@ button:focus-visible, input:focus-visible {
 .history-pagination { display:flex; align-items:center; justify-content:center; gap:7px; }
 
 
-.field-hint { display:block; margin-top:3px; color:var(--muted); font-size:11px; }
