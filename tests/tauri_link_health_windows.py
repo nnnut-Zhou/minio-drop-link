@@ -130,7 +130,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disposable-runner", action="store_true", required=True)
-    parser.parse_args()
+    parser.add_argument("--check-untrusted-only", action="store_true", help="Do not change any Windows trust store.")
+    args = parser.parse_args()
     if os.name != "nt" or os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("Run only on a disposable GitHub-hosted Windows runner.")
     openssl = shutil.which("openssl.exe")
@@ -141,8 +142,8 @@ def main():
             program_files / "Git/usr/bin/openssl.exe",
         ] if candidate.is_file()), None)
     certutil = Path(os.environ["SystemRoot"]) / "System32" / "certutil.exe"
-    if not openssl or not certutil.is_file():
-        raise SystemExit("Windows host must provide openssl.exe and certutil.exe.")
+    if not openssl or (not args.check_untrusted_only and not certutil.is_file()):
+        raise SystemExit("Windows host does not provide the required synthetic TLS fixture tools.")
     repo = Path(__file__).resolve().parents[1]
     cargo = [
         "cargo", "test", "--release", "--features", "custom-protocol", "--locked",
@@ -172,19 +173,24 @@ def main():
                 check("untrusted")
                 if fixture.requests():
                     raise RuntimeError("An untrusted fixture received an HTTP request.")
-                # Mark the trust scope before add: cleanup runs even after a partial add.
-                try:
-                    run_quiet([str(certutil), "-f", "-user", "-addstore", "Root", str(ca)])
-                    check("trusted")
-                    expected = [(PARTIAL, ("bytes=0-0",), False), (REDIRECT, ("bytes=0-0",), False)]
-                    if fixture.requests() != expected:
-                        raise RuntimeError("Unexpected raw request, range, private header, or redirect follow.")
-                finally:
-                    run_quiet([str(certutil), "-f", "-user", "-delstore", "Root", fingerprint])
+                if not args.check_untrusted_only:
+                    # This opt-in path can require Windows confirmation. The hosted
+                    # CI default verifies rejection without touching trust stores.
+                    try:
+                        run_quiet([str(certutil), "-f", "-user", "-addstore", "Root", str(ca)])
+                        check("trusted")
+                        expected = [(PARTIAL, ("bytes=0-0",), False), (REDIRECT, ("bytes=0-0",), False)]
+                        if fixture.requests() != expected:
+                            raise RuntimeError("Unexpected raw request, range, private header, or redirect follow.")
+                    finally:
+                        run_quiet([str(certutil), "-f", "-user", "-delstore", "Root", fingerprint])
             finally:
                 fixture.shutdown()
                 server.join(5)
-    print("WinHTTP loopback: untrusted TLS refused; exact HTTPS byte range and 302 non-follow verified.")
+    if args.check_untrusted_only:
+        print("PASS: Windows WinHTTP refused a locally untrusted HTTPS certificate; zero HTTP requests and no trust-store changes.")
+    else:
+        print("PASS: WinHTTP refused untrusted TLS, preserved the exact HTTPS byte range and did not follow the 302.")
 
 
 if __name__ == "__main__":
