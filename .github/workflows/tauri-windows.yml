@@ -38,6 +38,8 @@ jobs:
           }
           cargo test --release --features custom-protocol --locked --manifest-path $manifest --bins
           if ($LASTEXITCODE -ne 0) { throw 'Native Rust tests failed' }
+          cargo test --release --features custom-protocol --locked --manifest-path $manifest --bin MinioDropLink history::tests::seed_windows_ui_fixture -- --exact --ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $env:RUNNER_TEMP 'mdl-history-appdata-v1/MinioDropLink/history-v1') -PathType Container)) { throw 'Synthetic history did not seed' }
           cargo build --features custom-protocol --locked --manifest-path $manifest --release
           if ($LASTEXITCODE -ne 0) { throw 'Release compilation failed' }
       - name: Stage exact Rust dependency resolution temporarily
@@ -78,7 +80,7 @@ jobs:
         shell: powershell
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
-          ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots') -Desktop
+          ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots') -Desktop -HistoryFixture
       - name: Sample desktop launch and idle process-tree sizes
         if: github.ref == 'refs/heads/feature/tauri-desktop-rework'
         continue-on-error: true

@@ -5,6 +5,10 @@
 mod engine;
 #[cfg(windows)]
 mod settings;
+#[cfg(windows)]
+mod link_health;
+#[cfg(windows)]
+mod history;
 #[cfg(any(windows, test))]
 mod outline;
 
@@ -15,9 +19,10 @@ fn main() {
 
 #[cfg(windows)]
 mod app {
-use super::{engine,settings};
+use super::{engine,history,link_health,settings};
 use std::path::PathBuf;
-use std::sync::{Arc,Mutex};
+use std::sync::{Arc,Mutex,OnceLock};
+use std::time::{SystemTime,UNIX_EPOCH};
 use super::outline::windows::Outline;
 use tauri::{
     AppHandle, DragDropEvent, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
@@ -46,6 +51,8 @@ struct AppState {
     pending:Mutex<Option<(Vec<PathBuf>,engine::Profile)>>,
     restore_lock:Mutex<()>,
     runtime:Mutex<Runtime>,
+    history:Arc<OnceLock<Answer<history::History>>>,
+    history_root:PathBuf,
 }
 struct Runtime { glass:bool, dimensions:(bool,usize,bool,bool,bool),  }
 #[derive(serde::Serialize)]
@@ -106,7 +113,7 @@ fn fit(window:&WebviewWindow,(settings,count,busy,configured,problem):(bool,usiz
     let Some(m)=monitor else{return Ok(());};let area=m.work_area();let scale=m.scale_factor();
     let scaled=|n:i32| (n as f64*scale).round() as i32;
     let inset=scaled(7);
-    let want=if settings{620}else{(if configured{177}else{145})+37*count.min(3) as i32+(if busy{43}else{0})+(if problem{42}else{0})};
+    let want=if settings{654}else{(if configured{177}else{145})+49*count.min(5) as i32+(if busy{43}else{0})+(if problem{42}else{0})};
     let w=scaled(430).min((area.size.width as i32-2*inset).max(1));
     let h=scaled(want).min((area.size.height as i32-2*inset).max(1));
     let pos=window.outer_position().map_err(|_|"无法定位窗口")?;
@@ -154,7 +161,7 @@ struct AboutInfo { name:String, version:String }
 fn profile(s:&AppState)->Answer<Option<engine::Profile>>{
     let p=s.preferences.lock().map_err(|_|"设置暂不可用")?;
     let p=p.as_ref().map_err(Clone::clone)?;
-    Ok(p.active_profile().map(|q|engine::Profile{upload:q.upload.clone(),download:q.download.clone(),access:q.access.clone(),secret:q.secret.clone(),bucket:q.bucket.clone(),prefix:q.prefix.clone()}))
+    Ok(p.active_profile().map(|q|engine::Profile{upload:q.upload.clone(),download:q.download.clone(),access:q.access.clone(),secret:q.secret.clone(),bucket:q.bucket.clone(),prefix:q.prefix.clone(),expiry:q.expiry.clone(),template_name:p.selected_template.clone()}))
 }
 fn enqueue(s:&AppState,paths:Vec<PathBuf>)->Answer<&'static str>{
     if paths.is_empty(){return Ok("empty");}
@@ -184,6 +191,89 @@ fn enqueue(s:&AppState,paths:Vec<PathBuf>)->Answer<&'static str>{
 }
 #[tauri::command] fn queue_state(s:State<'_,AppState>)->engine::Snapshot{s.engine.snapshot()}
 #[tauri::command] fn stop_queue(s:State<'_,AppState>){s.engine.stop();}
+fn unix(t:SystemTime)->Option<i64>{
+    i64::try_from(t.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()
+}
+fn unix_now()->Answer<i64>{unix(SystemTime::now()).ok_or_else(||"无法读取本机时间。".into())}
+fn history_open<'a>(store:&'a OnceLock<Answer<history::History>>,root:&std::path::Path)->Answer<&'a history::History>{
+    store.get_or_init(||history::History::open(root)).as_ref().map_err(Clone::clone)
+}
+fn history_in(s:&AppState)->Answer<&history::History>{history_open(&s.history,&s.history_root)}
+fn archive_link(h:&history::History,complete:engine::CompletedLink)->Answer<()>{
+    let time=unix_now()?;
+    let expiry=unix(complete.expires_at);
+    h.record_success(history::CompletedLink{
+        id:complete.id,file_name:complete.filename,
+        template_name:complete.template_name.unwrap_or_else(||"未命名模板".into()),
+        url:complete.signed_url,completed_at:time,expires_at:expiry,
+        target:history::Target{upload:Some(complete.upload),download:complete.download,bucket:complete.bucket,
+            prefix:complete.prefix,object_key:complete.object_key},
+    })
+}
+#[tauri::command] async fn history_recent(app:AppHandle)->Answer<Vec<history::RecordView>> {
+    tauri::async_runtime::spawn_blocking(move|| {
+        history_in(app.state::<AppState>().inner())?.recent(unix_now()?)
+    }).await.map_err(|_|"无法读取历史记录".to_owned())?
+}
+#[tauri::command] async fn history_list(app:AppHandle,query:history::HistoryQuery)->Answer<history::HistoryPage> {
+    tauri::async_runtime::spawn_blocking(move|| {
+        history_in(app.state::<AppState>().inner())?.list(query,unix_now()?)
+    }).await.map_err(|_|"无法读取历史记录".to_owned())?
+}
+#[tauri::command] async fn history_copy(app:AppHandle,id:String)->Answer<()>{
+    tauri::async_runtime::spawn_blocking(move|| {
+        copy(history_in(app.state::<AppState>().inner())?.copyable_url(&id,unix_now()?)?)
+    }).await.map_err(|_|"无法复制历史链接".to_owned())?
+}
+#[tauri::command] async fn history_check(app:AppHandle,id:String)->Answer<link_health::LinkCheck>{
+    tauri::async_runtime::spawn_blocking(move|| {
+        let s=app.state::<AppState>();
+        let h=history_in(s.inner())?;
+        let target=h.target(&id)?;
+        let value=zeroize::Zeroizing::new(h.inspect_url(&id)?);
+        let result=link_health::check(&value,&target.download,&target.bucket,&target.prefix,Some(&target.object_key),true)
+            .map_err(|e|match e {
+                link_health::LinkInputError::ObjectMismatch=>"这种对象路径不适合安全地联网验证，仍可在记录中查看到期时间。".to_owned(),
+                other=>other.to_string(),
+            })?;
+        use link_health::ProbeStatus::*;
+        let status=match result.probe.status {
+            PartialContent=>Some(history::CheckStatus::Available),
+            NotFound=>Some(history::CheckStatus::Missing),
+            NotRequested|SkippedOutsideTimeWindow|UnsupportedSignedHeaders=>None,
+            _=>Some(history::CheckStatus::Unknown)
+        };
+        if let Some(status)=status {
+            // Failure to persist a result never falsifies the live probe already returned.
+            if h.record_check(&id,history::Check{status,checked_at:unix_now()?}).is_ok(){let _=app.emit("mdl://history",());}
+        }
+        Ok(result)
+    }).await.map_err(|_|"无法完成历史链接检查".to_owned())?
+}
+#[tauri::command] async fn check_link(app:AppHandle,template:String,link:String,probe:bool)->Answer<link_health::LinkCheck> {
+    tauri::async_runtime::spawn_blocking(move|| {
+        let link=zeroize::Zeroizing::new(link);
+        let s=app.state::<AppState>();
+        let (endpoint,bucket,prefix)={
+            let store=s.preferences.lock().map_err(|_|"设置暂不可用")?;
+            let p=store.as_ref().map_err(Clone::clone)?.profile_by_name(&template).ok_or("找不到该上传模板。")?;
+            (p.download.clone(),p.bucket.clone(),p.prefix.clone())
+        };
+        link_health::check(&link,&endpoint,&bucket,&prefix,None,probe).map_err(|e|e.to_string())
+    }).await.map_err(|_|"无法完成链接检查".to_owned())?
+}
+#[tauri::command] async fn read_bucket_limits(app:AppHandle,template:String)->Answer<engine::BucketEvidence>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let s=app.state::<AppState>();
+        let profile={
+            let store=s.preferences.lock().map_err(|_|"设置暂不可用")?;
+            let q=store.as_ref().map_err(Clone::clone)?.profile_by_name(&template).ok_or("找不到该上传模板。")?;
+            engine::Profile{upload:q.upload.clone(),download:q.download.clone(),access:q.access.clone(),secret:q.secret.clone(),
+                bucket:q.bucket.clone(),prefix:q.prefix.clone(),expiry:q.expiry.clone(),template_name:None}
+        };
+        s.engine.inspect_bucket(profile)
+    }).await.map_err(|_|"无法读取桶规则".to_owned())?
+}
 #[tauri::command] fn retry_sign(s:State<'_,AppState>,id:String)->Answer<()>{s.engine.retry_sign(&id)}
 fn copy(content:String)->Answer<()>{arboard::Clipboard::new().and_then(|mut c|c.set_text(content)).map_err(|_|"暂时无法复制".into())}
 #[tauri::command] fn copy_link(s:State<'_,AppState>,id:String)->Answer<()>{copy(s.engine.link_text(&id)?)}
@@ -318,14 +408,29 @@ pub fn run(){
     let _guard=match settings::acquire_guard(){Ok(Some(g))=>g,Ok(None)=>return,Err(_)=>{let _=native_message("MinioDropLink","无法获取程序单实例锁。",MB_OK|MB_ICONERROR);return;}};
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,open_project,open_updates,pick_files,resolve_http,queue_state,stop_queue,retry_sign,copy_link,copy_finished_if_foreground,request_close,resolve_close])
+        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,open_project,open_updates,pick_files,resolve_http,queue_state,stop_queue,history_recent,history_list,history_copy,history_check,check_link,read_bucket_limits,retry_sign,copy_link,copy_finished_if_foreground,request_close,resolve_close])
         .setup(move |app|{
             let exe=std::env::current_exe()?;
             let sidecar=exe.with_file_name("mc.exe");
             let state_path=settings::data_root().map_err(std::io::Error::other)?;
-            let engine=engine::Engine::new(sidecar,state_path.join("sessions-tauri"));
+            let history=Arc::new(OnceLock::new());
+            let history_for_worker=history.clone();
+            let history_root=state_path.clone();
+            let events=app.handle().clone();
+            let archive_error=std::sync::atomic::AtomicBool::new(false);
+            let engine=engine::Engine::new(sidecar,state_path.join("sessions-tauri"))
+                .with_completed_link_hook(move|complete| {
+                    let saved=history_open(&history_for_worker,&history_root).and_then(|h|archive_link(h,complete)).is_ok();
+                    if saved {let _=events.emit("mdl://history",());}
+                    else if !archive_error.swap(true,std::sync::atomic::Ordering::Relaxed) {
+                        let _=events.emit("mdl://notice","链接已生成，但未能保存到历史。");
+                    }
+                    saved
+                });
             engine.sweep_stale_sessions();
-            app.manage(AppState{preferences:Mutex::new(settings::Settings::load()),engine,pending:Mutex::new(None),restore_lock:Mutex::new(()),runtime:Mutex::new(Runtime{glass:false,dimensions:(false,0,false,false,false)})});
+            app.manage(AppState{preferences:Mutex::new(settings::Settings::load()),engine,pending:Mutex::new(None),
+                restore_lock:Mutex::new(()),runtime:Mutex::new(Runtime{glass:false,dimensions:(false,0,false,false,false)}),
+                history,history_root:state_path});
             let handle=app.handle();
             let menu=Menu::with_items(handle,&[&MenuItem::with_id(handle,"quit","退出",true,None::<&str>)?])?;
             let mut tray=TrayIconBuilder::with_id("main-tray").menu(&menu).show_menu_on_left_click(false).tooltip("MinioDropLink")

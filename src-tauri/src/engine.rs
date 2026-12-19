@@ -20,7 +20,7 @@ use uuid::Uuid;
 pub const MC_SHA256: &str = "c8db13ebeda31497f354c0e950809db0ae9b2a2a69b8afee68c128c37300c157";
 const MAX_PENDING: usize = 250;
 const MAX_HISTORY: usize = 500;
-const LINK_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+pub const DEFAULT_LINK_EXPIRY_SECONDS: u64 = 7 * 24 * 60 * 60;
 const MAX_OUTPUT: usize = 65_536;
 const MAX_FRAME: usize = 4_096;
 
@@ -32,12 +32,15 @@ pub struct Profile {
     pub secret: String,
     pub bucket: String,
     pub prefix: String,
+    pub expiry: Option<String>,
+    pub template_name: Option<String>,
 }
 
 struct Destination {
     upload: Url,
     download: Url,
     profile: Profile,
+    expiry: Option<u64>,
 }
 impl Destination {
     fn validate(mut p: Profile) -> Result<Self, String> {
@@ -73,7 +76,8 @@ impl Destination {
         {
             return Err("对象前缀过长或包含空路径、点路径、保留符号。".into());
         }
-        Ok(Self { upload, download, profile: p })
+        let expiry = expiry_seconds(p.expiry.as_deref())?;
+        Ok(Self { upload, download, profile: p, expiry })
     }
     fn object_key(&self, name: &str) -> Result<String, String> {
         if name.trim().is_empty() || name == "." || name == ".." || name.chars().any(char::is_control) {
@@ -89,6 +93,15 @@ impl Destination {
         }
         Ok(key)
     }
+    fn sign_args(&self, key: &str) -> Vec<OsString> {
+        let mut args = vec!["--json".into(), "share".into(), "download".into()];
+        if let Some(seconds) = self.expiry {
+            // The pinned client uses Go time.ParseDuration, which accepts seconds, not days.
+            args.extend([OsString::from("--expire"), format!("{seconds}s").into()]);
+        }
+        args.push(format!("dlout/{}/{key}", self.profile.bucket).into());
+        args
+    }
     fn host_env(&self, sign: bool) -> (OsString, OsString) {
         let u = if sign { &self.download } else { &self.upload };
         // This pinned mc parses its own raw user-info; do not URL-encode the secret.
@@ -102,6 +115,49 @@ impl Destination {
 pub fn validate_profile(profile: Profile) -> Result<(), String> {
     Destination::validate(profile).map(|_| ())
 }
+
+/// Parse whole seconds, optionally as a descending d/h/m/s expression.
+/// A missing or blank duration leaves mc's flag unset.
+fn expiry_seconds(raw: Option<&str>) -> Result<Option<u64>, String> {
+    let value = raw.unwrap_or("").trim();
+    if value.is_empty() { return Ok(None); }
+    let bad = || "链接有效时长请输入 1 秒至 7 天，例如 30m、12h 或 2d6h。".to_owned();
+    if value.len() > 32 || !value.is_ascii() { return Err(bad()); }
+    let mut previous = 86_401u64;
+    let mut total = 0u64;
+    let mut n = None::<u64>;
+    for ch in value.bytes() {
+        if ch.is_ascii_digit() {
+            n = Some(n.unwrap_or_default().checked_mul(10)
+                .and_then(|v| v.checked_add(u64::from(ch-b'0'))).ok_or_else(bad)?);
+            continue;
+        }
+        let unit = match ch {
+            b'd' | b'D' => 86_400, b'h' | b'H' => 3_600, b'm' | b'M' => 60, b's' | b'S' => 1,
+            _ => return Err(bad()),
+        };
+        if unit >= previous { return Err(bad()); }
+        previous = unit;
+        let count = n.take().ok_or_else(bad)?;
+        total = total.checked_add(count.checked_mul(unit).ok_or_else(bad)?).ok_or_else(bad)?;
+        if total > DEFAULT_LINK_EXPIRY_SECONDS { return Err(bad()); }
+    }
+    if n.is_some() || total == 0 { return Err(bad()); }
+    Ok(Some(total))
+}
+
+pub(crate) fn normalize_expiry(raw: Option<&str>) -> Result<Option<String>, String> {
+    Ok(expiry_seconds(raw)?.map(|mut seconds| {
+        let mut value = String::new();
+        for (unit, letter) in [(86_400, 'd'), (3_600, 'h'), (60, 'm'), (1, 's')] {
+            let n = seconds / unit;
+            if n != 0 { value.push_str(&n.to_string()); value.push(letter); }
+            seconds %= unit;
+        }
+        value
+    }))
+}
+
 fn endpoint(raw: &str, https: bool) -> Result<Url, String> {
     let error = || if https {
         "下载链接地址必须是 HTTPS S3 入口，只填协议、域名和可选端口。".to_owned()
@@ -144,6 +200,7 @@ pub struct JobView {
     pub detail: Option<&'static str>,
     pub progress: Option<Progress>,
     pub action: Option<&'static str>,
+    pub archived: bool,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -194,14 +251,97 @@ struct Inner {
     session_root: PathBuf,
     state: Mutex<State>,
 }
+/// Emitted only for a completed, accepted signing response. It deliberately carries no credentials.
+pub struct CompletedLink {
+    pub id: String,
+    pub filename: String,
+    pub template_name: Option<String>,
+    pub upload: String,
+    pub download: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub object_key: String,
+    pub signed_url: String,
+    pub signed_at: SystemTime,
+    pub expires_at: SystemTime,
+}
+type CompletedLinkHook = Arc<dyn Fn(CompletedLink) -> bool + Send + Sync>;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BucketEvidence {
+    /// CLI policy summary only. Unavailable is not evidence of a private bucket.
+    pub anonymous: Option<AnonymousSummary>,
+    /// Configuration summary only. Rules can be conditional or apply to other keys.
+    pub lifecycle: Option<LifecycleSummary>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnonymousSummary {
+    pub reported_permission: String,
+    pub statements: Option<usize>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LifecycleSummary {
+    pub rules: usize,
+    pub enabled_expiration_rules: usize,
+}
+
+#[derive(Clone, Copy)]
+enum BucketRead { Anonymous, Lifecycle }
+impl BucketRead {
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            BucketRead::Anonymous => &["anonymous","get-json"],
+            BucketRead::Lifecycle => &["ilm","rule","ls"],
+        }
+    }
+}
+fn anonymous_summary(raw: &[u8], expected: &str) -> Option<AnonymousSummary> {
+    let j: serde_json::Value=serde_json::from_slice(raw).ok()?;
+    if j.get("status")?.as_str()? != "success" || j.get("operation")?.as_str()? != "get-json" ||
+        j.get("bucket")?.as_str()? != expected { return None; }
+    let permission=j.get("permission")?.as_str()?;
+    let reported_permission=match permission {
+        "private" | "none" | "download" | "upload" | "public" | "custom" => permission,
+        _ => "unknown",
+    }.to_owned();
+    let statements=match j.get("anonymous") {
+        None => Some(0),
+        Some(policy)=>policy.get("Statement").and_then(|value|value.as_array()).map(Vec::len),
+    };
+    Some(AnonymousSummary { reported_permission,statements })
+}
+fn lifecycle_summary(raw: &[u8], expected: &str) -> Option<LifecycleSummary> {
+    let j:serde_json::Value=serde_json::from_slice(raw).ok()?;
+    if j.get("status")?.as_str()? != "success" || j.get("target")?.as_str()? != expected { return None; }
+    let rules=j.get("config")?.get("Rules")?.as_array()?;
+    if !rules.iter().all(|r|r.is_object()) { return None; }
+    let enabled_expiration_rules=rules.iter().filter(|r|
+        r.get("Status").and_then(|s|s.as_str())==Some("Enabled") &&
+        ["Expiration","NoncurrentVersionExpiration","AllVersionsExpiration","DelMarkerExpiration"]
+            .iter().any(|k|r.get(*k).is_some_and(|v|v.is_object()))
+    ).count();
+    Some(LifecycleSummary { rules:rules.len(),enabled_expiration_rules })
+}
+
+
 #[derive(Clone)]
-pub struct Engine { inner: Arc<Inner> }
+pub struct Engine {
+    inner: Arc<Inner>,
+    completed_link_hook: Option<CompletedLinkHook>,
+}
 impl Engine {
     pub fn new(executable: PathBuf, session_root: PathBuf) -> Self {
         Self { inner: Arc::new(Inner {
             executable, session_root,
             state: Mutex::new(State { jobs: Vec::new(), run: None, revision: 0, notice: None, recent_batch: Vec::new() }),
-        }) }
+        }), completed_link_hook: None }
+    }
+    pub fn with_completed_link_hook(mut self, hook: impl Fn(CompletedLink) -> bool + Send + Sync + 'static) -> Self {
+        self.completed_link_hook = Some(Arc::new(hook));
+        self
     }
     /// Call only after acquiring the shared single-instance guard. Never follow a reparse point.
     pub fn sweep_stale_sessions(&self) {
@@ -217,6 +357,46 @@ impl Engine {
             let Ok(meta) = fs::symlink_metadata(entry.path()) else { continue; };
             if meta.is_dir() && !is_reparse(&meta) { let _ = fs::remove_dir_all(entry.path()); }
         }
+    }
+    /// Explicit opt-in read over the template's validated HTTPS download endpoint.
+    /// Never returns raw policies, conditions, URLs, or credentials to the frontend.
+    pub fn inspect_bucket(&self, profile: Profile) -> Result<BucketEvidence,String> {
+        let p=Destination::validate(profile)?;
+        let _pinned=verify_mc(&self.inner.executable)
+            .map_err(|_|"随包的 mc.exe 丢失或校验不一致。".to_owned())?;
+        let expected=format!("dlout/{}",p.profile.bucket);
+        let anonymous=self.read_bucket_json(&p,BucketRead::Anonymous,&expected)
+            .and_then(|r|anonymous_summary(&r,&expected));
+        let lifecycle=self.read_bucket_json(&p,BucketRead::Lifecycle,&expected)
+            .and_then(|r|lifecycle_summary(&r,&expected));
+        Ok(BucketEvidence { anonymous,lifecycle })
+    }
+    fn read_bucket_json(&self, p:&Destination, step:BucketRead, expected:&str) -> Option<Vec<u8>> {
+        let scratch=Session::new(&self.inner.session_root).ok()?;
+        let mut args:Vec<OsString>=vec!["--config-dir".into(),scratch.0.as_os_str().into(),
+            "--no-color".into(),"--disable-pager".into(),"--json".into()];
+        args.extend(step.args().iter().copied().map(OsString::from));
+        args.push(expected.into());
+        let env=child_env(&scratch.0,p.host_env(true));
+        let mut child=native::launch(&self.inner.executable,&args,&scratch.0,env).ok()?;
+        let mut stdout=child.stdout.take()?;
+        let reader=thread::Builder::new().name("miniodroplink-mc-policy".into()).spawn(move || {
+            let mut content=Vec::new();
+            let ok=(&mut stdout).take((MAX_OUTPUT+1) as u64).read_to_end(&mut content).is_ok();
+            let _=io::copy(&mut stdout,&mut io::sink());
+            (ok&&content.len()<=MAX_OUTPUT).then_some(content)
+        }).ok()?;
+        let deadline=Instant::now()+Duration::from_secs(8);
+        let success=loop {
+            match child.try_exit() {
+                Ok(Some(code))=>break code==0,
+                Ok(None) if Instant::now()<deadline=>thread::sleep(Duration::from_millis(35)),
+                _=>break false,
+            }
+        };
+        child.kill();
+        let data=reader.join().ok().flatten();
+        success.then_some(data).flatten()
     }
     fn state(&self) -> MutexGuard<'_, State> {
         self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -389,21 +569,49 @@ impl Engine {
             result
         };
         let result = self.run_mc(&p, &key, None, cancel, |_| {}).and_then(|stdout| {
-            signed_result(&stdout, &p, &key).ok_or(RunError::InvalidLink)
+            let link = signed_result(&stdout, &p, &key).ok_or(RunError::InvalidLink)?;
+            let remaining = link.deadline.duration_since(SystemTime::now()).map_err(|_| RunError::Expired)?;
+            let remaining = remaining.min(Duration::from_secs(p.expiry.unwrap_or(DEFAULT_LINK_EXPIRY_SECONDS)));
+            if remaining.is_zero() { return Err(RunError::Expired); }
+            Ok((link, Instant::now()+remaining))
         });
-        let mut s = self.state();
         match result {
-            Ok(link) => {
-                let id = s.jobs[i].view.id.clone();
-                s.jobs[i].link = Some((link, Instant::now() + LINK_TTL));
-                s.recent_batch.push(id);
-                s.set(i, Phase::Complete, None);
-            }
-            Err(err) => s.set(i, Phase::Uploaded, Some(match err {
+            Ok((link, until)) => self.commit_signed(i, link, until),
+            Err(err) => self.state().set(i, Phase::Uploaded, Some(match err {
                 RunError::Cancelled => "已上传，签名取消。可只重试签名。",
-                RunError::InvalidLink => "已上传，但返回的签名地址或对象不匹配。可重试签名。",
+                RunError::InvalidLink => "已上传，但返回的签名地址、对象或有效时长不匹配。可重试签名。",
+                RunError::Expired => "已上传，但链接返回时已过期。可重试签名；后续批次建议用更长时长。",
                 _ => "已上传，但签名失败，请检查下载链接地址和读取权限。可重试签名。",
             })),
+        }
+    }
+    fn commit_signed(&self, i: usize, link: SignedDownload, until: Instant) {
+        let mut state = self.state();
+        let id = state.jobs[i].view.id.clone();
+        let completion = self.completed_link_hook.as_ref().and_then(|_| {
+            let job = &state.jobs[i];
+            let dest = job.destination.as_ref()?;
+            Some(CompletedLink {
+                id: id.clone(), filename: job.view.name.clone(), template_name: dest.profile.template_name.clone(),
+                upload: dest.upload.origin().ascii_serialization(), download: dest.download.origin().ascii_serialization(),
+                bucket: dest.profile.bucket.clone(),
+                prefix: dest.profile.prefix.clone(), object_key: job.key.clone(), signed_url: link.url.clone(),
+                signed_at: link.signed_at, expires_at: link.deadline,
+            })
+        });
+        // Complete the job before the optional local history side effect; release the queue lock first.
+        state.jobs[i].link = Some((link.url, until));
+        state.recent_batch.push(id.clone());
+        state.set(i, Phase::Complete, None);
+        drop(state);
+        if let (Some(hook), Some(record)) = (&self.completed_link_hook, completion) {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(record))).unwrap_or(false) {
+                let mut state=self.state();
+                if let Some(job)=state.jobs.iter_mut().find(|job|job.view.id==id&&job.view.phase==Phase::Complete) {
+                    job.view.archived=true;
+                    state.tick();
+                }
+            }
         }
     }
     fn run_mc(&self, p: &Destination, key: &str, source: Option<&Path>, cancel: &AtomicBool,
@@ -416,8 +624,7 @@ impl Engine {
         if let Some(path) = source {
             args.extend(["cp".into(), path.as_os_str().into(), format!("dlin/{}/{key}", p.profile.bucket).into()]);
         } else {
-            args.extend(["--json".into(), "share".into(), "download".into(), "--expire".into(), "24h".into(),
-                format!("dlout/{}/{key}", p.profile.bucket).into()]);
+            args.extend(p.sign_args(key));
         }
         if cancelled(cancel) { return Err(RunError::Cancelled); }
         let env = child_env(scratch.0.as_path(), p.host_env(sign));
@@ -467,7 +674,7 @@ impl Engine {
     }
 }
 fn cancelled(token: &AtomicBool) -> bool { token.load(Ordering::Acquire) }
-enum RunError { Io, Cancelled, InvalidLink }
+enum RunError { Io, Cancelled, InvalidLink, Expired }
 enum Output { Uploading(Progress), Signing(Option<Vec<u8>>) }
 
 fn prepare_job(path: PathBuf, destination: Arc<Destination>) -> Result<Job, String> {
@@ -478,7 +685,7 @@ fn prepare_job(path: PathBuf, destination: Arc<Destination>) -> Result<Job, Stri
     if is_reparse(&meta) { return Err("不支持作为链接的文件。".into()); }
     let original = FileIdentity::new(meta).map_err(|_| "不能访问文件。")?;
     let view = JobView { id: Uuid::new_v4().simple().to_string(), name, phase: Phase::Queued,
-        detail: None, progress: None, action: None };
+        detail: None, progress: None, action: None, archived: false };
     Ok(Job { view, original, path, destination: Some(destination), key, link: None })
 }
 fn is_reparse(meta: &Metadata) -> bool {
@@ -566,9 +773,33 @@ fn percent_decode(s: &str) -> Option<String> {
     }
     String::from_utf8(out).ok()
 }
-fn valid_link(raw: &str, p: &Destination, key: &str) -> bool {
-    if raw.len() > 16_000 || raw.chars().any(|c| c.is_control() || c.is_whitespace()) || raw.contains('\\') { return false; }
-    let Ok(u) = Url::parse(raw) else { return false; };
+struct SignedDownload { url: String, signed_at: SystemTime, deadline: SystemTime }
+
+/// Read the standard UTC signing timestamp. Never rewrite the returned URL or infer bucket policy.
+fn amz_time(date: &str) -> Option<SystemTime> {
+    if date.len() != 16 || !date.is_ascii() || &date[8..9] != "T" || &date[15..16] != "Z" ||
+        !date.as_bytes()[..8].iter().chain(&date.as_bytes()[9..15]).all(u8::is_ascii_digit)
+    { return None; }
+    let y: u64 = date[..4].parse().ok()?;
+    let m: usize = date[4..6].parse().ok()?;
+    let d: u64 = date[6..8].parse().ok()?;
+    let h: u64 = date[9..11].parse().ok()?;
+    let minute: u64 = date[11..13].parse().ok()?;
+    let second: u64 = date[13..15].parse().ok()?;
+    let leap = |y: u64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let mut months = [31u64,28,31,30,31,30,31,31,30,31,30,31];
+    if leap(y) { months[1] = 29; }
+    if y < 1970 || !(1..=12).contains(&m) || !(1..=months[m-1]).contains(&d) ||
+        h > 23 || minute > 59 || second > 59 { return None; }
+    let before_leaps = |n: u64| n/4-n/100+n/400;
+    let days = (y-1970)*365 + before_leaps(y-1)-before_leaps(1969)
+        + months[..m-1].iter().sum::<u64>() + d-1;
+    std::time::UNIX_EPOCH.checked_add(Duration::from_secs(days*86_400+h*3_600+minute*60+second))
+}
+
+fn valid_link(raw: &str, p: &Destination, key: &str) -> Option<(SystemTime,SystemTime)> {
+    if raw.len() > 16_000 || raw.chars().any(|c| c.is_control() || c.is_whitespace()) || raw.contains('\\') { return None; }
+    let u = Url::parse(raw).ok()?;
     let exact_path = format!("/{}/{key}", p.profile.bucket);
     let raw_authority = raw.split_once("://").map(|(_, s)| s.split('/').next().unwrap_or(""));
     if u.scheme() != "https" || u.host() != p.download.host()
@@ -576,27 +807,27 @@ fn valid_link(raw: &str, p: &Destination, key: &str) -> bool {
         || !u.username().is_empty() || u.password().is_some() || u.fragment().is_some()
         || raw_authority.is_some_and(|s| s.contains('@'))
         || percent_decode(u.path()).as_deref() != Some(exact_path.as_str())
-    { return false; }
-    let Some(query) = u.query() else { return false; };
+    { return None; }
     let mut q = std::collections::HashMap::new();
-    for pair in query.split('&') {
-        let Some((k, v)) = pair.split_once('=') else { return false; };
-        let Some(k) = percent_decode(k) else { return false; };
-        let Some(v) = percent_decode(v) else { return false; };
-        if k.is_empty() || v.chars().any(char::is_control) || q.insert(k, v).is_some() { return false; }
+    for pair in u.query()?.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        let k = percent_decode(k)?;
+        let v = percent_decode(v)?;
+        if k.is_empty() || v.chars().any(char::is_control) || q.insert(k, v).is_some() { return None; }
     }
     let field = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
-    let date = field("X-Amz-Date").as_bytes();
     let signature = field("X-Amz-Signature");
-    field("X-Amz-Algorithm") == "AWS4-HMAC-SHA256"
-        && field("X-Amz-Expires") == "86400"
-        && date.len() == 16 && date[8] == b'T' && date[15] == b'Z'
-        && date[..8].iter().chain(date[9..15].iter()).all(u8::is_ascii_digit)
-        && signature.len() == 64 && signature.bytes().all(|x| x.is_ascii_hexdigit())
-        && !field("X-Amz-Credential").is_empty()
-        && field("X-Amz-SignedHeaders").split(';').any(|header| header == "host")
+    let seconds = p.expiry.unwrap_or(DEFAULT_LINK_EXPIRY_SECONDS);
+    if field("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" || field("X-Amz-Expires") != seconds.to_string()
+        || signature.len() != 64 || !signature.bytes().all(|x| x.is_ascii_hexdigit())
+        || field("X-Amz-Credential").is_empty()
+        || !field("X-Amz-SignedHeaders").split(';').any(|header| header == "host")
+    { return None; }
+    let signed_at=amz_time(field("X-Amz-Date"))?;
+    Some((signed_at,signed_at.checked_add(Duration::from_secs(seconds))?))
 }
-fn signed_result(stdout: &[u8], p: &Destination, key: &str) -> Option<String> {
+
+fn signed_result(stdout: &[u8], p: &Destination, key: &str) -> Option<SignedDownload> {
     #[derive(Deserialize)]
     struct LinkRecord { status: Option<String>, share: Option<String> }
     let parser = serde_json::Deserializer::from_slice(stdout).into_iter::<LinkRecord>();
@@ -605,10 +836,12 @@ fn signed_result(stdout: &[u8], p: &Destination, key: &str) -> Option<String> {
         let row = item.ok()?;
         if row.status.as_deref() != Some("success") { continue; }
         let Some(link) = row.share else { continue; };
-        if !valid_link(&link, p, key) || result.replace(link).is_some() { return None; }
+        let (signed_at,deadline) = valid_link(&link, p, key)?;
+        if result.replace(SignedDownload { url: link, signed_at, deadline }).is_some() { return None; }
     }
     result
 }
+
 fn read_progress(mut stream: impl Read, mut callback: impl FnMut(Progress)) {
     let mut line = Vec::with_capacity(256);
     let mut bytes = [0u8; 4096];
@@ -923,8 +1156,29 @@ mod tests {
     use super::*;
     fn p() -> Profile {
         Profile { upload: "https://internal.invalid:9000".into(), download: "https://downloads.invalid:9443".into(),
-            access: "fixture".into(), secret: "synthetic+#@ /%".into(), bucket: "footage-v1".into(), prefix: "南区/影像".into() }
+            access: "fixture".into(), secret: "synthetic+#@ /%".into(), bucket: "footage-v1".into(), prefix: "南区/影像".into(), expiry: None, template_name: None }
     }
+    #[test]
+    fn bucket_reads_report_only_summaries_from_exact_vendored_shapes() {
+        let target="dlout/test-bucket";
+        let anonymous=br#"{"operation":"get-json","status":"success","bucket":"dlout/test-bucket","permission":"custom","anonymous":{"Version":"2012-10-17","Statement":[{"Condition":{"StringLike":{"aws:example":"fixture-raw-policy-only"}}}]}}"#;
+        let lifecycle=br#"{"status":"success","target":"dlout/test-bucket","config":{"Rules":[{"Status":"Enabled","Filter":{"Prefix":"private-fixture-filter/"},"Expiration":{"Days":3}},{"Status":"Disabled","Expiration":{"Days":1}},{"Status":"Enabled","Transition":{"Days":4}},{"Status":"Enabled","NoncurrentVersionExpiration":{"NoncurrentDays":1}}]}}"#;
+        let data=BucketEvidence { anonymous:anonymous_summary(anonymous,target),lifecycle:lifecycle_summary(lifecycle,target) };
+        let q=serde_json::to_value(data).unwrap();
+        assert_eq!(q["anonymous"]["reportedPermission"],"custom");
+        assert_eq!(q["anonymous"]["statements"],1);
+        assert_eq!(q["lifecycle"]["rules"],4);
+        assert_eq!(q["lifecycle"]["enabledExpirationRules"],2);
+        assert!(!q.to_string().contains("fixture-raw-policy-only"));
+        assert!(!q.to_string().contains("private-fixture-filter"));
+        assert!(anonymous_summary(anonymous,"dlout/other-bucket").is_none());
+        assert!(anonymous_summary(br#"{"status":"error","operation":"get-json","bucket":"dlout/test-bucket"}"#,target).is_none());
+        assert!(lifecycle_summary(lifecycle,"dlout/other-bucket").is_none());
+        assert!(lifecycle_summary(br#"{"status":"error","target":"dlout/test-bucket"}"#,target).is_none());
+        assert_eq!(BucketRead::Anonymous.args(), &["anonymous","get-json"]);
+        assert_eq!(BucketRead::Lifecycle.args(), &["ilm","rule","ls"]);
+    }
+
     #[test]
     fn endpoint_and_profile_boundaries() {
         assert!(validate_profile(p()).is_ok());
@@ -941,22 +1195,111 @@ mod tests {
         assert_eq!(raw_env, "https://fixture:synthetic+#@ /%@downloads.invalid:9443");
     }
     #[test]
+    fn optional_expiry_is_bounded_and_the_default_really_omits_the_flag() {
+        for blank in [None, Some(""), Some("  ")] {
+            assert_eq!(normalize_expiry(blank), Ok(None));
+            let d = Destination::validate(p()).unwrap_or_else(|_|panic!("default template"));
+            assert_eq!(d.sign_args("key"), ["--json","share","download","dlout/footage-v1/key"]);
+        }
+        for (value, normal, seconds) in [("1s","1s",1),(" 1D2h03m04S ","1d2h3m4s",93_784),
+            ("604800s","7d",604_800),("168h","7d",604_800),("24h","1d",86_400)] {
+            assert_eq!(normalize_expiry(Some(value)), Ok(Some(normal.to_owned())));
+            let mut profile=p();
+            profile.expiry=Some(value.into());
+            let d=Destination::validate(profile).unwrap_or_else(|_|panic!("valid duration"));
+            assert_eq!(d.expiry, Some(seconds));
+            assert_eq!(d.sign_args("key")[4], format!("{seconds}s").as_str());
+            // A retry calls the same destination snapshot; arguments remain untouched.
+            assert_eq!(d.sign_args("key"),d.sign_args("key"));
+        }
+        for invalid in ["0s","604801s","8d","168h1s","-1m","1.5h","1h30","1m1h",
+            "1h2h","1h 2m","30","1h --insecure","9999999999999999999999999999999d","∞"] {
+            assert!(normalize_expiry(Some(invalid)).is_err(),"{invalid}");
+        }
+        assert!(amz_time("20260229T000000Z").is_none());
+        assert!(amz_time("20240229T000000Z").is_some());
+        assert!(amz_time("20241201T246000Z").is_none());
+        assert_eq!(amz_time("19700101T000000Z"),Some(std::time::UNIX_EPOCH));
+    }
+    #[test]
     fn signing_does_not_rewrite_or_accept_wrong_object() {
         let d = Destination::validate(p()).unwrap_or_else(|_| panic!("valid fixture"));
         let sig = "a".repeat(64);
-        let q = format!("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=86400&X-Amz-Date=20261219T090000Z&X-Amz-SignedHeaders=host&X-Amz-Credential=fixture%2Fs3&X-Amz-Signature={sig}");
+        let q = format!("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=604800&X-Amz-Date=20261219T090000Z&X-Amz-SignedHeaders=host&X-Amz-Credential=fixture%2Fs3&X-Amz-Signature={sig}");
         let key = "南区/影像/uuid/相册 1.jpg";
         let good = format!("https://downloads.invalid:9443/footage-v1/%E5%8D%97%E5%8C%BA/%E5%BD%B1%E5%83%8F/uuid/%E7%9B%B8%E5%86%8C%201.jpg?{q}");
-        assert!(valid_link(&good, &d, key));
-        assert!(!valid_link(&good, &d, "wrong.jpg"));
-        assert!(!valid_link(&good.replace("downloads.invalid","relay.invalid"), &d, key));
-        assert!(!valid_link(&good.replace(":9443",":443"), &d, key));
-        assert!(!valid_link(&format!("{good}&X-Amz-Expires=86400"), &d, key));
-        assert!(!valid_link(&format!("{good}#wrong"), &d, key));
+        assert!(valid_link(&good, &d, key).is_some());
+        assert!(valid_link(&good, &d, "wrong.jpg").is_none());
+        assert!(valid_link(&good.replace("downloads.invalid","relay.invalid"), &d, key).is_none());
+        assert!(valid_link(&good.replace(":9443",":443"), &d, key).is_none());
+        assert!(valid_link(&format!("{good}&X-Amz-Expires=604800"), &d, key).is_none());
+        assert!(valid_link(&format!("{good}#wrong"), &d, key).is_none());
         let object = serde_json::json!({"status":"success","share":good}).to_string();
-        assert_eq!(signed_result(object.as_bytes(), &d, key), Some(good));
+        assert_eq!(signed_result(object.as_bytes(), &d, key).map(|x|x.url), Some(good.clone()));
+        let mut custom=p();
+        custom.expiry=Some("30m".into());
+        let custom=Destination::validate(custom).unwrap_or_else(|_|panic!("validated custom"));
+        assert!(valid_link(&good, &custom, key).is_none());
+        let custom_link=good.replace("X-Amz-Expires=604800","X-Amz-Expires=1800");
+        let signed=amz_time("20261219T090000Z").unwrap();
+        assert_eq!(valid_link(&custom_link, &custom, key),Some((signed,signed+Duration::from_secs(1800))));
+        assert!(valid_link(&custom_link, &d, key).is_none());
         assert!(signed_result(format!("{object}\n{object}").as_bytes(), &d, key).is_none());
     }
+    #[test]
+    fn completion_uses_queued_template_snapshot_and_records_only_verified_result() {
+        let records=Arc::new(Mutex::new(Vec::<CompletedLink>::new()));
+        let received=records.clone();
+        let engine=Engine::new(PathBuf::new(),PathBuf::new()).with_completed_link_hook(move |record| {
+            received.lock().unwrap().push(record);
+            true
+        });
+        let mut source=p();
+        source.expiry=Some("2h".into());
+        source.template_name=Some("按批次冻结".into());
+        let frozen=Arc::new(Destination::validate(source.clone()).unwrap_or_else(|_|panic!("valid fixture")));
+        let key=frozen.object_key("现场.jpg").unwrap();
+        engine.state().jobs.push(Job {
+            view:JobView { id:"prior-job".into(),name:"现场.jpg".into(),phase:Phase::Uploaded,detail:None,progress:None,action:None,archived:false },
+            original:FileIdentity { size:0,modified:SystemTime::now() },path:PathBuf::new(),destination:Some(frozen),
+            key:key.clone(),link:None,
+        });
+        assert!(records.lock().unwrap().is_empty());
+        source.template_name=Some("不是这次的模板".into());
+        source.expiry=Some("1s".into());
+        let current=Destination::validate(source).unwrap_or_else(|_|panic!("valid replacement"));
+        assert_eq!(current.sign_args(&key)[4],"1s");
+        assert_eq!(engine.state().jobs[0].destination.as_ref().unwrap().sign_args(&key)[4],"7200s");
+        let signed_at=SystemTime::now();
+        let deadline=signed_at+Duration::from_secs(7200);
+        let url="https://downloads.invalid/fixture-only-secret-URL".to_owned();
+        engine.commit_signed(0,SignedDownload { url:url.clone(),signed_at,deadline },Instant::now()+Duration::from_secs(120));
+        assert_eq!(engine.link_text("prior-job"),Ok(url.clone()));
+        assert!(engine.snapshot().jobs[0].archived);
+        let r=records.lock().unwrap();
+        assert_eq!(r.len(),1);
+        assert_eq!(r[0].id,"prior-job");
+        assert_eq!(r[0].template_name.as_deref(),Some("按批次冻结"));
+        assert_eq!(r[0].filename,"现场.jpg");
+        assert_eq!(r[0].object_key,key);
+        assert_eq!(r[0].bucket,"footage-v1");
+        assert_eq!(r[0].upload,"https://internal.invalid:9000");
+        assert_eq!(r[0].download,"https://downloads.invalid:9443");
+        assert_eq!(r[0].signed_at,signed_at);
+        assert_eq!(r[0].expires_at,deadline);
+        assert_eq!(r[0].signed_url,url);
+        assert!(!serde_json::to_string(&engine.snapshot()).unwrap().contains("fixture-only-secret-URL"));
+        let no_storage=Engine::new(PathBuf::new(),PathBuf::new()).with_completed_link_hook(|_|false);
+        no_storage.state().jobs.push(Job {
+            view:JobView { id:"new-job".into(),name:"源文件.jpg".into(),phase:Phase::Uploaded,detail:None,progress:None,action:None,archived:false },
+            original:FileIdentity { size:0,modified:SystemTime::now() },path:PathBuf::new(),
+            destination:Some(Arc::new(current)), key,link:None,
+        });
+        no_storage.commit_signed(0,SignedDownload { url:url.clone(),signed_at,deadline },Instant::now()+Duration::from_secs(120));
+        assert!(!no_storage.snapshot().jobs[0].archived);
+        assert_eq!(no_storage.link_text("new-job"),Ok(url));
+    }
+
     #[test]
     fn queue_works_without_leaking_profile_or_starting_unverified_binary() {
         let root = std::env::temp_dir().join(format!("mdl-engine-test-{}", Uuid::new_v4().simple()));
@@ -1017,7 +1360,7 @@ mod tests {
         let local_lock = stable_file(&local).expect("read-share lock on the synthetic source");
         let destination = Destination::validate(Profile {
             upload, download: "https://127.0.0.1:9".into(), access: "fixture-key".into(),
-            secret: "fixture-secret".into(), bucket: "test-bucket".into(), prefix: "fixture".into(),
+            secret: "fixture-secret".into(), bucket: "test-bucket".into(), prefix: "fixture".into(), expiry: None, template_name: None,
         }).unwrap_or_else(|_| panic!("valid test profile"));
         let key = destination.object_key("合成 源.bin").expect("Unicode object key");
         let engine = Engine::new(mc, root.join("sessions"));

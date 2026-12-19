@@ -1,0 +1,97 @@
+import React,{useEffect,useState} from 'react';
+import {invoke} from '@tauri-apps/api/core';
+
+const readableDate=(seconds)=>Number.isFinite(seconds)?new Date(seconds*1000).toLocaleString():null;
+const checkLabels={available:'检查时可读',missing:'服务器未找到',unknown:'未能确认'};
+const DEFAULT={records:[],templates:[],total:0,page:0,pageSize:50};
+
+function dayBounds(day){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return {};
+  const [year,month,date]=day.split('-').map(Number);
+  const first=new Date(year,month-1,date);
+  if(first.getFullYear()!==year||first.getMonth()!==month-1||first.getDate()!==date)return {};
+  return {from:Math.floor(first.getTime()/1000),to:Math.floor(new Date(year,month-1,date+1).getTime()/1000)};
+}
+
+function HistoryRow({IconButton,item,compact,flash,refresh}){
+  const [checking,setChecking]=useState(false),[inline,setInline]=useState('');
+  const expired=item.expired||Number.isFinite(item.expiresAt)&&item.expiresAt<=Date.now()/1000;
+  const expiry=readableDate(item.expiresAt);
+  const check=item.check;
+  async function copy(){
+    setInline('');
+    try{await invoke('history_copy',{id:item.id});flash('已复制');}
+    catch(e){setInline(String(e));}
+  }
+  async function inspect(){
+    if(checking)return;
+    setInline('');setChecking(true);
+    try{
+      const outcome=await invoke('history_check',{id:item.id});
+      setInline(outcome?.timeStatus==='expired'?'签名已过期，未发送下载请求。':
+        outcome?.probe?.status==='partialContent'?'检查时可以读取。':
+        outcome?.probe?.status==='okWithoutPartialContent'?'服务器返回 HTTP 200，未确认文件内容。':
+        outcome?.probe?.status==='notFound'?'服务器未找到对象，或未透露它是否存在。':'未能确认是否可下载。');
+      refresh();
+    }catch(e){setInline(String(e));}
+    finally{setChecking(false);}
+  }
+  return <li className="history-row">
+    <div className="history-details">
+      <strong title={item.fileName}>{item.fileName}</strong>
+      <span>{item.templateName||'未命名模板'}<span aria-hidden="true"> · </span>{readableDate(item.completedAt)}</span>
+      <span className={expired?'expired':''}>{expiry?(expired?'已过期：':'预计最晚到期：')+expiry:'到期时间未知'}</span>
+      {!compact&&check&&<span>{checkLabels[check.status]||checkLabels.unknown} · {readableDate(check.checkedAt)}</span>}
+      {inline&&<span className="history-feedback" role="status">{inline}</span>}
+    </div>
+    <div className="history-tools">
+      {!compact&&<IconButton className="tool" icon="verify" label="验证这条链接" disabled={checking} onClick={inspect}/>}
+      <IconButton className="tool" icon="copy" label={expired?'签名已过期':'复制这条链接'} disabled={expired} onClick={copy}/>
+    </div>
+  </li>;
+}
+
+export function HistoryRows({IconButton,rows,flash,onRefresh,compact=false}){
+  if(!rows.length)return null;
+  return <ul className={'history-list'+(compact?' recent':'')} aria-label={compact?'最近完成':'已生成链接记录'}>
+    {rows.map(item=><HistoryRow key={item.id} IconButton={IconButton} item={item} compact={compact} flash={flash} refresh={onRefresh}/>)}
+  </ul>;
+}
+
+export function HistoryPage({Choice,IconButton,headingRef,close,epoch,onRefresh,flash}){
+  const [day,setDay]=useState(''),[filter,setFilter]=useState(''),[page,setPage]=useState(0);
+  const [result,setResult]=useState(DEFAULT),[loadError,setLoadError]=useState(''),[busy,setBusy]=useState(true);
+  const [,updateClock]=useState(0);
+  useEffect(()=>{
+    const timer=setInterval(()=>updateClock(n=>n+1),60000);
+    return()=>clearInterval(timer);
+  },[]);
+  useEffect(()=>{
+    let fresh=true;setBusy(true);setLoadError('');
+    invoke('history_list',{query:{...dayBounds(day),templateName:filter||null,page}}).then(data=>{
+      if(fresh)setResult(data);
+    }).catch(e=>{if(fresh)setLoadError(String(e));})
+      .finally(()=>{if(fresh)setBusy(false);});
+    return()=>{fresh=false;};
+  },[day,filter,page,epoch]);
+  const filters=[{label:'所有模板',value:''},...(result.templates||[]).map(entry=>({label:entry,value:entry}))];
+  if(filter&&!filters.some(entry=>entry.value===filter))filters.push({label:filter,value:filter});
+  const pages=Math.max(1,Math.ceil(result.total/result.pageSize));
+  return <div className="history-page">
+    <div className="section"><IconButton className="tool" label="返回" icon="back" onClick={close}/><h1 ref={headingRef} tabIndex={-1}>历史记录</h1></div>
+    <div className="history-filters">
+      <label>日期<input type="date" value={day} onChange={e=>{setDay(e.target.value);setPage(0);}}/></label>
+      <div className="history-template"><span>模板</span><Choice label="筛选历史模板" value={filter} options={filters} change={v=>{setFilter(v);setPage(0);}}/></div>
+    </div>
+    {loadError?<p role="alert" className="error">{loadError}</p>:!busy&&!result.records.length?(
+      <p className="history-empty">{day||filter?'没有符合筛选的记录。':'还没有生成的链接。'}</p>
+    ):null}
+    <HistoryRows IconButton={IconButton} rows={result.records} flash={flash} onRefresh={onRefresh}/>
+    {pages>1&&<nav className="history-pagination" aria-label="历史分页">
+      <button type="button" disabled={busy||page===0} onClick={()=>setPage(n=>n-1)}>上一页</button>
+      <span>{page+1} / {pages}</span>
+      <button type="button" disabled={busy||page+1>=pages} onClick={()=>setPage(n=>n+1)}>下一页</button>
+    </nav>}
+  </div>;
+}
+

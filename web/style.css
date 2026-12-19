@@ -432,3 +432,35 @@ button:focus-visible, input:focus-visible {
   .popup:focus-visible .popup-option[data-active="true"] { outline: 1px solid Highlight; outline-offset: -1px; }
   .popup-option svg { color: currentColor; }
 }
+
+.settings-actions { display:flex; flex-wrap:wrap; gap:4px; min-width:0; }
+.link-check { position:relative; }
+.link-check h2 { margin:0 32px 0 0; font-size:16px; }
+.link-check label { display:block; margin-bottom:4px; }
+.link-check input { width:100%; height:var(--control-height); min-width:0; border:1px solid var(--line); border-radius:var(--control-radius); color:var(--ink); background:var(--surface); padding:0 10px; }
+.link-check input::placeholder { color:var(--placeholder); }
+.link-check .check-feedback { display:block; margin:0; }
+.link-check .check-feedback p { margin:6px 0 0; }
+.link-check .about-actions { margin-top:8px; }
+
+.history-page { display:grid; align-content:start; gap:8px; }
+.history-filters { display:grid; grid-template-columns:1fr 1fr; gap:var(--base-gap); padding-bottom:6px; }
+.history-filters>label,.history-template { min-width:0; display:grid; gap:4px; font-size:12px; color:var(--muted); }
+.history-filters input { width:100%; min-width:0; height:var(--control-height); background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:var(--control-radius); padding:0 8px; }
+.history-list { list-style:none; margin:0; padding:0; }
+.history-list.recent { padding-top:3px; }
+.history-row { display:flex; gap:8px; align-items:center; justify-content:space-between; padding:5px 2px; min-height:49px; border-top:1px solid var(--quiet-line); }
+.history-row:first-child { border-top:0; }
+.history-list.recent .history-row:first-child { border-top:1px solid var(--quiet-line); }
+.history-details { display:grid; min-width:0; }
+.history-details strong { font-size:12px; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+.history-details span { font-size:11px; color:var(--muted); overflow-wrap:anywhere; }
+.history-details span.expired { color:var(--error); }
+.history-tools { display:flex; align-items:center; flex:none; }
+.history-tools button { flex:none; }
+.history-feedback { color:var(--ink) !important; }
+.history-empty { margin:10px 0; color:var(--muted); }
+.history-pagination { display:flex; align-items:center; justify-content:center; gap:7px; }
+
+
+.field-hint { display:block; margin-top:3px; color:var(--muted); font-size:11px; }

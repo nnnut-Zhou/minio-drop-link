@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$PortableZip,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
-    [switch]$Desktop
+    [switch]$Desktop,
+    [switch]$HistoryFixture
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -36,6 +37,7 @@ $view = Join-Path $run 'view'
 $process = $null
 $socket = $null
 $hasBackdrop = $false
+$restoreClientMotion = $null
 $script:sequence = 0
 
 function Property($value,[string]$name) {
@@ -398,6 +400,45 @@ function Verify-NativeQA {
     Write-Output 'LIMIT: runner exposed no isolated CDP endpoint; DOM-only simulated 150% short viewport test was not run. Native screenshots are synthetic Windows CI compositor evidence, not physical mixed-monitor scaling, actual wallpaper/acrylic appearance, or real login.'
 }
 
+function Verify-NativeHistory {
+    if (!$Desktop -or !$HistoryFixture) { return }
+    $fixture = Join-Path $temporaryRoot 'mdl-history-appdata-v1'
+    if (!(Test-Path -LiteralPath (Join-Path $fixture 'MinioDropLink\history-v1') -PathType Container)) {
+        throw 'The isolated DPAPI history fixture was not seeded.'
+    }
+    if (!$process.HasExited) { Stop-Process -Id $process.Id -Force; $null = $process.WaitForExit(8000) }
+    $process.Dispose()
+    $launch.EnvironmentVariables['LOCALAPPDATA'] = $fixture
+    $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $run 'history-view'
+    $launch.EnvironmentVariables.Remove('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS')
+    $script:process = [Diagnostics.Process]::Start($launch)
+    $script:nativeQaWindow = Wait-NativeUI {
+        $process.Refresh()
+        if ($process.MainWindowHandle -ne [IntPtr]::Zero) { $process.MainWindowHandle }
+    } 'packaged app restarted with the synthetic history'
+    if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
+        throw 'Cannot foreground the synthetic history fixture.'
+    }
+    $label = Native-Label @(0x5386,0x53f2,0x8bb0,0x5f55)
+    $unknown = Native-Label @(0x5230,0x671f,0x65f6,0x95f4,0x672a,0x77e5)
+    $button = Wait-NativeUI { Find-NativeUI $label ([Windows.Automation.ControlType]::Button) } 'history entry despite no saved templates'
+    for ($i=5;$i -le 9;$i++) {
+        $expected = "QA-link-$i.txt"
+        $null = Wait-NativeUI { Find-NativeUI $expected $null } "recent item $i"
+    }
+    for ($i=1;$i -le 4;$i++) {
+        if (Find-NativeUI "QA-link-$i.txt" $null) { throw 'More than five completed links leaked into the home view.' }
+    }
+    Native-Frame '08-recent-five-native'
+    $button.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $label ([Windows.Automation.ControlType]::Button)) } 'history trigger focus'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { Find-NativeUI 'QA-link-1.txt' $null } 'older entry from the encrypted history after a new app process'
+    $null = Wait-NativeUI { Find-NativeUI $unknown $null } 'old fixture unknown expiry shown as unknown'
+    Native-Frame '09-history-after-restart-native'
+    Write-Host 'PASS: actual packaged WebView restarted using a synthetic DPAPI history; exactly five completed entries appear at home, full history includes older entries and explicitly marks unknown expiry, including after templates are unavailable.'
+}
+
 if ($Desktop) {
     Add-Type -ReferencedAssemblies @('System.dll','System.Drawing.dll','System.Windows.Forms.dll') -TypeDefinition @'
 using System;
@@ -424,6 +465,15 @@ public sealed class MdlQaBackdrop : Form {
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll",EntryPoint="SystemParametersInfoW")] private static extern bool GetMotion(uint action,uint param,out int value,uint flags);
+    [DllImport("user32.dll",EntryPoint="SystemParametersInfoW")] private static extern bool SetMotion(uint action,uint param,IntPtr value,uint flags);
+    public static int ClientMotion() {
+        int isOn; return GetMotion(0x1042,0,out isOn,0)?(isOn!=0?1:0):-1;
+    }
+    public static bool SetClientMotion(bool isOn) {
+        // Broadcast in this disposable desktop only, without SPIF_UPDATEINIFILE.
+        return SetMotion(0x1043,0,isOn?new IntPtr(1):IntPtr.Zero,2)&&ClientMotion()==(isOn?1:0);
+    }
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window,uint flags);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint processId);
     public static Rectangle AppBounds(IntPtr handle) {
@@ -545,7 +595,17 @@ public sealed class MdlQaBackdrop : Form {
 try {
     foreach($p in @($portable,$local,$view)) { $null = New-Item -ItemType Directory -Force -Path $p }
     Expand-Archive -LiteralPath $zip -DestinationPath $portable -Force
-    if ($Desktop) { $hasBackdrop = [MdlQaBackdrop]::Start() }
+    if ($Desktop) {
+        $hasBackdrop = [MdlQaBackdrop]::Start()
+        $originalMotion = [MdlQaBackdrop]::ClientMotion()
+        if ($originalMotion -eq 0) {
+            $restoreClientMotion = $false
+            if (![MdlQaBackdrop]::SetClientMotion($true)) {
+                Write-Warning 'Runner could not temporarily enable client-area animations; any stationary frames are not motion evidence.'
+            }
+        }
+        Write-Host "Synthetic desktop animation setting: original=$originalMotion; sampled=$([MdlQaBackdrop]::ClientMotion())."
+    }
     $exe = Join-Path $portable 'MinioDropLink.exe'
     # Use Chromium's OS-selected port; never take an address from a target description.
     $launch = [Diagnostics.ProcessStartInfo]::new($exe)
@@ -612,6 +672,7 @@ try {
         # Keep the native suite and motion captures authoritative even if a future runner permits CDP.
         Capture-VerifiedDesktop '00-native-window-before-uia'
         Verify-NativeQA
+        Verify-NativeHistory
         return
     }
     $endpoint = $null
@@ -666,7 +727,12 @@ try {
         }
         $process.Dispose()
     }
-    if ($Desktop) { [MdlQaBackdrop]::StopBackdrop() }
+    if ($Desktop) {
+        if ($null -ne $restoreClientMotion -and ![MdlQaBackdrop]::SetClientMotion($restoreClientMotion)) {
+            Write-Warning 'Could not restore the disposable runner session motion preference.'
+        }
+        [MdlQaBackdrop]::StopBackdrop()
+    }
     if (Test-Path -LiteralPath $run) {
         # A terminated WebView2 child can retain its own isolated profile briefly.
         Remove-Item -LiteralPath $run -Recurse -Force -ErrorAction SilentlyContinue

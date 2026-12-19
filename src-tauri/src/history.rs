@@ -1,0 +1,476 @@
+//! Local completed-link history. A record is written only after a successful signature;
+//! this module never reads job state, probes storage, or exports a presigned URL to the UI.
+use std::{collections::{BTreeMap, BTreeSet}, fs, io, path::{Path, PathBuf}, sync::{Mutex, atomic::{AtomicU64, Ordering}}};
+use serde::{Deserialize, Serialize};
+use url::Url;
+use zeroize::{Zeroize, Zeroizing};
+
+const DIRECTORY: &str = "history-v1";
+const PAGE_SIZE: usize = 50;
+const RECENT_SIZE: usize = 5;
+const MAX_RECORD: usize = 128 * 1024;
+const DOCUMENT: &str = "MinioDropLinkCompletedLink";
+const LOAD_ERROR: &str = "历史记录无法读取或不属于当前 Windows 用户。原文件未更改。";
+const SAVE_ERROR: &str = "无法保存到本地历史记录，已有记录未更改。";
+const INVALID: &str = "历史记录字段不正确。";
+const NOT_FOUND: &str = "找不到这条历史记录。";
+const EXPIRED: &str = "这个下载链接已过期。";
+
+/// Credential-free target snapshot. Never return this through a webview command.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Target {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<String>,
+    pub download: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub object_key: String,
+}
+
+/// Accepted from the native signing-success path only. Times are Unix seconds.
+/// The raw URL is sensitive: this type deliberately has no `Debug` implementation.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CompletedLink {
+    pub id: String,
+    pub file_name: String,
+    pub template_name: String,
+    pub url: String,
+    pub completed_at: i64,
+    pub expires_at: Option<i64>,
+    pub target: Target,
+}
+impl Drop for CompletedLink { fn drop(&mut self) { self.url.zeroize(); } }
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckStatus { Available, Missing, Unknown }
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Check { pub status: CheckStatus, pub checked_at: i64 }
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordView {
+    pub id: String,
+    pub file_name: String,
+    pub template_name: String,
+    pub completed_at: i64,
+    pub expires_at: Option<i64>,
+    pub expired: bool,
+    pub check: Option<Check>,
+    #[serde(skip)]
+    sequence: u64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct HistoryQuery {
+    /// Inclusive beginning and exclusive end, derived by the UI from the user's local dates.
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub template_name: Option<String>,
+    /// Zero-based.
+    pub page: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPage {
+    pub records: Vec<RecordView>,
+    pub total: usize,
+    pub page: usize,
+    pub page_size: usize,
+    pub templates: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Stored {
+    document: String,
+    version: u8,
+    sequence: u64,
+    link: CompletedLink,
+    check: Option<Check>,
+}
+impl Stored {
+    fn index_entry(&self) -> RecordView {
+        RecordView { id: self.link.id.clone(), file_name: self.link.file_name.clone(),
+            template_name: self.link.template_name.clone(), completed_at: self.link.completed_at,
+            expires_at: self.link.expires_at, expired: false, check: self.check, sequence: self.sequence }
+    }
+    fn validate(&self, id: &str) -> bool {
+        self.document == DOCUMENT && self.version == 1 && self.sequence > 0 && self.link.id == id &&
+            self.link.validate() && self.check.is_none_or(|c| valid_time(c.checked_at))
+    }
+}
+
+/// One user-scoped encrypted file per completed link. Per-record writes avoid rewriting
+/// prior credentials or enlarging a shared index; only sanitized view data stays cached.
+pub struct History {
+    root: PathBuf,
+    index: Mutex<BTreeMap<String, RecordView>>,
+    last_sequence: AtomicU64,
+}
+impl History {
+    pub fn open(root: &Path) -> Result<Self, String> {
+        let mut index = BTreeMap::new();
+        let mut last_sequence = 0;
+        let dir = root.join(DIRECTORY);
+        let load = || LOAD_ERROR.to_owned();
+        if !root.is_absolute() { return Err(load()); }
+        if real_dir(root).map_err(|_| load())? && real_dir(&dir).map_err(|_| load())? {
+            let mut backup_ids = BTreeSet::new();
+            for item in fs::read_dir(&dir).map_err(|_| load())? {
+                let item = item.map_err(|_| load())?;
+                let name = item.file_name();
+                let Some(name) = name.to_str() else { continue; };
+                if let Some(id) = name.strip_suffix(".dat").filter(|s| valid_id(s)) {
+                    let entry = read(&dir,id)?.ok_or_else(load)?;
+                    last_sequence = last_sequence.max(entry.sequence);
+                    index.insert(id.to_owned(),entry.index_entry());
+                } else if let Some((id, suffix)) = name.split_once(".dat.") {
+                    if valid_id(id) && suffix.strip_suffix(".backup").is_some_and(valid_id) {
+                        backup_ids.insert(id.to_owned());
+                    }
+                }
+            }
+            // An interrupted ReplaceFileW can leave the previous encrypted record under
+            // a backup name. Never hide it and start writing replacements as if it were lost.
+            if backup_ids.iter().any(|id| !index.contains_key(id)) { return Err(load()); }
+        }
+        Ok(Self { root: root.to_owned(), index: Mutex::new(index), last_sequence: AtomicU64::new(last_sequence) })
+    }
+    fn dir(&self) -> PathBuf { self.root.join(DIRECTORY) }
+
+    pub fn record_success(&self, link: CompletedLink) -> Result<(), String> {
+        if !link.validate() { return Err(INVALID.into()); }
+        let mut index = self.index.lock().map_err(|_| SAVE_ERROR.to_owned())?;
+        if index.contains_key(&link.id) {
+            // Stable job ID makes duplicate success notifications harmless. Never let a
+            // new claim with the same ID silently replace a different signed object.
+            let existing = self.read_known(&link.id)?;
+            if existing.link.target==link.target && existing.link.url==link.url &&
+                existing.link.file_name==link.file_name && existing.link.template_name==link.template_name
+            { return Ok(()); }
+            return Err(INVALID.into());
+        }
+        let dir = self.dir();
+        for path in [&self.root,&dir] {
+            crate::settings::private_directory(path).map_err(|_| SAVE_ERROR.to_owned())?;
+        }
+        // Resolve same-second finishes by actual insertion order (not random UUID order).
+        // Rank loads/stores are serialized by the index mutex.
+        let sequence=self.last_sequence.load(Ordering::Relaxed).checked_add(1).ok_or_else(|| SAVE_ERROR.to_owned())?;
+        let stored = Stored { document: DOCUMENT.into(), version: 1, sequence, link, check: None };
+        // Reject an unexpected existing record instead of editing history outside the index.
+        if read(&dir,&stored.link.id)?.is_some() { return Err(SAVE_ERROR.into()); }
+        write(&dir,&stored)?;
+        index.insert(stored.link.id.clone(),stored.index_entry());
+        self.last_sequence.store(sequence,Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn recent(&self, now: i64) -> Result<Vec<RecordView>, String> {
+        let index = self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
+        let mut latest: Vec<&RecordView> = Vec::with_capacity(RECENT_SIZE+1);
+        for row in index.values() {
+            let i = latest.partition_point(|other| newest(other,row).is_le());
+            if i < RECENT_SIZE {
+                latest.insert(i,row);
+                latest.truncate(RECENT_SIZE);
+            }
+        }
+        Ok(latest.into_iter().map(|r| at_time(r,now)).collect())
+    }
+
+    pub fn list(&self, query: HistoryQuery, now: i64) -> Result<HistoryPage, String> {
+        if query.from.is_some_and(|v| !valid_time(v)) || query.to.is_some_and(|v| !valid_time(v)) ||
+            matches!((query.from,query.to),(Some(a),Some(b)) if a>=b) ||
+            query.template_name.as_deref().is_some_and(|v| !valid_template(v))
+        { return Err(INVALID.into()); }
+        let index=self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
+        let templates=index.values().map(|r| r.template_name.as_str()).collect::<BTreeSet<_>>()
+            .into_iter().map(str::to_owned).collect();
+        let mut matching=index.values().filter(|r|
+            query.from.is_none_or(|from| r.completed_at>=from) && query.to.is_none_or(|to| r.completed_at<to) &&
+            query.template_name.as_ref().is_none_or(|name| &r.template_name==name)).collect::<Vec<_>>();
+        matching.sort_unstable_by(|a,b| newest(a,b));
+        let total=matching.len();
+        let page=query.page.min(total.saturating_sub(1)/PAGE_SIZE);
+        let records=matching.into_iter().skip(page*PAGE_SIZE).take(PAGE_SIZE).map(|r| at_time(r,now)).collect();
+        Ok(HistoryPage { records,total,page,page_size:PAGE_SIZE,templates })
+    }
+
+    /// Native clipboard use only. Unknown expiry is not represented as known/not expired in UI.
+    pub fn copyable_url(&self, id: &str, now: i64) -> Result<String, String> {
+        let index = self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
+        if !valid_id(id) || !index.contains_key(id) { return Err(NOT_FOUND.into()); }
+        let mut entry=self.read_known(id)?;
+        if entry.link.expires_at.is_some_and(|expires| expires<=now) { return Err(EXPIRED.into()); }
+        // No extra in-memory clone. The caller should send straight to the clipboard.
+        Ok(std::mem::take(&mut entry.link.url))
+    }
+    /// Explicit native health verification only; never bind this as an IPC command.
+    /// Unlike clipboard lookup, a known local expiry does not hide the original URL
+    /// from the native verifier, which can classify expiry without sending a request.
+    pub fn inspect_url(&self, id: &str) -> Result<String, String> {
+        let index=self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
+        if !valid_id(id) || !index.contains_key(id) { return Err(NOT_FOUND.into()); }
+        let mut entry=self.read_known(id)?;
+        Ok(std::mem::take(&mut entry.link.url))
+    }
+    pub fn target(&self, id: &str) -> Result<Target, String> {
+        let index=self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
+        if !valid_id(id) || !index.contains_key(id) { return Err(NOT_FOUND.into()); }
+        Ok(self.read_known(id)?.link.target.clone())
+    }
+    pub fn record_check(&self, id: &str, check: Check) -> Result<(), String> {
+        if !valid_time(check.checked_at) { return Err(INVALID.into()); }
+        let mut index=self.index.lock().map_err(|_| SAVE_ERROR.to_owned())?;
+        if !valid_id(id) || !index.contains_key(id) { return Err(NOT_FOUND.into()); }
+        let mut entry=self.read_known(id)?;
+        if entry.check.is_some_and(|prior| prior.checked_at>check.checked_at) || entry.check==Some(check) { return Ok(()); }
+        entry.check=Some(check);
+        write(&self.dir(),&entry)?;
+        index.insert(id.to_owned(),entry.index_entry());
+        Ok(())
+    }
+    fn read_known(&self,id: &str) -> Result<Stored,String> {
+        let dir=self.dir();
+        if !real_dir(&self.root).unwrap_or(false) || !real_dir(&dir).unwrap_or(false) { return Err(LOAD_ERROR.into()); }
+        read(&dir,id)?.ok_or_else(|| LOAD_ERROR.to_owned())
+    }
+}
+
+fn real_dir(path:&Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() && !reparse(&m) => Ok(true),
+        Err(e) if e.kind()==io::ErrorKind::NotFound => Ok(false),
+        Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+        Err(e) => Err(e),
+    }
+}
+fn reparse(m:&fs::Metadata) -> bool {
+    #[cfg(windows)] { use std::os::windows::fs::MetadataExt; m.file_attributes() & 0x400!=0 }
+    #[cfg(not(windows))] { m.file_type().is_symlink() }
+}
+fn read(dir:&Path,id:&str) -> Result<Option<Stored>,String> {
+    if !valid_id(id) { return Err(LOAD_ERROR.into()); }
+    let load=|| LOAD_ERROR.to_owned();
+    let Some(cipher)=crate::settings::read_optional(&dir.join(format!("{id}.dat")),MAX_RECORD).map_err(|_|load())?
+        else { return Ok(None) };
+    let plain=Zeroizing::new(crate::settings::dpapi(&cipher,false).map_err(|_|load())?);
+    if plain.len()>MAX_RECORD { return Err(load()); }
+    let value: Stored=serde_json::from_slice(&plain).map_err(|_|load())?;
+    if !value.validate(id) { return Err(load()); }
+    Ok(Some(value))
+}
+fn write(dir:&Path,value:&Stored) -> Result<(),String> {
+    let save=|| SAVE_ERROR.to_owned();
+    let plain=Zeroizing::new(serde_json::to_vec(value).map_err(|_| save())?);
+    if plain.len()>MAX_RECORD { return Err(save()); }
+    let cipher=crate::settings::dpapi(&plain,true).map_err(|_| save())?;
+    if cipher.len()>MAX_RECORD { return Err(save()); }
+    crate::settings::replace_file(dir,&format!("{}.dat",value.link.id),&cipher).map_err(|_| save())
+}
+fn newest(a:&RecordView,b:&RecordView) -> std::cmp::Ordering {
+    b.completed_at.cmp(&a.completed_at).then_with(|| b.sequence.cmp(&a.sequence)).then_with(|| b.id.cmp(&a.id))
+}
+fn at_time(r:&RecordView,now:i64) -> RecordView {
+    let mut row=r.clone();
+    row.expired=row.expires_at.is_some_and(|expires| expires<=now);
+    row
+}
+fn valid_id(id:&str) -> bool {
+    id.len()==32 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+fn valid_template(name:&str) -> bool {
+    !name.is_empty() && name.trim()==name && name.encode_utf16().count()<=40 && !name.chars().any(char::is_control)
+}
+fn valid_time(t:i64) -> bool { (0..253_402_300_800).contains(&t) }
+fn endpoint(s:&str,https_only:bool) -> Option<Url> {
+    if s.len()>2048 || s.contains('\\') || s.chars().any(|c| c.is_control() || c.is_whitespace()) { return None; }
+    let (_,tail)=s.split_once("://")?;
+    let authority=tail.strip_suffix('/').unwrap_or(tail);
+    if authority.contains(['/', '@', '?', '#']) { return None; }
+    let u=Url::parse(s).ok()?;
+    (u.host().is_some() && u.path()=="/" && u.query().is_none() && u.fragment().is_none() &&
+        (u.scheme()=="https" || (!https_only && u.scheme()=="http"))).then_some(u)
+}
+fn decoded_path(s:&str) -> Option<String> {
+    let mut raw=s.bytes();
+    let mut decoded=Vec::with_capacity(s.len());
+    while let Some(b)=raw.next() {
+        decoded.push(if b==b'%' { ((raw.next()? as char).to_digit(16)? as u8)<<4 |
+                (raw.next()? as char).to_digit(16)? as u8 } else { b });
+    }
+    String::from_utf8(decoded).ok()
+}
+impl CompletedLink {
+    fn validate(&self) -> bool {
+        let Target { upload,download,bucket,prefix,object_key }=&self.target;
+        let Some(expected)=endpoint(download,true) else { return false };
+        let alnum=|b:u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+        let Some(first)=bucket.bytes().next() else { return false };
+        let name=&self.file_name;
+        if !valid_id(&self.id) || !valid_template(&self.template_name) || !valid_time(self.completed_at) ||
+            self.expires_at.is_some_and(|t| !valid_time(t)) || upload.as_deref().is_some_and(|endpoint_value| endpoint(endpoint_value,false).is_none()) ||
+            !(3..=63).contains(&bucket.len()) || !alnum(first) || !bucket.bytes().last().is_some_and(alnum) ||
+            bucket.contains("..") || !bucket.bytes().all(|b| alnum(b) || matches!(b,b'-'|b'.')) ||
+            prefix.len()>700 || (!prefix.is_empty() && prefix.split('/').any(|p| p.is_empty() || p=="." || p==".." ||
+                p.chars().any(|c| c.is_control() || "\\:?#".contains(c)))) ||
+            name.trim().is_empty() || name=="." || name==".." || name.chars().any(|c| c.is_control() || matches!(c,'/'|'\\')) ||
+            object_key.len()>1024 || object_key.contains('\\') || object_key.split('/').any(|p| p.is_empty() || p=="." || p=="..") ||
+            object_key.rsplit('/').next()!=Some(name.as_str()) ||
+            (!prefix.is_empty() && !object_key.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'))) ||
+            self.url.len()>16_000 || self.url.contains('\\') || self.url.chars().any(|c| c.is_control() || c.is_whitespace())
+        { return false; }
+        let Ok(u)=Url::parse(&self.url) else { return false };
+        let path=format!("/{bucket}/{object_key}");
+        let raw_authority=self.url.split_once("://").map(|(_,rest)| rest.split('/').next().unwrap_or(""));
+        // Success is validated by the signing engine. Here repeat identity and destination
+        // checks on decrypted storage instead of recomputing the signature or its expiry.
+        u.origin()==expected.origin() && u.username().is_empty() && u.password().is_none() &&
+            raw_authority.is_some_and(|s| !s.contains('@')) && u.fragment().is_none() &&
+            u.query().is_some_and(|q| !q.is_empty()) && decoded_path(u.path()).as_deref()==Some(path.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Temp(PathBuf);
+    impl Temp { fn new() -> Self { Self(std::env::temp_dir().join(format!("mdl-history-{}",uuid::Uuid::new_v4().simple()))) } }
+    impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
+    fn sample(n:usize,time:i64,template:&str) -> CompletedLink {
+        CompletedLink { id:format!("{n:032x}"), file_name:"中文 #1.jpg".into(), template_name:template.into(),
+            url:"https://download.example.invalid:9443/test-bucket/jobs/unique/%E4%B8%AD%E6%96%87%20%231.jpg?X-Amz-Signature=fixture-only".into(),
+            completed_at:time, expires_at:Some(time+100),
+            target:Target { upload:None, download:"https://download.example.invalid:9443/".into(),
+                bucket:"test-bucket".into(),prefix:"jobs".into(),object_key:"jobs/unique/中文 #1.jpg".into() } }
+    }
+    /// QA-only fixture for launching the real portable UI with a disposable LOCALAPPDATA.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "creates synthetic DPAPI-protected history for the Windows UI runner"]
+    fn seed_windows_ui_fixture() {
+        use std::time::{SystemTime,UNIX_EPOCH};
+        assert_eq!(std::env::var("GITHUB_ACTIONS").ok().as_deref(),Some("true"),
+            "fixture seeding is allowed only on the disposable GitHub Windows runner");
+        let runner=std::env::var_os("RUNNER_TEMP").map(PathBuf::from).expect("RUNNER_TEMP must be set");
+        assert!(runner.is_absolute() && !runner.components().any(|c| matches!(c,std::path::Component::ParentDir)) &&
+            real_dir(&runner).unwrap_or(false),"RUNNER_TEMP must be a real absolute directory");
+        let fixture=runner.join("mdl-history-appdata-v1");
+        // A retry may reuse a runner. Never append to, replace, or remove an existing fixture.
+        fs::create_dir(&fixture).expect("refusing to seed into a pre-existing fixture directory");
+        let root=fixture.join("MinioDropLink");
+        let book=History::open(&root).expect("could not initialize isolated fixture history");
+        let now=i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
+        for i in 1..=9 {
+            let template=if i<=4 {"旧模板"} else {"当前模板"};
+            let offset=if i<=4 { 86_400+(5-i)*60 } else { (10-i)*60 };
+            let mut row=sample(i,now-offset as i64,template);
+            row.file_name=format!("QA-link-{i}.txt");
+            row.target.object_key=format!("jobs/synthetic-{i}/{}",row.file_name);
+            row.url=format!("https://download.example.invalid:9443/test-bucket/{}?X-Amz-Signature=fixture-only",row.target.object_key);
+            row.expires_at=(i!=1).then_some(now+3600);
+            book.record_success(row).expect("could not protect synthetic checkpoint");
+        }
+        let recent=book.recent(now).unwrap();
+        assert_eq!(recent.len(),5);
+        assert_eq!(recent[0].file_name,"QA-link-9.txt");
+        assert_eq!(book.list(HistoryQuery::default(),now).unwrap().total,9);
+    }
+    #[test]
+    fn protected_reopen_views_do_not_expose_url_and_checks_do_not_refresh_expiry() {
+        let temp=Temp::new();
+        let book=History::open(&temp.0).unwrap();
+        assert!(!temp.0.exists());
+        let a=sample(1,1000,"初始模板");
+        let id=a.id.clone();
+        let url=a.url.clone();
+        book.record_success(a).unwrap();
+        book.record_success(sample(1,1000,"初始模板")).unwrap();
+        assert!(book.record_success(sample(1,1001,"改名")).is_err());
+        book.record_check(&id,Check { status:CheckStatus::Missing,checked_at:1080 }).unwrap();
+        book.record_check(&id,Check { status:CheckStatus::Available,checked_at:1060 }).unwrap();
+        let cipher=fs::read(temp.0.join(DIRECTORY).join(format!("{id}.dat"))).unwrap();
+        assert!(!cipher.windows(url.len()).any(|w| w==url.as_bytes()));
+        drop(book);
+        let book=History::open(&temp.0).unwrap();
+        let r=book.recent(1100).unwrap().remove(0);
+        assert!(r.expired && r.expires_at==Some(1100));
+        assert_eq!(r.template_name,"初始模板");
+        assert!(r.check.is_some_and(|c| c.status==CheckStatus::Missing && c.checked_at==1080));
+        let public=serde_json::to_string(&r).unwrap();
+        assert!(!public.contains("https") && !public.contains("target") && !public.contains("signature"));
+        assert_eq!(book.target(&id).unwrap().object_key,"jobs/unique/中文 #1.jpg");
+        assert_eq!(book.copyable_url(&id,1099).unwrap(),url);
+        assert_eq!(book.copyable_url(&id,1100).err().as_deref(),Some(EXPIRED));
+        assert_eq!(book.inspect_url(&id).unwrap(),url);
+    }
+    #[test]
+    fn paging_recent_filters_and_unknown_expiry_are_distinct() {
+        let temp=Temp::new(); let book=History::open(&temp.0).unwrap();
+        for i in 1..=53 {
+            let mut a=sample(i,1000+i as i64,if i%2==0 {"偶数"}else{"奇数"});
+            if i==53 { a.expires_at=None; }
+            book.record_success(a).unwrap();
+        }
+        let recent=book.recent(1200).unwrap();
+        assert_eq!(recent.iter().map(|r|r.completed_at).collect::<Vec<_>>(),vec![1053,1052,1051,1050,1049]);
+        assert!(!recent[0].expired && recent[0].expires_at.is_none());
+        assert!(book.copyable_url(&recent[0].id,9999).is_ok());
+        let first=book.list(HistoryQuery::default(),1020).unwrap();
+        let second=book.list(HistoryQuery { page:1,..Default::default() },1020).unwrap();
+        assert_eq!((first.total,first.records.len(),second.records.len()),(53,50,3));
+        assert_eq!(second.records[2].completed_at,1001);
+        let filtered=book.list(HistoryQuery { from:Some(1002),to:Some(1008),template_name:Some("偶数".into()),page:99 },1030).unwrap();
+        assert_eq!((filtered.total,filtered.page,filtered.templates.len()),(3,0,2));
+        assert_eq!(filtered.records.iter().map(|r|r.completed_at).collect::<Vec<_>>(),vec![1006,1004,1002]);
+    }
+    #[test]
+    fn same_second_finishes_use_insertion_order_even_after_reopen() {
+        let temp=Temp::new(); let book=History::open(&temp.0).unwrap();
+        for i in (2..=8).rev() { book.record_success(sample(i,1000,"模板")).unwrap(); }
+        drop(book);
+        let book=History::open(&temp.0).unwrap();
+        book.record_success(sample(1,1000,"模板")).unwrap();
+        let ids=book.recent(1100).unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids,(1..=5).map(|i| format!("{i:032x}")).collect::<Vec<_>>());
+    }
+    #[test]
+    fn wrong_origins_paths_and_invalid_fields_are_rejected_before_write() {
+        let temp=Temp::new(); let book=History::open(&temp.0).unwrap();
+        let mut a=sample(1,1000,"模板"); a.url=a.url.replace("download.example.invalid","other.example.invalid");
+        assert!(book.record_success(a).is_err());
+        let mut b=sample(2,1000,"模板"); b.url=b.url.replace("/jobs/unique/","/jobs/wrong/");
+        assert!(book.record_success(b).is_err());
+        let mut c=sample(3,1000,"模板"); c.target.upload=Some("http://credentials@internal.example.invalid/".into());
+        assert!(book.record_success(c).is_err());
+        assert!(!temp.0.exists());
+        assert!(book.target("../../malicious").is_err());
+    }
+    #[test]
+    fn corrupted_cipher_and_orphan_replacement_never_overwrite_prior_data() {
+        let temp=Temp::new(); let book=History::open(&temp.0).unwrap();
+        let a=sample(1,1000,"模板"); let id=a.id.clone();
+        book.record_success(a).unwrap();
+        let dest=temp.0.join(DIRECTORY).join(format!("{id}.dat"));
+        let original=fs::read(&dest).unwrap();
+        let mut bad=original.clone(); bad[0]^=0xFF;
+        fs::write(&dest,&bad).unwrap();
+        assert!(book.copyable_url(&id,1001).is_err());
+        assert!(book.record_check(&id,Check{status:CheckStatus::Unknown,checked_at:1001}).is_err());
+        assert!(History::open(&temp.0).is_err());
+        assert_eq!(fs::read(&dest).unwrap(),bad);
+        fs::write(&dest,&original).unwrap();
+        let backup=dest.with_file_name(format!("{id}.dat.{}.backup",uuid::Uuid::new_v4().simple()));
+        fs::rename(&dest,&backup).unwrap();
+        assert!(History::open(&temp.0).is_err());
+        assert_eq!(fs::read(backup).unwrap(),original);
+    }
+}

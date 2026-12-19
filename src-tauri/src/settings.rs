@@ -53,6 +53,7 @@ pub struct Profile {
     pub secret: String,
     pub bucket: String,
     pub prefix: String,
+    pub expiry: Option<String>,
 }
 
 impl Drop for Profile {
@@ -99,6 +100,7 @@ impl Profile {
         {
             return Err("请输入有效的对象前缀，以 / 分隔且不能含空路径、点路径或保留字符。".into());
         }
+        self.expiry = crate::engine::normalize_expiry(self.expiry.as_deref())?;
         Ok(self)
     }
 }
@@ -181,6 +183,7 @@ pub struct TemplateView {
     pub credentials_saved: bool,
     pub bucket: String,
     pub prefix: String,
+    pub expiry: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -194,6 +197,7 @@ pub struct TemplateInput {
     pub bucket: String,
     #[serde(default)]
     pub prefix: String,
+    pub expiry: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -224,6 +228,8 @@ struct DiskProfile {
     secret: String,
     bucket: String,
     prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expiry: Option<String>,
 }
 
 impl Drop for DiskProfile {
@@ -237,7 +243,7 @@ impl From<&Profile> for DiskProfile {
     fn from(p: &Profile) -> Self {
         Self {
             upload: p.upload.clone(), download: p.download.clone(), access: p.access.clone(),
-            secret: p.secret.clone(), bucket: p.bucket.clone(), prefix: Some(p.prefix.clone()),
+            secret: p.secret.clone(), bucket: p.bucket.clone(), prefix: Some(p.prefix.clone()), expiry: p.expiry.clone(),
         }
     }
 }
@@ -247,7 +253,7 @@ impl DiskProfile {
         Profile {
             upload: std::mem::take(&mut self.upload), download: std::mem::take(&mut self.download),
             access: std::mem::take(&mut self.access), secret: std::mem::take(&mut self.secret),
-            bucket: std::mem::take(&mut self.bucket), prefix: self.prefix.take().unwrap_or_default(),
+            bucket: std::mem::take(&mut self.bucket), prefix: self.prefix.take().unwrap_or_default(), expiry: self.expiry.take(),
         }.normalized()
     }
 }
@@ -293,7 +299,7 @@ impl Settings {
             let clear = Zeroizing::new(dpapi(&cipher, false).map_err(|_| BAD_SETTINGS.to_owned())?);
             let mut credentials = Zeroizing::new(serde_json::from_slice::<[String; 2]>(&clear).map_err(|_| BAD_SETTINGS.to_owned())?);
             let profile = Profile {
-                upload: legacy.upload, download: legacy.download, bucket: legacy.bucket, prefix: legacy.prefix.unwrap_or_default(),
+                upload: legacy.upload, download: legacy.download, bucket: legacy.bucket, prefix: legacy.prefix.unwrap_or_default(), expiry: None,
                 access: std::mem::take(&mut credentials[0]), secret: std::mem::take(&mut credentials[1]),
             }.normalized().map_err(|_| BAD_SETTINGS.to_owned())?;
             // Do not rewrite either old file on launch, including legacy single-template configuration.
@@ -383,6 +389,11 @@ impl Settings {
     }
 
     pub fn save_template_input(&mut self, input: TemplateInput) -> Result<(), String> {
+        let (name, profile) = self.template_input(input)?;
+        self.save_template(&name, profile)
+    }
+
+    fn template_input(&self, input: TemplateInput) -> Result<(String, Profile), String> {
         let name = checked_name(&input.name)?;
         let existing = self.template(name);
         let replacement = |new: Option<String>, old: Option<&String>| {
@@ -392,8 +403,10 @@ impl Settings {
             upload: input.upload, download: input.download, bucket: input.bucket, prefix: input.prefix,
             access: replacement(input.access, existing.map(|t| &t.profile.access)),
             secret: replacement(input.secret, existing.map(|t| &t.profile.secret)),
-        };
-        self.save_template(name, profile)
+            // Omitted: keep a previous custom value. Explicit blank: reset to mc default.
+            expiry: input.expiry.or_else(|| existing.and_then(|t|t.profile.expiry.clone())),
+        }.normalized()?;
+        Ok((name.to_owned(),profile))
     }
 
     pub fn select_template(&mut self, name: &str) -> Result<(), String> {
@@ -427,7 +440,7 @@ impl Settings {
             templates: self.templates.iter().map(|t| TemplateView {
                 name: t.name.clone(), upload: t.profile.upload.clone(), download: t.profile.download.clone(),
                 credentials_saved: !t.profile.access.is_empty() && !t.profile.secret.is_empty(),
-                bucket: t.profile.bucket.clone(), prefix: t.profile.prefix.clone(),
+                bucket: t.profile.bucket.clone(), prefix: t.profile.prefix.clone(), expiry: t.profile.expiry.clone(),
             }).collect(),
         }
     }
@@ -500,7 +513,7 @@ fn verify_optional_directory(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn read_optional(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_optional(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
     let file = match OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path) {
         Ok(f) => f, Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(e),
     };
@@ -560,7 +573,7 @@ pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
     }
 }
 
-fn dpapi(input: &[u8], protect: bool) -> io::Result<Vec<u8>> {
+pub(crate) fn dpapi(input: &[u8], protect: bool) -> io::Result<Vec<u8>> {
     let len = u32::try_from(input.len()).map_err(|_| io::ErrorKind::InvalidData)?;
     let source = CRYPT_INTEGER_BLOB { cbData: len, pbData: input.as_ptr() as *mut u8 };
     let mut target: CRYPT_INTEGER_BLOB = unsafe { zeroed() };
@@ -584,7 +597,7 @@ fn dpapi(input: &[u8], protect: bool) -> io::Result<Vec<u8>> {
 struct TempPath(PathBuf);
 impl Drop for TempPath { fn drop(&mut self) { let _ = fs::remove_file(&self.0); } }
 
-fn replace_file(root: &Path, name: &str, data: &[u8]) -> io::Result<()> {
+pub(crate) fn replace_file(root: &Path, name: &str, data: &[u8]) -> io::Result<()> {
     let final_path = root.join(name);
     let temp = TempPath(root.join(format!("{name}.{}.tmp", Uuid::new_v4().simple())));
     {
@@ -753,6 +766,7 @@ mod tests {
         assert_eq!(settings.close_behavior, CloseBehavior::Background);
         assert_eq!(settings.theme, Theme::Dark);
         assert_eq!(settings.active_profile().unwrap().secret, "fixture-value");
+        assert_eq!(settings.active_profile().unwrap().expiry, None);
         let v = serde_json::to_value(settings.view()).unwrap();
         assert_eq!(v["selectedTemplate"], "UPGRADE");
         assert_eq!(v["templates"][0]["credentialsSaved"], true);
@@ -787,6 +801,36 @@ mod tests {
         assert!(Settings::load_at(&root).is_err());
         assert!(settings.save_at(&root).is_err());
         fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn expiry_wire_preserves_edits_resets_explicit_blank_and_omits_default_on_disk() {
+        let raw = existing_fixture();
+        let encrypted=dpapi(&raw,true).unwrap();
+        let mut settings=Settings::decode(&encrypted).unwrap();
+        let base = serde_json::json!({"name":"upgrade","upload":"http://127.0.0.1:9000",
+            "download":"https://download.example.invalid","bucket":"sample-bucket"});
+        let mut custom=base.clone();
+        custom["expiry"]=" 2D6H ".into();
+        let (name, profile)=settings.template_input(serde_json::from_value(custom).unwrap()).unwrap();
+        assert_eq!(profile.expiry.as_deref(),Some("2d6h"));
+        settings.apply_template(&name,profile).unwrap();
+        let current=settings.active_profile().unwrap();
+        let disk=serde_json::to_value(DiskProfile::from(current)).unwrap();
+        assert_eq!(disk["Expiry"],"2d6h");
+        let read:DiskProfile=serde_json::from_value(disk).unwrap();
+        assert_eq!(read.take_profile().unwrap().expiry.as_deref(),Some("2d6h"));
+        let view=serde_json::to_value(settings.view()).unwrap();
+        assert_eq!(view["templates"][0]["expiry"],"2d6h");
+        let (_,still)=settings.template_input(serde_json::from_value(base.clone()).unwrap()).unwrap();
+        assert_eq!(still.expiry.as_deref(),Some("2d6h"));
+        let mut reset=base.clone();
+        reset["expiry"]="".into();
+        let (_,reset)=settings.template_input(serde_json::from_value(reset).unwrap()).unwrap();
+        assert_eq!(reset.expiry,None);
+        assert!(serde_json::to_value(DiskProfile::from(&reset)).unwrap().get("Expiry").is_none());
+        let mut invalid=base;
+        invalid["expiry"]="8d".into();
+        assert!(settings.template_input(serde_json::from_value(invalid).unwrap()).is_err());
     }
     #[test]
     fn startup_argument_reuses_v04_path_quoting() {
