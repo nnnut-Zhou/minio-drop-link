@@ -457,6 +457,31 @@ mod tests {
         )
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "disposable Windows runner HTTPS and certificate trust fixture"]
+    fn windows_winhttp_loopback() {
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(),Ok("true"));
+        assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(),Ok("github-hosted"));
+        let origin=std::env::var("MDL_LINK_HEALTH_TEST_ORIGIN").unwrap();
+        assert!(origin.strip_prefix("https://127.0.0.1:").and_then(|p|p.parse::<u16>().ok()).is_some_and(|p|p>1024));
+        let phase=std::env::var("MDL_LINK_HEALTH_TEST_PHASE").unwrap();
+        let at=parse_utc("20261219T040511Z").unwrap();
+        let check_fixture=|path:&str| {
+            let raw=link(path,"20261219T040510Z","3600").replacen(WEB,&origin,1);
+            check_at(&raw,&origin,BUCKET,"surveys",None,true,at,send_probe).unwrap().probe
+        };
+        let initial=check_fixture("surveys/%E8%88%AA%E6%8B%8D%20%2B%20100%25.mp4");
+        if phase=="untrusted" {
+            assert_eq!((initial.status,initial.http_status),(ProbeStatus::Unavailable,None));
+        } else {
+            assert_eq!(phase,"trusted");
+            assert_eq!((initial.status,initial.http_status),(ProbeStatus::PartialContent,Some(206)));
+            let redirect=check_fixture("surveys/redirect.mp4");
+            assert_eq!((redirect.status,redirect.http_status),(ProbeStatus::RedirectNotFollowed,Some(302)));
+        }
+    }
+
     #[test]
     fn partial_is_confirmed_only_by_the_requested_range_header() {
         assert!(exact_first_byte_range("bytes 0-0/14"));

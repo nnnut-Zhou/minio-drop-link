@@ -73,6 +73,11 @@ jobs:
           $assets = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package'
           $gate = Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa/MinioDropLink-WebView2Gate-QA-DO-NOT-DISTRIBUTE.exe'
           ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.5.0-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.5.0-windows-x64.zip') -GateProbeInstaller $gate
+      - name: Verify guarded WinHTTP on disposable TLS loopback only
+        shell: pwsh
+        run: |
+          python tests/tauri_link_health_windows.py --disposable-runner
+          if ($LASTEXITCODE -ne 0) { throw 'WinHTTP TLS loopback failed.' }
       - name: Verify the packaged WebView interface and capture synthetic frames
         id: webview
         continue-on-error: true
