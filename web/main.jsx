@@ -32,7 +32,8 @@ function Choice({value,options,label,change,compact=false,disabled=false}){
     if(!open||!button.current||!list.current)return;
     function place(){
       const r=button.current?.getBoundingClientRect(), b=list.current;if(!r||!b)return;
-      const height=Math.min(b.scrollHeight,240,window.innerHeight-18);
+      const border=Math.max(0,b.offsetHeight-b.clientHeight);
+      const height=Math.min(b.scrollHeight+border,240,window.innerHeight-18);
       let y=r.bottom+6;
       if(y+height>window.innerHeight-8 && r.top-height-6>8)y=r.top-height-6;
       const bounded=Math.max(8,Math.min(y,window.innerHeight-height-8));
@@ -42,7 +43,7 @@ function Choice({value,options,label,change,compact=false,disabled=false}){
     place();window.addEventListener('resize',place);window.addEventListener('scroll',place,true);
     document.addEventListener('pointerdown',outside);return()=>{window.removeEventListener('resize',place);window.removeEventListener('scroll',place,true);document.removeEventListener('pointerdown',outside);};
   },[open]);
-  useEffect(()=>{if(open)list.current?.children[active]?.focus({preventScroll:true});},[open,active]);
+  useEffect(()=>{if(!open)return;const row=list.current?.children[active];row?.focus({preventScroll:true});row?.scrollIntoView({block:'nearest',inline:'nearest'});},[open,active]);
   return <><button type="button" ref={button} aria-label={label} aria-expanded={open} aria-haspopup="listbox" className={compact?'route choice':'choice'} onKeyDown={e=>key(e,selected)} disabled={disabled} onClick={()=>{setActive(selected);setOpen(!open);}}><span>{options.find(o=>o.value===value)?.label||label}</span><Icon name="down"/></button>
   {open&&createPortal(<div className="popup" role="listbox" aria-label={label} style={pos} ref={list}>{options.map((o,i)=><button key={o.value} type="button" role="option" aria-selected={o.value===value} tabIndex={-1} className={o.value===value?'selected':''} onKeyDown={e=>key(e,i)} onClick={()=>commit(i)}><span>{o.label}</span>{o.value===value&&<Icon name="check"/>}</button>)}</div>,document.body)}</>;
 }
