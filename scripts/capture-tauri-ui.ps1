@@ -614,15 +614,19 @@ try {
     $launch = [Diagnostics.ProcessStartInfo]::new($exe)
     $launch.UseShellExecute = $false
     $launch.WorkingDirectory = $portable
-    $appData = $local
     if ($HistoryFixture) {
-        $fixture = Join-Path $temporaryRoot 'mdl-history-appdata-v1'
-        if (!(Test-Path -LiteralPath (Join-Path $fixture 'MinioDropLink\history-v1') -PathType Container)) {
-            throw 'The isolated DPAPI history fixture was not seeded.'
-        }
-        $appData = $fixture
+        # Keep the same disposable, Windows-tested WebView ancestry as the
+        # ordinary first-run test. Only copy the nine encrypted history files
+        # written by the separate fixture process, never any settings or secret.
+        $from = Join-Path $temporaryRoot 'mdl-history-appdata-v1\MinioDropLink\history-v1'
+        $sealed = @(Get-ChildItem -LiteralPath $from -File -ErrorAction Stop | Where-Object {
+            $_.Name -match '^[0-9a-f]{32}\.dat$' -and !($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        })
+        if ($sealed.Count -ne 9) { throw 'Expected exactly nine disposable encrypted history records.' }
+        $to = New-Item -ItemType Directory -Path (Join-Path $local 'MinioDropLink\history-v1') -Force
+        foreach ($item in $sealed) { Copy-Item -LiteralPath $item.FullName -Destination $to.FullName }
     }
-    $launch.EnvironmentVariables['LOCALAPPDATA'] = $appData
+    $launch.EnvironmentVariables['LOCALAPPDATA'] = $local
     $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $view
     $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-port=0 --remote-debugging-address=127.0.0.1'
     foreach ($key in @('WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER','WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER','MINIODROPLINK_UPGRADE_QA')) {
@@ -644,7 +648,6 @@ try {
         if ($process.HasExited) { throw "The portable app exited before its WebView2 entry point ($($process.ExitCode))." }
         $process.Refresh()
         $hadWindow = $hadWindow -or ($process.MainWindowHandle -ne [IntPtr]::Zero)
-        if ($Desktop -and $hadWindow) { break } # CI uses native UIA, not DevTools
         $port = Read-ActiveDevToolsPort
         if ($port) {
             $releaseCheck.port = $port
