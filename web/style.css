@@ -12,10 +12,10 @@
   --shell-edge: #cfc8d2;
   --line: #dcd6e0;
   --quiet-line: #e7e1e8;
-  --upload-plane: transparent;
-  --upload-outline: var(--shell-edge);
+  --upload-plane: #efedf8;
+  --upload-outline: #9380ad;
   --upload-tile: var(--surface);
-  --upload-tile-line: var(--quiet-line);
+  --upload-tile-line: #d9cce7;
   --hover: #f1edf3;
   --press: #e9e0ef;
   --accent: #5e3a98;
