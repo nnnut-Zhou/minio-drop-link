@@ -1,39 +1,88 @@
-name: Recheck native upload notification on Windows 11
+name: Windows notification native API diagnostic
 on:
   push:
     branches: ['feature/windows-upload-notification']
 permissions:
   contents: read
-  actions: read
 jobs:
-  client-desktop:
+  compile:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Stage verified patch directly from Git blob
+        shell: pwsh
+        run: |
+          $patch=Join-Path $env:RUNNER_TEMP 'patch_notification_trace.py'
+          python -c "import pathlib,subprocess,sys; pathlib.Path(sys.argv[1]).write_bytes(subprocess.check_output(['git','show','HEAD:tests/controlled-native-notification/patch_notification_trace.py']))" $patch
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -Algorithm SHA256 $patch).Hash.ToLowerInvariant() -ne '4f264a16052ebeaf8dad21a306a166e8353712f1e6d74bf7f436636959d2a447') { throw 'Unexpected QA patch' }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 62e1dd5865c0a18e48d72e50be8e0a9faa262727
+          persist-credentials: false
+      - name: Compile isolated diagnostic and reverse changes in scratch
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne '62e1dd5865c0a18e48d72e50be8e0a9faa262727') { throw 'Wrong original source' }
+          $patch=Join-Path $env:RUNNER_TEMP 'patch_notification_trace.py'
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'Restore frontend failed' }
+          npm run build
+          if ($LASTEXITCODE) { throw 'Build frontend failed' }
+          python $patch --checkout "$PWD" --check
+          if ($LASTEXITCODE) { throw 'Patch is not reversible' }
+          python $patch --checkout "$PWD" --apply
+          if ($LASTEXITCODE) { throw 'Patch apply failed' }
+          try {
+            cargo build --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml
+            if ($LASTEXITCODE) { throw 'Build diagnostic failed' }
+            ./scripts/package-tauri.ps1 -Application (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path -OutputDirectory (Join-Path $env:RUNNER_TEMP 'qa-diagnostic')
+          } finally {
+            python $patch --checkout "$PWD" --restore
+            if ($LASTEXITCODE) { throw 'Patch restore failed' }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diagnostic-installer-not-for-release
+          path: |
+            ${{ runner.temp }}/qa-diagnostic/MinioDropLink-v0.5.1-windows-x64-setup.exe
+            ${{ runner.temp }}/qa-diagnostic/MinioDropLink-v0.5.1-windows-x64-setup.exe.sha256
+          if-no-files-found: error
+          retention-days: 1
+  client:
+    needs: compile
     runs-on: windows-11-arm
-    timeout-minutes: 10
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: notification-isolated-installer
-          run-id: 50661062934
-          repository: nnnut-Zhou/minio-drop-link
-          github-token: ${{ github.token }}
+          name: diagnostic-installer-not-for-release
           path: ${{ runner.temp }}/notification-private
-      - name: Use exact isolated installer and require a visible native banner
+      - name: Read exact native API result after real background uploads
         shell: powershell
         run: |
           $installer=Join-Path $env:RUNNER_TEMP 'notification-private/MinioDropLink-v0.5.1-windows-x64-setup.exe'
           $sha=(Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
-          if ($sha -cne 'cd2672f76f0b463ffb33fae7b24f5917c5d9150645f27c9f4548f6f7fd9e7ef7' -or (Get-Content -Raw ($installer+'.sha256')).Trim() -cne ($sha+'  '+[IO.Path]::GetFileName($installer))) { throw 'Isolated installer checksum mismatch.' }
-          python ./tests/controlled-native-notification/tauri_notification_s3.py --installer "$installer" --output "$env:RUNNER_TEMP/mdl-native-toast-evidence" --require-banner
-          if ($LASTEXITCODE -ne 0) { throw 'Full native banner acceptance not established; inspect the named failure stage and available evidence.' }
+          if ((Get-Content -Raw ($installer+'.sha256')).Trim() -cne ($sha+'  '+[IO.Path]::GetFileName($installer))) { throw 'Diagnostic installer checksum mismatch' }
+          $out=Join-Path $env:RUNNER_TEMP 'mdl-native-toast-evidence'
+          $env:MINIODROPLINK_NOTIFICATION_QA_TRACE=Join-Path $out 'notification-native-trace.jsonl'
+          python ./tests/controlled-native-notification/tauri_notification_s3.py --installer "$installer" --output "$out" --require-banner
+          $queueCode=$LASTEXITCODE
+          if (!(Test-Path -LiteralPath $env:MINIODROPLINK_NOTIFICATION_QA_TRACE)) { throw 'No native trace; diagnostic path could not open' }
+          Get-Content -LiteralPath $env:MINIODROPLINK_NOTIFICATION_QA_TRACE
+          if ($queueCode -ne 0) { throw 'Banner not established; native stage trace is separate' }
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: notification-synthetic-native-evidence-refined
+          name: native-notification-api-diagnostic
           path: |
             ${{ runner.temp }}/mdl-native-toast-evidence/*.json
+            ${{ runner.temp }}/mdl-native-toast-evidence/notification-native-trace.jsonl
             ${{ runner.temp }}/mdl-native-toast-evidence/native-toast-crop.png
           if-no-files-found: warn
           retention-days: 1
