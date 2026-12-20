@@ -6,6 +6,8 @@ Windows 上拖放上传到 MinIO，并从另一地址生成同一文件的下载
 
 **v0.5.0 · Windows x64：** [安装版](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.0/MinioDropLink-v0.5.0-windows-x64-setup.exe) · [便携版](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.0/MinioDropLink-v0.5.0-windows-x64.zip) · [发布说明与 SHA-256](https://github.com/nnnut-Zhou/minio-drop-link/releases/tag/v0.5.0)
 
+![MinioDropLink v0.5.0：浅色迷你窗口和暗色展开历史（合成示例）](docs/images/miniodroplink-v0.5.0-ui.png)
+
 1. 安装后启动，或解压便携 ZIP，保留同目录的 `mc.exe` 再运行 `MinioDropLink.exe`。两种版本都需要 Microsoft Edge WebView2 Runtime。
 2. 添加模板，填写上传和下载链接的 S3 地址、访问密钥、秘密密钥和桶名。
 3. 拖入文件，从完成记录右侧复制链接。链接默认有效 7 天。
