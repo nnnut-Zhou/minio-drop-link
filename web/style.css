@@ -187,6 +187,15 @@ button:focus-visible, input:focus-visible {
 .titlebar strong { margin-left: 2px; font-size: 15px; font-weight: 670; letter-spacing: -.24px; }
 .brand { position: relative; flex:0 0 30px; width: 30px; height: 30px; }
 .brand img { position: absolute; display: block; inset-inline-start: 0; top: 50%; width: 32px; height: 32px; transform: translateY(-50%); object-fit: contain; pointer-events: none; }
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  .brand::before {
+    content:""; position:absolute; inset:-8px -10px -8px -8px; pointer-events:none;
+    background:radial-gradient(ellipse, color-mix(in srgb,var(--accent) 40%,transparent) 15%,
+      color-mix(in srgb,var(--accent) 26%,transparent) 48%, transparent 77%);
+    opacity:0; transition:opacity 420ms cubic-bezier(.22,.66,.3,1);
+  }
+  .brand:hover::before { opacity:1; }
+}
 .space { flex: 1; min-height: 24px; }
 .shell { --chrome-gutter:10px; --window-gutter: 15px; }
 .title-actions, .title-action-group { display:flex; align-items:center; flex:0 0 auto; gap:2px; }
@@ -244,7 +253,6 @@ button.tool.close { --hover-halo: var(--danger); }
 .window-size-probe, .window-size-probe * {
   visibility:hidden !important; animation:none !important; transition:none !important;
 }
-.window-size-probe > .settings-scroll { flex:0 0 auto; overflow:visible; }
 .window-size-probe > .window-size-dialog { max-block-size:none; overflow:visible; }
 .empty { display: grid; min-height: 70px; place-items: center; }
 .primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); font-weight: 650; }
@@ -565,7 +573,6 @@ button.tool.close { --hover-halo: var(--danger); }
 }
 
 .settings-actions { display:flex; flex-wrap:wrap; gap:4px; min-width:0; }
-.settings-about-link { padding-inline-end:31px; }
 .history-page { display:grid; align-content:start; gap:8px; }
 .history-filters { display:grid; grid-template-columns:1fr 1fr; gap:var(--base-gap); padding-bottom:6px; }
 .history-template { min-width:0; display:grid; gap:4px; font-size:12px; color:var(--muted); }

@@ -419,12 +419,17 @@ function App(){
     // All settings routes (including their dialogs and feedback) use the
     // native Settings preset. Contents scroll without retargeting the window.
     if(page){request(true,0);return;}
+    // Full History replaces an already expanded drawer in the very same
+    // native frame. Its list and filters scroll; they must not resize it.
+    if(historyOpen){
+      if(!f.wanted?.expanded||f.wanted.settings)request(false,window.innerHeight);
+      return;
+    }
     const flow=homeFlow.current;
     const main=fitMain.current;
-    if(!main||!settingsSized&&!flow)return;
+    if(!main||!flow)return;
     const shell=main.parentElement, header=shell.firstElementChild;
-    if(!settingsSized)main.scrollTop=0;
-    const roots=settingsSized?[...main.children]:[flow];
+    main.scrollTop=0;
     const currentDialog=dialogKind?modal.current:null;
     let frame=0;
     const schedule=()=>{
@@ -437,10 +442,10 @@ function App(){
         // half a frame later may send a width-first resize to Windows.
         const probe=document.createElement('div');
         probe.className='window-size-probe';
-        probe.style.inlineSize=`calc(${settingsSized||drawerOpen?'430px':'232px'} - 2px - 2 * var(--window-gutter))`;
+        probe.style.inlineSize=`calc(${drawerOpen?'430px':'232px'} - 2px - 2 * var(--window-gutter))`;
         probe.inert=true;
         probe.setAttribute('aria-hidden','true');
-        for(const root of roots)probe.append(root.cloneNode(true));
+        probe.append(flow.cloneNode(true));
         // Input values don't change row height; never mirror saved secrets.
         for(const input of probe.querySelectorAll('input')){
           input.removeAttribute('value');input.value='';
@@ -461,14 +466,14 @@ function App(){
           measured=Math.max(measured,dialog.getBoundingClientRect().height+26);
         }
         probe.remove();
-        request(false,Math.ceil(measured+(settingsSized?5:2)));
+        request(false,Math.ceil(measured+2));
       });
     };
     // React updates real content; native viewport interpolation does not.
     // Observe only intrinsic content mutations, never the visible element's
     // changing width/height (which would feed the animation back into itself).
     const observer=new MutationObserver(schedule);
-    for(const root of roots)observer.observe(root,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','data-open']});
+    observer.observe(flow,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','data-open']});
     if(currentDialog)observer.observe(currentDialog,{childList:true,subtree:true,characterData:true});
     schedule();
     return()=>{observer.disconnect();cancelAnimationFrame(frame);};
@@ -583,10 +588,8 @@ function App(){
      <div className="template-settings-nav">
        <button type="button" className="quiet" onClick={()=>setPage('templates')}>模板管理<span aria-hidden="true">›</span></button>
        <button type="button" className="quiet" onClick={()=>setPage('general')}>通用<span aria-hidden="true">›</span></button>
+       <button type="button" className="quiet" ref={aboutButton} onClick={openAbout}>关于</button>
      </div>
-       <div className="settings-actions">
-         <button type="button" className="quiet settings-about-link" ref={aboutButton} onClick={openAbout}>关于</button>
-       </div>
    </div>:page==='general'?<div>
      <label className="field"><span>关闭界面时</span><Choice label="关闭界面时" value={prefs.closeBehavior} options={['ask','exit','background'].map(v=>({value:v,label:strings[v]}))} change={v=>execute('set_close',apply,{value:v})}/></label>
      <label className="field"><span>外观</span><Choice label="外观" value={prefs.theme} options={['system','light','dark'].map(v=>({value:v,label:strings[v]}))} change={v=>execute('set_theme',apply,{value:v})}/></label>
