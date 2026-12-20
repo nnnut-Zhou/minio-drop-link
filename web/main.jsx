@@ -236,7 +236,7 @@ function App(){
   const dialogKind=prompt||(about?'about':'');
   const target=prefs.templates.find(t=>t.name===prefs.selectedTemplate);
   function apply(x){setPrefs(x);setReady(true);}
-  function flash(n){clearTimeout(flashTimer.current);setNotice(n);flashTimer.current=setTimeout(()=>setNotice(''),1250);}
+  function flash(n,duration=1250){clearTimeout(flashTimer.current);setNotice(n);flashTimer.current=setTimeout(()=>setNotice(''),duration);}
   async function execute(name,p,args={}){try{const r=await invoke(name,args);if(p)p(r);return true;}catch(e){setError(String(e));return false;}}
   async function togglePin(){
     if(!ready||pinChanging.current)return;
@@ -617,7 +617,7 @@ function App(){
    </form>:null}</div>}
    {!page&&(historyOpen?<>
      <div className="section settings-fixed-heading"><IconButton className="tool" label="返回" icon="back" onClick={closeHistory}/><h1 ref={historyHeading} tabIndex={-1}>历史记录</h1></div>
-     <div className="settings-scroll"><HistoryPage Choice={Choice} IconButton={IconButton} epoch={historyEpoch} onRefresh={refreshHistory} flash={flash}/></div>
+     <div className="settings-scroll"><HistoryPage Choice={Choice} IconButton={IconButton} epoch={historyEpoch} flash={flash}/></div>
    </>:<div className="home-flow" ref={homeFlow}>
     {ready&&(!target?(prefs.templates.length>0?<Choice compact value="" label="选择上传模板"
       options={[{value:'',label:'选择上传模板'},...prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket}))]}
@@ -627,11 +627,11 @@ function App(){
       <button className={'drop '+(drag?'over':'')} type="button" onClick={()=>{setError('');execute('pick_files',receive);}} title="拖入文件或点击选择" aria-label="拖入文件或点击选择"><span><Icon name="upload"/></span></button></div></>)}
     {!!recent.length&&<section className="recent-drawer" aria-label="最近记录">
       {!!recent.length&&<>
-        <HistoryRows IconButton={IconButton} rows={recent.slice(0,1)} flash={flash} onRefresh={refreshHistory} compact discloseSummary summaryOpen={drawerOpen}/>
+        <HistoryRows IconButton={IconButton} rows={recent.slice(0,1)} flash={flash} compact discloseSummary summaryOpen={drawerOpen}/>
         <div className="recent-motion recent-drawer-content" id={recentDrawerId} data-home-motion="true" data-open={drawerOpen}
           inert={!drawerOpen?true:undefined} aria-hidden={!drawerOpen?true:undefined}>
           <div className="recent-motion-clip"><div data-home-natural="true">
-            <HistoryRows IconButton={IconButton} rows={recent.slice(1,5)} flash={flash} onRefresh={refreshHistory} compact/>
+            <HistoryRows IconButton={IconButton} rows={recent.slice(1,5)} flash={flash} compact/>
           </div></div>
         </div>
       </>}

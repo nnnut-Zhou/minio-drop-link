@@ -501,6 +501,7 @@ button.tool.close { --hover-halo: var(--danger); }
   position: absolute;
   top: 54px;
   right: 16px;
+  max-inline-size: calc(100% - 32px);
   z-index: 8;
   pointer-events: none;
   border: 1px solid var(--line);
