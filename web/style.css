@@ -497,7 +497,12 @@ button.tool.close { --hover-halo: var(--danger); }
 .history-list { list-style:none; margin:0; padding:0; }
 .history-list.recent { padding-top:3px; }
 .recent-drawer { --history-motion:165ms cubic-bezier(.22,.65,.18,1); min-width:0; }
-.recent-toggle { display:flex; width:100%; min-height:26px; border:1px solid transparent; color:var(--muted); }
+.recent-controls { display:grid; grid-template-columns:minmax(30px,1fr) 38px minmax(30px,1fr); align-items:center; justify-items:start; min-height:29px; }
+.recent-toggle { grid-column:2; width:38px; min-width:38px; min-height:28px; padding:0; border:1px solid transparent; background:transparent; color:var(--muted); }
+.recent-toggle .recent-mark { opacity:.76; }
+.recent-toggle:focus-visible .recent-mark, .recent-toggle:hover .recent-mark { opacity:1; }
+.recent-controls .recent-history-action { grid-column:3; margin-left:5px; animation:recent-history-in var(--history-motion) both; }
+@keyframes recent-history-in { from { opacity:0; transform:translateX(-3px); } to { opacity:1; transform:none; } }
 .recent-mark { width:20px; height:14px; flex:none; fill:currentColor; }
 .recent-mark-dots, .recent-mark-up, .recent-mark-dots circle {
   transform-origin:10px 8px;
@@ -560,4 +565,3 @@ button.tool.close { --hover-halo: var(--danger); }
 .history-row.latest-compact{min-height:38px;padding-block:3px}
 .history-row.latest-compact strong{white-space:nowrap}
 .recent-wide .history-list.recent .history-details>span,.recent-wide .recent-meta>span{white-space:normal;overflow-wrap:anywhere}
-.recent-full-action{display:flex;justify-content:flex-end}

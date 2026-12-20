@@ -817,9 +817,11 @@ function Verify-NativeHistory {
     $nameBounds = $pair.Name.Current.BoundingRectangle
     $copyBounds = $pair.Copy.Current.BoundingRectangle
     $toggleBounds = $toggle.Current.BoundingRectangle
+    if (Is-NativeVisibleRect (Find-NativeUI $label ([Windows.Automation.ControlType]::Button))) { throw 'Compact Home displayed full history before expanding.' }
     $scale = [Math]::Max(1,[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0)
     $centerDelta = [Math]::Abs(($nameBounds.Top+$nameBounds.Height/2)-($copyBounds.Top+$copyBounds.Height/2))/$scale
     if (!(Is-NativeVisibleRect $add) -or $nameBounds.Top -lt ($addBounds.Bottom-2) -or $centerDelta -gt 5 -or
+        $toggleBounds.Width/$scale -lt 30 -or $toggleBounds.Width/$scale -gt 48 -or
         $toggleBounds.Top -lt ([Math]::Max($nameBounds.Bottom,$copyBounds.Bottom)-2)) {
         throw 'Compact history needs a plain filename and right-hand Copy on one row, with the disclosure separately below.'
     }
@@ -876,6 +878,13 @@ function Verify-NativeHistory {
         if (Is-NativeVisibleRect $t) { $t }
     } 'expanded footer changes its accessible name to collapse'
     $first = $expandedToggle.Current.BoundingRectangle
+    $full = Wait-NativeUI { $a=Find-NativeUI $label ([Windows.Automation.ControlType]::Button) -Focusable; if (Is-NativeVisibleRect $a) { $a } } 'complete history next to collapse in the footer'
+    $fullBounds = $full.Current.BoundingRectangle
+    $sideGap = ($fullBounds.Left-$first.Right)/$scale
+    $verticalGap = [Math]::Abs(($fullBounds.Top+$fullBounds.Height/2)-($first.Top+$first.Height/2))/$scale
+    if ($sideGap -lt 2 -or $sideGap -gt 12 -or $verticalGap -gt 4) {
+        throw 'Full history must appear beside the collapse control in the same footer.'
+    }
     $last = (Find-NativeUI 'QA-link-5.txt' $null).Current.BoundingRectangle
     if ($first.Top -lt ($last.Bottom-2)) { throw 'The expanded disclosure must stay on a separate footer after the last visible record.' }
     if (![MdlQaBackdrop]::WheelExact($script:nativeQaWindow,$process.Id,[int]($last.Left+$last.Width/2),[int]($last.Top+$last.Height/2))) {
