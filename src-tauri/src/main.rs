@@ -28,6 +28,7 @@ mod window_geometry {
     use std::time::{Duration,Instant};
     pub const COMPACT_DIP:i32=232;
     const EXPANDED_DIP:i32=430;
+    const SETTINGS_HEIGHT_DIP:u32=480;
     const FIT_TIME_MS:u64=165;
     const MIN_RETARGET_MS:u64=72;
     #[derive(Clone,Copy,PartialEq,Eq,Debug)]
@@ -41,7 +42,7 @@ mod window_geometry {
     }
     impl Request {
         pub fn normalized(self)->Self{
-            Self{height:self.height.clamp(145,4096),..self}
+            Self{height:if self.settings{SETTINGS_HEIGHT_DIP}else{self.height.clamp(145,4096)},..self}
         }
     }
     impl Work {
@@ -121,12 +122,15 @@ mod window_geometry {
             let home=work.target(at,Request::default());
             let drawer=work.target(at,Request{expanded:true,..Request::default()});
             let settings=work.target(at,Request{settings:true,height:654,..Request::default()});
-            let short_settings=work.target(at,Request{settings:true,height:235,..Request::default()});
-            assert_eq!((home.w,drawer.w,short_settings.w),(348,645,645));
-            assert_eq!((home.h,settings.h,short_settings.h),(248,878,353));
+            let settings_after_navigation=work.target(at,Request{settings:true,height:235,..Request::default()});
+            assert_eq!((home.w,drawer.w,settings.w),(348,645,645));
+            assert_eq!((home.h,settings.h),(248,720));
+            assert_eq!(settings,settings_after_navigation);
             assert!(settings.x+settings.w<=-11&&settings.y+settings.h<=889);
-            assert_eq!(Request{settings:true,height:12,..Request::default()}.normalized().height,145);
-            assert_eq!(Request{settings:true,height:12_000,..Request::default()}.normalized().height,4096);
+            let short=Work{bounds:Rect{h:560,..work.bounds},..work};
+            assert_eq!(short.target(at,Request{settings:true,..Request::default()}).h,538);
+            assert_eq!(Request{height:12,..Request::default()}.normalized().height,145);
+            assert_eq!(Request{height:12_000,..Request::default()}.normalized().height,4096);
         }
         #[test]
         fn edge_clamps_only_when_needed_and_shrink_restores_the_user_anchor(){

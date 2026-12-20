@@ -46,6 +46,7 @@ $socket = $null
 $hasBackdrop = $false
 $restoreClientMotion = $null
 $script:sequence = 0
+$script:qaBrandOffsetDip = $null
 
 function Property($value,[string]$name) {
     if ($null -eq $value) { return $null }
@@ -334,6 +335,39 @@ function Native-WidthMatches([int]$expectedDip) {
     $targetPx = [Math]::Min([Math]::Round($expectedDip*$scale),$work.Width - 2*[Math]::Round(7*$scale))
     return ([Math]::Abs($area.Width-$targetPx) -le 2 -and $work.Contains($area))
 }
+function Native-SettingsBoundsMatch {
+    if (!(Native-WidthMatches 430)) { return $false }
+    $p=$script:nativeQaWindow
+    $scale=[MdlQaBackdrop]::WindowDpi($p)/96.0
+    if($scale -le 0){return $false}
+    $work=[Windows.Forms.Screen]::FromHandle($p).WorkingArea
+    $limit=[Math]::Max(1,$work.Height-2*[Math]::Round(7*$scale))
+    $target=[Math]::Min([Math]::Ceiling(480*$scale),$limit)
+    return ([Math]::Abs([MdlQaBackdrop]::AppBounds($p).Height-$target) -le 2)
+}
+function Wait-NativeFixedSettings([string]$Page) {
+    $null=Wait-NativeUI { Native-SettingsBoundsMatch } "$Page matches the fixed 430 by 480 DIP Settings host (clamped to the work area)" 60
+}
+function Assert-NativeBrandEdge([string]$Frame) {
+    # Brand is a decorative SVG, not an accessible element. Read the actual
+    # lavender mark from the already verified app-owned compositor frame.
+    $p=$script:nativeQaWindow
+    $app=[MdlQaBackdrop]::AppBounds($p)
+    $scale=[MdlQaBackdrop]::WindowDpi($p)/96.0
+    if($app.IsEmpty -or $scale -le 0){throw "No native app bounds when measuring brand in $Frame."}
+    $ink=[MdlQaBackdrop]::ReadInk((Join-Path $out "$Frame.png"),$app,
+        $app.Left+2*$scale,$app.Top+3*$scale,$app.Left+54*$scale,$app.Top+56*$scale,$scale,$true)
+    if(!$ink -or $ink.Pixels -lt 40 -or $ink.Width/$scale -lt 15 -or $ink.Width/$scale -gt 27){
+        throw "Could not find the expected painted top-left brand in $Frame."
+    }
+    $left=($ink.CenterX-($ink.Width/2)-$app.Left)/$scale
+    if($null -eq $script:qaBrandOffsetDip){$script:qaBrandOffsetDip=$left}
+    if($left -lt 13 -or $left -gt 18 -or [Math]::Abs($left-$script:qaBrandOffsetDip) -gt 2){
+        throw ('The painted top-left brand moved in {0}: edge={1:F2} DIP; original={2:F2} DIP.' -f $Frame,$left,$script:qaBrandOffsetDip)
+    }
+    Write-Host ('PASS: actual top-left brand in {0} starts {1:F2} DIP from the same native window edge (baseline {2:F2} DIP).' -f
+        $Frame,$left,$script:qaBrandOffsetDip)
+}
 function Native-ClosedPicker {
     $closePreference = Native-Label @(0x5173,0x95ed,0x754c,0x9762,0x65f6)
     return (!(Current-ThemePicker) -and (Is-NativeFocus (Current-ThemeTrigger)) -and
@@ -390,6 +424,7 @@ function Verify-NativeQA {
     }
     $null = Wait-NativeUI { Native-WidthMatches 232 } 'first-run window settles at 232 DIP and fits its work area' 60
     Native-Frame '01-first-run-native'
+    Assert-NativeBrandEdge '01-first-run-native'
     $homeProof = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'first-run'
     if ([Math]::Abs($homeProof.Width / ($homeProof.Dpi/96.0) - 232) -gt 9) {
         throw 'Home did not use its expected compact native width.'
@@ -421,9 +456,7 @@ function Verify-NativeQA {
         (Current-ThemeTrigger) -or (Current-AboutButton)) {
         throw 'First-run add must directly open only the new template editor.'
     }
-    $null = Wait-NativeUI {
-        (Native-WidthMatches 430) -and ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt ($homeProof.Height+80)
-    } 'template editor expanded to the 430-DIP Windows layout' 60
+    Wait-NativeFixedSettings 'First-run template editor'
     $settingsProof = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'settings'
     if ($settingsProof.Width -le $homeProof.Width + 100 -or [Math]::Abs($settingsProof.Width / ($settingsProof.Dpi/96.0) - 430) -gt 9) {
         throw 'Settings did not expand the native HWND to the expected working width.'
@@ -462,18 +495,21 @@ function Verify-NativeQA {
     }
     Write-Output 'PASS: template settings do not expose the hidden expiry policy control.'
     Native-Frame '06-save-reachable-native'
+    Assert-NativeBrandEdge '06-save-reachable-native'
 
     # Do not save before legacy history and no-default Explorer tests.
     $back = Wait-NativeUI { Find-NativeUI $labelBack ([Windows.Automation.ControlType]::Button) } 'template editor back'
     Click-ExactNativeControl $back 'template editor back'
     $return = Wait-NativeUI { Find-NativeUI $labelBackSettings ([Windows.Automation.ControlType]::Button) } 'template manager navigational parent'
     $null = Wait-NativeUI { Find-NativeUI $labelNew ([Windows.Automation.ControlType]::Button) } 'new template action inside manager'
+    Wait-NativeFixedSettings 'Template manager'
     Native-Frame '06-template-manager-empty-native'
+    Assert-NativeBrandEdge '06-template-manager-empty-native'
     Click-ExactNativeControl $return 'manager back to settings'
     $null = Wait-NativeUI { (Find-NativeUI $labelTemplates ([Windows.Automation.ControlType]::Button)) -and (Current-AboutButton) } 'settings category landing'
-    $null = Wait-NativeUI { Native-WidthMatches 430 } 'settings landing stays within its 430-DIP Windows layout'
-    $null = Wait-NativeUI { ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -lt 240*$dpiScale } 'short Settings landing settles without a large blank area'
+    Wait-NativeFixedSettings 'Settings landing'
     Native-Frame '06-settings-categories-native'
+    Assert-NativeBrandEdge '06-settings-categories-native'
     $general = Wait-NativeUI { Find-NativeUI $labelGeneral ([Windows.Automation.ControlType]::Button) } 'General settings category'
     Click-ExactNativeControl $general 'General settings category'
     $null = Wait-NativeUI {
@@ -484,14 +520,14 @@ function Verify-NativeQA {
         throw 'General unexpectedly exposes template fields or the About entry.'
     }
 
-    $null = Wait-NativeUI { Native-WidthMatches 430 } 'General stays within its 430-DIP Windows layout'
-    $null = Wait-NativeUI { ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -lt 270*$dpiScale } 'General settles at its natural compact height'
+    Wait-NativeFixedSettings 'General'
     $picker = Open-NativeThemePicker
     Send-NativeKey '{HOME}'
     Send-NativeKey '{DOWN}'
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies light and returns focus'
     Native-Frame '02-settings-light-native'
+    Assert-NativeBrandEdge '02-settings-light-native'
     $picker = Open-NativeThemePicker -Record
     Check-NativePickerGeometry $picker 'light'
     Native-Frame '03-theme-picker-light-native'
@@ -505,6 +541,7 @@ function Verify-NativeQA {
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies dark and returns focus'
     Native-Frame '04-settings-dark-native'
+    Assert-NativeBrandEdge '04-settings-dark-native'
     $picker = Open-NativeThemePicker -Record -Prefix 'motion-dark-open'
     Check-NativePickerGeometry $picker 'dark'
     Native-Frame '05-theme-picker-dark-native'
@@ -554,7 +591,9 @@ function Verify-NativeAbout {
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelContact ([Windows.Automation.ControlType]::Button)) } 'contact link supports keyboard focus'
 
     $null = Wait-NativeUI { Find-NativeUI $versionName $null } 'About version matching this running Windows executable'
+    Wait-NativeFixedSettings 'About inside Settings'
     Native-Frame '07-about-dark-native'
+    Assert-NativeBrandEdge '07-about-dark-native'
     Send-NativeKey '{ESC}'
     $null = Wait-NativeUI { !(Current-UpdateButton) -and (Is-NativeFocus (Current-AboutButton)) } 'Escape restores About trigger focus'
     Write-Output ('PASS: exact About version {0}, visible and focusable direct contact without exposing the email as text; the fixed mail route was inspected, no mail app was launched, and Escape restored About focus.' -f $versionText)
@@ -1006,6 +1045,7 @@ function Verify-HistoryNativePointer {
     $p = $script:nativeQaWindow
     $pidTest = $process.Id
     Native-Frame '08-recent-five-collapsed-native'
+    Assert-NativeBrandEdge '08-recent-five-collapsed-native'
     $foldedRail=Get-NativeHomeRailOffsets
     # Map the already verified Windows fixture positions to its live DPI.
     # Each input is additionally guarded by the exact owner HWND and actual hit target.
@@ -1037,6 +1077,7 @@ function Verify-HistoryNativePointer {
     Assert-NativeHomeMotionAnchor 'motion-home-native-resize.csv' $app $expanded $scale
     Assert-NativeHomeRail $foldedRail (Get-NativeHomeRailOffsets)
     Native-Frame '08-recent-five-native'
+    Assert-NativeBrandEdge '08-recent-five-native'
 
     # Native pointer hits well inside the broad collapse cell, not the 46-DIP history cell.
     $collapseX=[int]($expanded.Left+[Math]::Min($expanded.Width*.43,116*$scale))
@@ -1053,6 +1094,7 @@ function Verify-HistoryNativePointer {
         throw 'Native Home did not restore its original left/top after collapse.'
     }
     Native-Frame '08-recent-collapsed-after-pointer-native'
+    Assert-NativeBrandEdge '08-recent-collapsed-after-pointer-native'
 
     $reopen=[MdlQaBackdrop]::AppBounds($p)
     $otherSide=[int]($reopen.Left+[Math]::Min($reopen.Width-14*$scale,[Math]::Min($reopen.Width/2,116*$scale)+50*$scale))
@@ -1068,6 +1110,7 @@ function Verify-HistoryNativePointer {
         (Native-WidthMatches 430) -and ($r.Height -gt $expanded.Height+80*$scale)
     } 'far-right button navigates from expanded Home to the taller full-history page'
     Native-Frame '09-history-after-restart-native'
+    Assert-NativeBrandEdge '09-history-after-restart-native'
     Write-Output ("PASS: exact-package HWND pointer copied the seeded link without expanding, filename click did not expand, " +
         "opened and closed by the left zone ($open and $close real width samples), returned to original dimensions, " +
         "and the separate far-right action opened the full-history page. Portably bundled binary was not built by this test.")
@@ -1138,6 +1181,7 @@ function Verify-NativeHistory {
     $null = Wait-NativeUI { Native-WidthMatches 232 } 'collapsed recent home returns to the 232-DIP Windows layout' 60
     $folded = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     Native-Frame '08-recent-five-collapsed-native'
+    Assert-NativeBrandEdge '08-recent-five-collapsed-native'
     Verify-NativeHistoryContext $nameBounds $true '08-history-context-compact-native'
     $foldedRail=Get-NativeHomeRailOffsets
 
@@ -1218,6 +1262,7 @@ function Verify-NativeHistory {
         throw 'The fully fitting home surface scrolled when all five rows already fit.'
     }
     Native-Frame '08-recent-five-native'
+    Assert-NativeBrandEdge '08-recent-five-native'
     $toggle = Find-NativeUI $collapseRecent ([Windows.Automation.ControlType]::Button) -Focusable
     $toggle.SetFocus()
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $collapseRecent ([Windows.Automation.ControlType]::Button)) } 'expanded footer regains focus'
@@ -1244,6 +1289,7 @@ function Verify-NativeHistory {
     Click-ExactNativeControl $button 'full history action on expanded Home'
     $null = Wait-NativeUI { Find-NativeUI 'QA-link-1.txt' $null } 'older entry from the encrypted history after a new app process'
     Native-Frame '09-history-after-restart-native'
+    Assert-NativeBrandEdge '09-history-after-restart-native'
     Write-Host "PASS: native compact Home puts the newest plain filename and working keyboard Copy on one row, with a separate disclosure below. The filename does not expand it. The disclosure shows four older records, each with Copy (HWND $($folded.Width)x$($folded.Height) -> $($expanded.Width)x$($expanded.Height); $motion sampled widths), no unnecessary outer scrolling, and restores the original height. Full history still opens older encrypted records."
     if (!$HistoryOnly) { Verify-NativeHistorySource }
 }
@@ -1451,6 +1497,7 @@ function Test-QAConfiguredHomeSnapshot([string]$Theme,[string]$Phase,[string]$Ro
     $null=Wait-NativeUI { Native-WidthMatches $expectedWidth } 'settled configured native Home dimensions' 65
     $frame="13-home-$Theme-$Phase-native"
     Native-Frame $frame | Out-Host
+    Assert-NativeBrandEdge $frame
     $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     $scale=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0
     $dropLabel=Native-Label @(0x62d6,0x5165,0x6587,0x4ef6,0x6216,0x70b9,0x51fb,0x9009,0x62e9)
@@ -1635,7 +1682,9 @@ function Verify-NativeTemplateManager {
         ($meta.Names -join ',') -ceq "$secondName,$firstName" -and $meta.DefaultName -ceq $secondName -and
         $top -and $next -and $top.Current.BoundingRectangle.Top -lt $next.Current.BoundingRectangle.Top
     } 'promoted row visibly first and protected default follows exact order'
+    Wait-NativeFixedSettings 'Populated template manager'
     Native-Frame '10-template-order-default-native'
+    Assert-NativeBrandEdge '10-template-order-default-native'
     $move = (Native-Label @(0x4e0b,0x79fb,0x20)) + $secondName
     $down = Wait-NativeUI { Find-NativeUI $move ([Windows.Automation.ControlType]::Button) } 'move-down action on promoted template'
     Click-ExactNativeControl $down 'move the promoted template back down'
@@ -1661,6 +1710,7 @@ function Verify-NativeTemplateManager {
         throw 'The template selector overlaps the compact upload box.'
     }
     Native-Frame '11-configured-compact-home-native'
+    Assert-NativeBrandEdge '11-configured-compact-home-native'
     Click-ExactNativeControl $route 'titlebar template selector'
     $null = Wait-NativeUI {
         $picker=Find-NativeUI $uploadRouteLabel ([Windows.Automation.ControlType]::List)

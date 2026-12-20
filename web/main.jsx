@@ -412,7 +412,10 @@ function App(){
       f.sent=f.wanted; f.pending=true;
       invoke('fit_window',f.sent).catch(()=>{}).finally(()=>{f.pending=false;flush();});
     }
-    function request(settings,homeHeight){f.wanted={settings,homeHeight,expanded:settings||drawerOpen,reduceMotion:matchMedia("(prefers-reduced-motion: reduce)").matches};flush();}
+    function request(settings,homeHeight){f.wanted={settings,homeHeight,expanded:settingsSized||drawerOpen,reduceMotion:matchMedia("(prefers-reduced-motion: reduce)").matches};flush();}
+    // All settings routes (including their dialogs and feedback) use the
+    // native Settings preset. Contents scroll without retargeting the window.
+    if(page){request(true,0);return;}
     const flow=homeFlow.current;
     const main=fitMain.current;
     if(!main||!settingsSized&&!flow)return;
@@ -455,7 +458,7 @@ function App(){
           measured=Math.max(measured,dialog.getBoundingClientRect().height+26);
         }
         probe.remove();
-        request(settingsSized,Math.ceil(measured+5));
+        request(false,Math.ceil(measured+5));
       });
     };
     // React updates real content; native viewport interpolation does not.
