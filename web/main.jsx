@@ -527,14 +527,16 @@ function App(){
           <HistoryRows IconButton={IconButton} rows={recent.slice(1,5)} flash={flash} onRefresh={refreshHistory} compact/>
         </div></div>
       </div>
-      <div className="recent-controls">
+      <div className="recent-controls" data-open={drawerOpen}>
         <button className="recent-toggle" type="button" aria-label={drawerOpen?'收起最近记录':'展开最近记录'} title={drawerOpen?'收起最近记录':'展开最近记录'} aria-expanded={drawerOpen} aria-controls={recentDrawerId} onClick={()=>setRecentExpanded(v=>!v)}>
           <svg className="recent-mark" viewBox="0 0 20 14" aria-hidden="true">
             <g className="recent-mark-dots"><circle cx="5" cy="8" r="1.15"/><circle cx="10" cy="8" r="1.15"/><circle cx="15" cy="8" r="1.15"/></g>
             <path className="recent-mark-up" d="M10 4 14 10H6Z"/>
           </svg>
         </button>
-        {drawerOpen&&<IconButton ref={historyButton} className="tool recent-history-action" label="查看全部历史记录" icon="history" onClick={showHistory}/>}
+        <div className="recent-history-slot" inert={!drawerOpen?true:undefined} aria-hidden={!drawerOpen?true:undefined}>
+          <IconButton ref={historyButton} className="tool recent-history-action" label="查看全部历史记录" icon="history" onClick={showHistory}/>
+        </div>
       </div>
     </section>}
     {!!visibleJobs.length&&<ul className="queue" aria-label="传输队列">{visibleJobs.map(j=><li key={j.id}><div><strong title={j.name}>{j.name}</strong><span>{j.detail||rails[j.phase]||j.phase}</span></div>{j.action==='copy'&&<IconButton className="tool" icon="copy" label="复制链接" onClick={()=>execute('copy_link',()=>flash('已复制'),{id:j.id})}/>}

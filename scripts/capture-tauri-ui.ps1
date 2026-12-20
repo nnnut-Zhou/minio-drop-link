@@ -882,8 +882,12 @@ function Verify-NativeHistory {
     $fullBounds = $full.Current.BoundingRectangle
     $sideGap = ($fullBounds.Left-$first.Right)/$scale
     $verticalGap = [Math]::Abs(($fullBounds.Top+$fullBounds.Height/2)-($first.Top+$first.Height/2))/$scale
-    if ($sideGap -lt 2 -or $sideGap -gt 12 -or $verticalGap -gt 4) {
-        throw 'Full history must appear beside the collapse control in the same footer.'
+    $rightInset = ($expanded.Right-$fullBounds.Right)/$scale
+    $historyWidth = $fullBounds.Width/$scale
+    if ($sideGap -lt 5 -or $sideGap -gt 12 -or $verticalGap -gt 4 -or
+        $historyWidth -lt 39 -or $historyWidth -gt 53 -or $rightInset -lt 9 -or $rightInset -gt 25 -or
+        $first.Width -lt ($expanded.Width*0.72)) {
+        throw 'The broad left collapse zone and the small independently clickable far-right history zone must share one footer.'
     }
     $last = (Find-NativeUI 'QA-link-5.txt' $null).Current.BoundingRectangle
     if ($first.Top -lt ($last.Bottom-2)) { throw 'The expanded disclosure must stay on a separate footer after the last visible record.' }
@@ -1198,6 +1202,8 @@ public sealed class MdlQaBackdrop : Form {
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int x, y; }
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT point);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window,System.Text.StringBuilder name,int capacity);
     [DllImport("user32.dll")] private static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extraInfo);
     [DllImport("user32.dll")] private static extern void keybd_event(byte vk,byte scan,uint flags,UIntPtr extraInfo);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out RECT r);
@@ -1270,7 +1276,10 @@ public sealed class MdlQaBackdrop : Form {
             System.Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted") {
             try {backdrop=(IntPtr)instance.Invoke((Func<IntPtr>)(()=>instance.Handle));} catch(Exception){}
         }
-        if(backdrop!=IntPtr.Zero)TryDrawerFrame(frames,handle,expectedProcess,backdrop,bounds,-1);
+        if(backdrop!=IntPtr.Zero) {
+            if(ParkOwnedPointer(handle,expectedProcess,backdrop,true))Thread.Sleep(90);
+            TryDrawerFrame(frames,handle,expectedProcess,backdrop,bounds,-1);
+        }
         bool precise=timeBeginPeriod(1)==0;
         try {
             if(!HasExactForeground(handle,expectedProcess))return 0;
@@ -1425,17 +1434,62 @@ public sealed class MdlQaBackdrop : Form {
         var hit=WindowFromPoint(new POINT{x=x,y=y});
         return hit==IntPtr.Zero?IntPtr.Zero:GetAncestor(hit,2);
     }
-    private static bool OwnedCrop(Rectangle area,IntPtr app,IntPtr backdrop) {
-        // The four exterior samples must be the actual synthetic window, not
+    private static bool ParkOwnedPointer(IntPtr app,int expectedProcess,IntPtr backdrop,bool allowResize) {
+        if(backdrop==IntPtr.Zero || !HasExactForeground(app,expectedProcess))return false;
+        var window=AppBounds(app);
+        if(window.IsEmpty)return false;
+        var work=Screen.PrimaryScreen.WorkingArea;
+        var near=Rectangle.Inflate(window,12,12);
+        double scale=Math.Max(1.0,GetDpiForWindow(app)/96.0);
+        int expansion=(int)Math.Ceiling(220*scale);
+        // In motion mode stay outside even the possible horizontal growth
+        // of the 232 -> 430 DIP window, independent of its animated height.
+        foreach(int offset in new[]{18,34,68}) {
+            int[] columns={work.Left+offset,work.Right-1-offset};
+            if(Math.Abs(columns[0]-(window.Left+window.Width/2))<Math.Abs(columns[1]-(window.Left+window.Width/2)))
+                Array.Reverse(columns);
+            foreach(int x in columns) foreach(int y in new[]{work.Top+offset,work.Bottom-1-offset,work.Top+work.Height/2}) {
+                if(!work.Contains(x,y) || near.Contains(x,y) ||
+                   (allowResize && x>=window.Left-expansion && x<=window.Right+expansion) ||
+                   TopWindowAt(x,y)!=backdrop || !HasExactForeground(app,expectedProcess)) continue;
+                POINT actual;
+                if(SetCursorPos(x,y)&&GetCursorPos(out actual)&&actual.x==x&&actual.y==y&&TopWindowAt(x,y)==backdrop)
+                    return true;
+            }
+        }
+        return false;
+    }
+    private static string OwnerCategory(IntPtr owner,IntPtr app,IntPtr backdrop) {
+        if(owner==IntPtr.Zero)return "none";
+        if(owner==app)return "app";
+        if(owner==backdrop)return "fixture";
+        // Never log arbitrary window classes, titles, owner IDs, or paths.
+        var name=new System.Text.StringBuilder(96);
+        if(GetClassName(owner,name,name.Capacity)==0)return "other";
+        var kind=name.ToString();
+        if(kind.Equals("tooltips_class32",StringComparison.OrdinalIgnoreCase))return "tooltip";
+        if(kind.StartsWith("Chrome_WidgetWin_",StringComparison.Ordinal))return "chrome-like";
+        if(kind=="#32768")return "menu";
+        if(kind=="Shell_TrayWnd"||kind=="Shell_SecondaryTrayWnd")return "taskbar";
+        return "other";
+    }
+    private static string CropOwnershipFailure(Rectangle area,IntPtr app,IntPtr backdrop) {
+        // The exterior samples must be the actual synthetic window, not
         // an obscuring window that happens to use a similar pixel color.
-        if(TopWindowAt(area.Left,area.Top)!=backdrop || TopWindowAt(area.Right-1,area.Top)!=backdrop ||
-           TopWindowAt(area.Left,area.Bottom-1)!=backdrop || TopWindowAt(area.Right-1,area.Bottom-1)!=backdrop ||
-           TopWindowAt(area.Left+area.Width/2,area.Top+area.Height/2)!=app) return false;
+        foreach(int x in new[]{area.Left,area.Right-1}) foreach(int y in new[]{area.Top,area.Bottom-1}) {
+            var corner=TopWindowAt(x,y);
+            if(corner!=backdrop)return "corner-"+OwnerCategory(corner,app,backdrop);
+        }
+        var center=TopWindowAt(area.Left+area.Width/2,area.Top+area.Height/2);
+        if(center!=app)return "center-"+OwnerCategory(center,app,backdrop);
         for(int y=area.Top;y<area.Bottom;y+=16) for(int x=area.Left;x<area.Right;x+=16) {
             var owner=TopWindowAt(x,y);
-            if(owner!=app && owner!=backdrop) return false;
+            if(owner!=app && owner!=backdrop)return "grid-"+OwnerCategory(owner,app,backdrop);
         }
-        return true;
+        return null;
+    }
+    private static bool OwnedCrop(Rectangle area,IntPtr app,IntPtr backdrop) {
+        return CropOwnershipFailure(area,app,backdrop)==null;
     }
     public static bool WriteWindow(IntPtr handle,int expectedProcess,string file) {
         captureFailure="synthetic-backdrop-unavailable";
@@ -1445,6 +1499,7 @@ public sealed class MdlQaBackdrop : Form {
         catch(InvalidOperationException) { return false; }
         captureFailure="expected-pid-not-foreground";
         if(!FocusExact(handle,expectedProcess)) return false;
+        bool parked=ParkOwnedPointer(handle,expectedProcess,backdrop,false);
         // Tray restore can trigger an asynchronous 232->430 DIP animation.
         // Do not cache its old origin/extent before the compositor settles.
         Thread.Sleep(230);
@@ -1466,7 +1521,10 @@ public sealed class MdlQaBackdrop : Form {
             }
             DwmFlush();
             if(AppBounds(handle)!=bounds) { unchanged=0;captureFailure="app-bounds-changed-before-capture";continue; }
-            if(!OwnedCrop(area,handle,backdrop)) { captureFailure="crop-not-owned-by-app-and-synthetic-backdrop";continue; }
+            var ownership=CropOwnershipFailure(area,handle,backdrop);
+            if(ownership!=null) {
+                captureFailure="crop-not-owned:"+ownership+(parked?":pointer-parked":":pointer-unmoved");continue;
+            }
             using(var bitmap=new Bitmap(area.Width,area.Height))
             using(var g=Graphics.FromImage(bitmap)){
                 try{g.CopyFromScreen(area.Location,Point.Empty,area.Size);}

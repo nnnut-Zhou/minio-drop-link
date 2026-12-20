@@ -497,12 +497,27 @@ button.tool.close { --hover-halo: var(--danger); }
 .history-list { list-style:none; margin:0; padding:0; }
 .history-list.recent { padding-top:3px; }
 .recent-drawer { --history-motion:165ms cubic-bezier(.22,.65,.18,1); min-width:0; }
-.recent-controls { display:grid; grid-template-columns:minmax(30px,1fr) 38px minmax(30px,1fr); align-items:center; justify-items:start; min-height:29px; }
-.recent-toggle { grid-column:2; width:38px; min-width:38px; min-height:28px; padding:0; border:1px solid transparent; background:transparent; color:var(--muted); }
+.recent-controls {
+  display:grid; grid-template-columns:minmax(0,1fr) 0px; column-gap:0;
+  align-items:center; min-height:29px;
+  transition:grid-template-columns var(--history-motion), column-gap var(--history-motion);
+}
+.recent-controls[data-open="true"] { grid-template-columns:minmax(0,1fr) 46px; column-gap:8px; }
+.recent-toggle {
+  grid-column:1; justify-self:center; width:38px; min-width:38px; min-height:28px; padding:0;
+  border:1px solid transparent; background:transparent; color:var(--muted);
+  transition:width var(--history-motion), background-color var(--quick), border-color var(--quick),
+    color var(--quick), box-shadow var(--quick);
+}
+.recent-controls[data-open="true"] .recent-toggle { width:100%; }
 .recent-toggle .recent-mark { opacity:.76; }
 .recent-toggle:focus-visible .recent-mark, .recent-toggle:hover .recent-mark { opacity:1; }
-.recent-controls .recent-history-action { grid-column:3; margin-left:5px; animation:recent-history-in var(--history-motion) both; }
-@keyframes recent-history-in { from { opacity:0; transform:translateX(-3px); } to { opacity:1; transform:none; } }
+.recent-history-slot {
+  grid-column:2; display:grid; min-width:0; opacity:0; visibility:hidden;
+  transition:opacity var(--history-motion), visibility 0s 165ms;
+}
+.recent-controls[data-open="true"] .recent-history-slot { opacity:1; visibility:visible; transition-delay:0s; }
+.recent-history-slot .recent-history-action { width:100%; min-width:0; overflow:clip; }
 .recent-mark { width:20px; height:14px; flex:none; fill:currentColor; }
 .recent-mark-dots, .recent-mark-up, .recent-mark-dots circle {
   transform-origin:10px 8px;
