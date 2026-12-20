@@ -461,6 +461,26 @@ function Verify-NativeQA {
     if ($settingsProof.Width -le $homeProof.Width + 100 -or [Math]::Abs($settingsProof.Width / ($settingsProof.Dpi/96.0) - 430) -gt 9) {
         throw 'Settings did not expand the native HWND to the expected working width.'
     }
+    $shownPrefix=Native-Label @(0x663e,0x793a)
+    $plainSuffix=Native-Label @(0x660e,0x6587)
+    $editKind=[Windows.Automation.ControlType]::Edit
+    $keyA=Wait-NativeUI { Find-NativeUI 'Access Key' $editKind -Focusable } 'masked Access Key input'
+    $keyS=Wait-NativeUI { Find-NativeUI 'Secret Key' $editKind -Focusable } 'masked Secret Key input'
+    if (!$keyA.Current.IsPassword -or !$keyS.Current.IsPassword) { throw 'Template keys were not both masked by default.' }
+    $toggleLabel="$shownPrefix Access Key $plainSuffix"
+    $keyToggle=Wait-NativeUI { Find-NativeUI $toggleLabel ([Windows.Automation.ControlType]::Button) -Focusable } 'Access Key reveal button'
+    Click-ExactNativeControl $keyToggle 'reveal only Access Key in the empty synthetic editor'
+    $null=Wait-NativeUI {
+        $left=Find-NativeUI 'Access Key' $editKind -Focusable
+        $right=Find-NativeUI 'Secret Key' $editKind -Focusable
+        $left -and $right -and !$left.Current.IsPassword -and $right.Current.IsPassword
+    } 'only Access Key is unmasked after clicking its reveal icon'
+    Click-ExactNativeControl (Find-NativeUI $toggleLabel ([Windows.Automation.ControlType]::Button) -Focusable) 'return Access Key to masked state'
+    $null=Wait-NativeUI {
+        $left=Find-NativeUI 'Access Key' $editKind -Focusable
+        $left -and $left.Current.IsPassword
+    } 'Access Key is masked again'
+    Write-Output 'PASS: actual packaged editor masks both keys and toggles one independently without entering or logging any credential.'
     $save = Wait-NativeUI { Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button) } 'Save template button'
     Optional-ScrollNative $save
     $save.SetFocus()
@@ -593,7 +613,19 @@ function Verify-NativeAbout {
     $null = Wait-NativeUI { Find-NativeUI $versionName $null } 'About version matching this running Windows executable'
     Wait-NativeFixedSettings 'About inside Settings'
     Native-Frame '07-about-dark-native'
-    Assert-NativeBrandEdge '07-about-dark-native'
+    # The dimmed logo behind its deliberately opaque scrim no longer serves
+    # as a color-threshold alignment probe. Verify the dialog's visible glyph.
+    $closeName=Native-Label @(0x5173,0x95ed,0x5173,0x4e8e)
+    $closeControl=Wait-NativeUI { Find-NativeUI $closeName ([Windows.Automation.ControlType]::Button) -Focusable } 'About dialog close action'
+    $closeBox=$closeControl.Current.BoundingRectangle
+    $appBox=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+    $dpi=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0
+    $glyph=[MdlQaBackdrop]::ReadInk((Join-Path $out '07-about-dark-native.png'),$appBox,$closeBox.Left,$closeBox.Top,$closeBox.Right,$closeBox.Bottom,$dpi,$false)
+    if (!$glyph -or $glyph.Pixels -lt 10) { throw 'No painted About close glyph could be measured.' }
+    $dx=[Math]::Abs(($glyph.CenterX-$closeBox.Left-$closeBox.Width/2)/$dpi)
+    $dy=[Math]::Abs(($glyph.CenterY-$closeBox.Top-$closeBox.Height/2)/$dpi)
+    if ($dx -gt 1.2 -or $dy -gt 1.2) { throw "The About close glyph was off-center: dx=$dx; dy=$dy." }
+    Write-Output 'PASS: native About close glyph is visually centered, within 1.2 DIP of its click target.'
     Send-NativeKey '{ESC}'
     $null = Wait-NativeUI { !(Current-UpdateButton) -and (Is-NativeFocus (Current-AboutButton)) } 'Escape restores About trigger focus'
     Write-Output ('PASS: exact About version {0}, visible and focusable direct contact without exposing the email as text; the fixed mail route was inspected, no mail app was launched, and Escape restored About focus.' -f $versionText)

@@ -185,8 +185,8 @@ button:focus-visible, input:focus-visible {
   user-select: none;
 }
 .titlebar strong { margin-left: 2px; font-size: 15px; font-weight: 670; letter-spacing: -.24px; }
-.brand { display: grid; flex:0 0 30px; width: 30px; height: 30px; place-items: center; }
-.brand img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.brand { position: relative; flex:0 0 30px; width: 30px; height: 30px; }
+.brand img { position: absolute; display: block; inset-inline-start: 0; top: 50%; width: 32px; height: 32px; transform: translateY(-50%); object-fit: contain; pointer-events: none; }
 .space { flex: 1; min-height: 24px; }
 .shell { --chrome-gutter:10px; --window-gutter: 15px; }
 .title-actions, .title-action-group { display:flex; align-items:center; flex:0 0 auto; gap:2px; }
@@ -450,6 +450,15 @@ button.tool.close { --hover-halo: var(--danger); }
   color: var(--ink);
   padding: 0 10px;
 }
+.credential-input { position:relative; }
+.credential-input input { padding-inline-end:40px; }
+.credential-input input::-ms-reveal, .credential-input input::-ms-clear { display:none; }
+.credential-input .reveal-key {
+  position:absolute; inset-inline-end:4px; inset-block-start:50%; transform:translateY(-50%);
+  width:28px; height:28px; min-height:28px; border-radius:8px;
+}
+.credential-input .reveal-key:focus-visible { outline-offset:-1px; }
+.credential-input .reveal-key[aria-pressed="true"] { border-color:var(--quiet-line); background:var(--selected); color:var(--selected-ink); }
 .field input::placeholder { opacity: 1; color: var(--placeholder); opacity: 1; }
 .field input:focus { border-color: var(--accent-stroke); }
 .field input[aria-invalid="true"] { border-color: var(--error-line); }

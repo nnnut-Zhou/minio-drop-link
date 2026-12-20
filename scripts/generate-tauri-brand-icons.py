@@ -69,7 +69,10 @@ def render(svg, inkscape):
                         "--export-width=1024", "--export-height=1024",
                         f"--export-filename={raster}"], check=True)
         with Image.open(raster) as im:
-            source = im.convert("RGBA")
+            # Trim only the Windows icon canvas. Keep the vector and all of its
+            # art intact for the app and About. At 16 px the square still has
+            # its transparent corners and a visible gap at each cardinal edge.
+            source = im.convert("RGBA").crop((40, 40, 984, 984))
     return {size: source.resize((size, size), Image.Resampling.LANCZOS)
             for size in SIZES}
 
