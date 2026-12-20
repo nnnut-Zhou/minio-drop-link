@@ -66,8 +66,8 @@ jobs:
         with:
           name: windows-desktop-candidate-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip
-            ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64-setup.exe
+            ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.5.1-windows-x64.zip
+            ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.5.1-windows-x64-setup.exe
             ${{ runner.temp }}/mdl-tauri-package/mc-*-corresponding-source.zip
             ${{ runner.temp }}/mdl-tauri-package/*.sha256
           if-no-files-found: error
@@ -77,7 +77,7 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.1-windows-x64.zip'
           $sample = Join-Path $env:RUNNER_TEMP 'mdl-tauri-mc-loopback'
           Expand-Archive -LiteralPath $zip -DestinationPath $sample
           python tests/tauri_real_mc_loopback.py --mc (Join-Path $sample 'mc.exe')
@@ -89,7 +89,7 @@ jobs:
         run: |
           $assets = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package'
           $gate = Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa/MinioDropLink-WebView2Gate-QA-DO-NOT-DISTRIBUTE.exe'
-          ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.5.0-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.5.0-windows-x64.zip') -GateProbeInstaller $gate
+          ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.5.1-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.5.1-windows-x64.zip') -GateProbeInstaller $gate
       - name: Verify WinHTTP refuses an untrusted local certificate without changing trust
         id: winhttp_tls
         continue-on-error: true
@@ -107,7 +107,7 @@ jobs:
         continue-on-error: true
         shell: powershell
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.1-windows-x64.zip'
           ./scripts/test-tauri-explorer-app.ps1 -PortableZip $zip
       - name: Verify the packaged WebView interface and capture synthetic frames
         id: webview
@@ -115,7 +115,7 @@ jobs:
         if: github.ref == 'refs/heads/feature/tauri-desktop-rework'
         shell: powershell
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.1-windows-x64.zip'
           ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots') -Desktop -HistoryFixture
       - name: Check drawer strokes in native opening and closing frames
         id: drawer_motion
@@ -130,7 +130,7 @@ jobs:
         continue-on-error: true
         shell: powershell
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.1-windows-x64.zip'
           python tests/verify_tauri_glass.py --self-test
           if ($LASTEXITCODE -ne 0) { throw 'Compositor detector controls failed' }
           $inputs = @()
@@ -149,7 +149,7 @@ jobs:
         continue-on-error: true
         shell: powershell
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.1-windows-x64.zip'
           ./scripts/measure-tauri-desktop.ps1 -NewPortableZip $zip -OutputJson (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots/desktop-benchmark.json')
       - name: Retain only synthetic QA screenshots briefly
         if: always() && github.ref == 'refs/heads/feature/tauri-desktop-rework'
