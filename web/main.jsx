@@ -13,7 +13,7 @@ const initial={selectedTemplate:null,explorerDefaultTemplateId:null,alwaysOnTop:
 const empty={templateId:null,name:'',upload:'',download:'',access:'',secret:'',bucket:'',prefix:''};
 
 const rails={queued:'等待上传',uploading:'正在上传',uploaded:'已上传',signing:'正在生成链接',complete:'已生成链接',uncertain:'上传结果未确认',sourceChanged:'源文件已更改',skipped:'未上传',failed:'上传失败'};
-const drawn={template:"M3 7h7l2 2h9v10H3zM3 7V5h7l2 2h7",pin:'M16 3l5 5-2 2-2-1-4 4 1 3-2 2-3-3-5 5m5-5-3-3 2-2 3 1 4-4-1-2z',upload:'M12 16V4m-5 5 5-5 5 5M5 14v5h14v-5',settings:'M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z',minus:'M5 12h14',close:'m6 6 12 12m0-12L6 18',down:'m6 9 6 6 6-6',back:'m13 6-6 6 6 6m-5-6h11',copy:'M8 8h11v12H8zM5 16V4h10',retry:'M19 10a7 7 0 1 0-2 8m-2-8h4V6',check:'m5 12 4 4L19 6',stop:'M7 7h10v10H7z',link:'M11 6h7v7m0-7-8 8m7 1v4H5V7h4',info:'M12 11v5m0-8h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',history:'M21 12a9 9 0 1 1-2.7-6.4M21 4v5h-5m-4-2v5l3 2',verify:'M12 3l7 3v5c0 4-3 7-7 9-4-2-7-5-7-9V6zm-3 8 2 2 4-4'};
+const drawn={template:"M3 7h7l2 2h9v10H3zM3 7V5h7l2 2h7",pin:'M16 3l5 5-2 2-2-1-4 4 1 3-2 2-3-3-5 5m5-5-3-3 2-2 3 1 4-4-1-2z',upload:'M12 16V4m-5 5 5-5 5 5M5 14v5h14v-5',activity:'M12 15V5m-4 4 4-4 4 4M4 16v3h16v-3m-12 0h2m2 0h2m2 0h1',settings:'M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z',minus:'M5 12h14',close:'m6 6 12 12m0-12L6 18',down:'m6 9 6 6 6-6',back:'m13 6-6 6 6 6m-5-6h11',copy:'M8 8h11v12H8zM5 16V4h10',retry:'M19 10a7 7 0 1 0-2 8m-2-8h4V6',check:'m5 12 4 4L19 6',stop:'M7 7h10v10H7z',link:'M11 6h7v7m0-7-8 8m7 1v4H5V7h4',info:'M12 11v5m0-8h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',history:'M21 12a9 9 0 1 1-2.7-6.4M21 4v5h-5m-4-2v5l3 2',verify:'M12 3l7 3v5c0 4-3 7-7 9-4-2-7-5-7-9V6zm-3 8 2 2 4-4'};
 const Icon=({name})=><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={drawn[name]}/></svg>;
 const IconButton=({label,icon,onClick,...props})=><button {...props} type="button" title={props.title??label} aria-label={props['aria-label']??label} onClick={onClick}><Icon name={icon}/></button>;
 
@@ -159,21 +159,47 @@ function Choice({value,options,label,change,compact=false,disabled=false,icon,ti
   </>;
 }
 
-const timeResult={unexpired:'签名尚未到期，不代表文件仍可访问。',expired:'签名已过期。',notYetValid:'签名时间尚未到，请检查系统时间。',unsigned:'未发现预签名有效期。'};
-const probeResult={notRequested:'',skippedOutsideTimeWindow:'签名不在有效时间内，未发送请求。',unsupportedSignedHeaders:'链接还需特定请求头，未发送请求。',partialContent:'服务器确认了所请求的首字节范围。',okWithoutPartialContent:'服务器返回 HTTP 200，未确认文件内容。',accessDenied:'服务器当前拒绝访问，不能据此判断是否过期。',notFound:'服务器未找到对象，或未透露对象是否存在。',rangeNotSatisfiable:'服务器未接受范围读取，暂不能确认。',redirectNotFollowed:'服务器要求跳转，未跟随。',rateLimited:'服务器限制了检查频率。',serverError:'下载服务器当前异常。',otherHttp:'暂不能确认是否可下载。',unavailable:'暂不能连接下载地址。'};
-function LinkResult({data}){
-  const expiration=data.expiresAtUnix?new Date(data.expiresAtUnix*1000).toLocaleString():null;
-  return <><p>{timeResult[data.timeStatus]||'未能读出签名有效期。'}{expiration&&<> 到期：{expiration}</>}</p>
-    {data.probe?.status&&data.probe.status!=='notRequested'&&<p>{probeResult[data.probe.status]||'暂不能确认是否可下载。'} {data.probe.httpStatus?('HTTP '+data.probe.httpStatus):''}</p>}</>;
+const connectionResult={
+  exists:'上传地址已连通，已确认桶存在。',
+  missing:'上传地址已连通，但指定桶不存在。',
+  denied:'服务器已响应，当前账号无权确认指定桶。',
+  unreachable:'无法连接上传地址，请核对地址、网络或证书。',
+  unknown:'服务器未能确认桶是否存在。'
+};
+const connectionFields=['upload','access','secret','bucket'];
+
+function compactSpeed(raw){
+  const m=/^(\d+(?:\.\d+)?)\s*([KMGTPE]i?B|B)\/s$/.exec(raw||'');
+  if(!m)return '';
+  let value=Number(m[1]),unit=m[2];
+  if(!Number.isFinite(value))return '';
+  const base=unit.includes('i')?1024:1000;
+  const units=base===1024?['B','KiB','MiB','GiB','TiB','PiB','EiB']:['B','KB','MB','GB','TB','PB','EB'];
+  let ix=units.indexOf(unit);
+  while(value>=base&&ix<units.length-1){value/=base;unit=units[++ix];}
+  const digits=value>=100?0:value>=10?1:2;
+  return new Intl.NumberFormat('en-GB',{useGrouping:false,maximumFractionDigits:digits}).format(value)+'\u202f'+unit+'/s';
 }
-function BucketResult({data}){
-  const rule=data.lifecycle, policy=data.anonymous;
-  const anon=!policy?'无法确认匿名权限。':policy.reportedPermission==='none'?'服务端未报告匿名授权。':
-    '已读取匿名策略摘要；实际访问仍取决于对象和策略条件。';
-  const lifecycle=!rule?'无法确认对象生命周期规则。':rule.enabledExpirationRules>0?
-    '检测到 '+rule.enabledExpirationRules+' 条启用的过期规则；不代表该对象一定命中。':
-    '未看到启用的最新对象过期规则。';
-  return <><p>{anon}</p><p>{lifecycle}</p></>;
+function TransferLine({job,onCancel}){
+  const signing=job?.phase==='signing';
+  const progress=signing?null:job?.progress;
+  const value=Number.isFinite(progress?.percent)&&progress.percent>=0&&progress.percent<=100?progress.percent:null;
+  const actualSpeed=compactSpeed(progress?.speed);
+  const text=signing?'生成链接':job?.phase==='queued'?'准备中':null;
+  const details=[job?.name,progress?.counters,progress?.speed,progress?.eta,text].filter(Boolean).join(' · ');
+  return <div className="transfer-line" title={details||undefined} aria-label="当前传输">
+    <strong className="transfer-name">{job?.name||'准备传输'}</strong>
+    <IconButton className="tool transfer-cancel" icon="stop" label="取消当前批次" onClick={onCancel}/>
+    <div className="transfer-stats">
+      <span className="transfer-speed">{actualSpeed||text||'等待进度'}</span>
+      {value!==null&&<span className="transfer-value">{value<100?Math.floor(value):100}%</span>}
+    </div>
+    <div key={job?.id} className={'transfer-progress'+(value===null?' indeterminate':'')}
+      role="progressbar" aria-label={signing?'生成下载链接':'上传进度'} aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={value??undefined} aria-valuetext={value===null?(signing?'正在生成链接':'尚无可用进度'):undefined}>
+      <span style={value===null?undefined:{transform:'scaleX('+value/100+')'}}/>
+    </div>
+  </div>;
 }
 
 function App(){
@@ -184,16 +210,19 @@ function App(){
   const [defaultIssue,setDefaultIssue]=useState(''),[deleteConfirm,setDeleteConfirm]=useState(false),[deleting,setDeleting]=useState(false);
   const pinChanging=useRef(false);
   const flashTimer=useRef(),lastRevision=useRef(-1),settingsFocus=useRef(null),modal=useRef(null);
-  const aboutButton=useRef(null),aboutSequence=useRef(0),linkButton=useRef(null),linkSequence=useRef(0);
-  const [linkCheck,setLinkCheck]=useState(null);
+  const aboutButton=useRef(null),aboutSequence=useRef(0),connectionRevision=useRef(0),connectionRunning=useRef(false);
+  const [connection,setConnection]=useState(null),[connectionBusy,setConnectionBusy]=useState(false);
   const homeFlow=useRef(null),fitState=useRef({wanted:null,sent:null,pending:false});
   const [recentExpanded,setRecentExpanded]=useState(false),recentDrawerId=useId();
+  const [transferOpen,setTransferOpen]=useState(false),transferPanelId=useId();
+  const transferButton=useRef(null);
   const [recent,setRecent]=useState([]),[historyIssue,setHistoryIssue]=useState(false),[historyOpen,setHistoryOpen]=useState(false),[historyEpoch,setHistoryEpoch]=useState(0);
   const historyButton=useRef(null),historyHeading=useRef(null);
   const credentialRequest=useRef(0);
   const [credentials,setCredentials]=useState(null);
   function setPage(next){
     if(next!=='template'){
+      connectionRevision.current++;setConnection(null);
       credentialRequest.current++;
       setCredentials(null);
       setEdit(empty);
@@ -201,10 +230,8 @@ function App(){
     }
     setPageRaw(next);
   }
-  const dialogKind=prompt||(linkCheck?'link':about?'about':'');
+  const dialogKind=prompt||(about?'about':'');
   const target=prefs.templates.find(t=>t.name===prefs.selectedTemplate);
-  const editingStored=prefs.templates.find(t=>t.templateId===edit.templateId);
-  const linkCheckReady=!!editingStored&&['upload','download','bucket','prefix'].every(k=>edit[k]===editingStored[k])&&credentials?.id===edit.templateId&&credentials.status==='ready'&&edit.access===credentials.access&&edit.secret===credentials.secret;
   function apply(x){setPrefs(x);setReady(true);}
   function flash(n){clearTimeout(flashTimer.current);setNotice(n);flashTimer.current=setTimeout(()=>setNotice(''),1250);}
   async function execute(name,p,args={}){try{const r=await invoke(name,args);if(p)p(r);return true;}catch(e){setError(String(e));return false;}}
@@ -218,6 +245,7 @@ function App(){
   function dismissPrompt(){setPrompt('');}
   function openPrefs(){setError('');setPage('settings');}
   function openTemplate(t){
+    connectionRevision.current++;setConnection(null);
     const request=++credentialRequest.current;
     const id=t?.templateId;
     setDeleteConfirm(false);setFieldErrors({});setError('');
@@ -274,30 +302,25 @@ function App(){
     return()=>{fresh=false;};
   },[historyEpoch]);
   useEffect(()=>{if(historyOpen)historyHeading.current?.focus({preventScroll:true});},[historyOpen]);
-  function openLinkCheck(){
-    if(!linkCheckReady)return;
-    linkSequence.current++;
-    setLinkCheck({template:editingStored.name,templateId:editingStored.templateId,text:'',busy:'',result:null,rules:null,error:''});
-  }
-  function closeLinkCheck(){linkSequence.current++;setLinkCheck(null);}
-  function editLink(text){
-    linkSequence.current++;
-    setLinkCheck(current=>current?{...current,text,busy:'',result:null,error:''}:current);
-  }
-  async function testLink(mode){
-    if(!linkCheck||linkCheck.busy||mode!=='rules'&&!linkCheck.text.trim())return;
-    const seq=++linkSequence.current;
-    const templateId=linkCheck.templateId;
-    setLinkCheck(current=>current?{...current,busy:mode,error:''}:current);
+  async function testTemplateConnection(e){
+    if(connectionRunning.current||edit.templateId&&credentials?.status!=='ready')return;
+    const errors=validate({...edit,credentialsSaved:false});
+    const fields=connectionFields.filter(k=>errors[k]);
+    if(fields.length){
+      setFieldErrors(current=>({...current,...Object.fromEntries(fields.map(k=>[k,errors[k]]))}));
+      const field=e.currentTarget.form?.elements.namedItem(fields[0]);field?.focus();
+      return;
+    }
+    const revision=++connectionRevision.current;
+    const {upload,access,secret,bucket}=edit;
+    connectionRunning.current=true;setConnectionBusy(true);setConnection(null);
     try{
-      const outcome=mode==='rules'
-        ? await invoke('read_bucket_limits',{templateId})
-        : await invoke('check_link',{templateId,link:linkCheck.text.trim(),probe:mode==='probe'});
-      if(seq===linkSequence.current)setLinkCheck(current=>current?{
-        ...current,busy:'',...(mode==='rules'?{rules:outcome}:{result:outcome})
-      }:current);
-    }catch(e){
-      if(seq===linkSequence.current)setLinkCheck(current=>current?{...current,busy:'',error:String(e)}:current);
+      const result=await invoke('test_template_connection',{template:{upload,access,secret,bucket}});
+      if(revision===connectionRevision.current)setConnection(result?.status||'unknown');
+    }catch{
+      if(revision===connectionRevision.current)setConnection('unknown');
+    }finally{
+      connectionRunning.current=false;setConnectionBusy(false);
     }
   }
   useEffect(()=>{
@@ -327,12 +350,12 @@ function App(){
   useEffect(()=>{if(page)settingsFocus.current?.focus();},[page]);
   useEffect(()=>{
     if(!dialogKind)return;
-    const previous=dialogKind==='about'?aboutButton.current:dialogKind==='link'?linkButton.current:document.activeElement;
-    modal.current?.querySelector(dialogKind==='link'?'input':'button')?.focus({preventScroll:true});
+    const previous=dialogKind==='about'?aboutButton.current:document.activeElement;
+    modal.current?.querySelector('button')?.focus({preventScroll:true});
     function modalKey(e){
       if(e.key==='Escape'){
         e.preventDefault();e.stopPropagation();
-        if(dialogKind==='about')closeAbout();else if(dialogKind==='link')closeLinkCheck();else dismissPrompt();
+        if(dialogKind==='about')closeAbout();else dismissPrompt();
         return;
       }
       if(e.key!=='Tab')return;
@@ -350,11 +373,13 @@ function App(){
     function shortcut(e){
       if(dialogKind)return;
       if(e.ctrlKey&&e.key===','){e.preventDefault();setHistoryOpen(false);page?setPage(false):openPrefs();}
-      else if(e.key==='Escape'&&!e.defaultPrevented){if(historyOpen)closeHistory();else if(page)backSettings();}
+      else if(e.key==='Escape'&&!e.defaultPrevented){if(historyOpen)closeHistory();else if(page)backSettings();else if(transferOpen){e.preventDefault();setTransferOpen(false);transferButton.current?.focus({preventScroll:true});}}
     }
     window.addEventListener('keydown',shortcut);return()=>window.removeEventListener('keydown',shortcut);
-  },[page,historyOpen,dialogKind,target]);
-  const visibleJobs=jobs.jobs.filter(j=>j.phase!=='complete'||!j.archived);
+  },[page,historyOpen,dialogKind,target,transferOpen]);
+  const active=jobs.running?(jobs.jobs.find(j=>j.phase==='uploading'||j.phase==='signing')||jobs.jobs.find(j=>j.phase==='uploaded'||j.phase==='queued')):null;
+  const queuedCount=jobs.jobs.filter(j=>j.phase==='queued').length;
+  const visibleJobs=jobs.jobs.filter(j=>j.id!==active?.id&&(j.phase!=='complete'||!j.archived));
   const settingsSized=Boolean(page||historyOpen);
   const drawerOpen=recentExpanded&&recent.length>0;
   useLayoutEffect(()=>{
@@ -400,6 +425,7 @@ function App(){
 
   function changeInput(e){
     const {name,value}=e.target;
+    if(connectionFields.includes(name)){connectionRevision.current++;setConnection(null);}
     setEdit(s=>({...s,[name]:value}));
     if(fieldErrors[name])setFieldErrors(s=>({...s,[name]:undefined}));
   }
@@ -464,11 +490,13 @@ function App(){
       </div>
     </div>;
   };
-  const active=jobs.jobs.find(j=>j.phase==='uploading'||j.phase==='signing');
-  return <section className="shell" aria-label="MinioDropLink" onDragOver={e=>e.preventDefault()} onDrop={e=>e.preventDefault()}>
+  return <section className="shell" data-home={!settingsSized} aria-label="MinioDropLink" onDragOver={e=>e.preventDefault()} onDrop={e=>e.preventDefault()}>
    <header className="titlebar" inert={dialogKind?true:undefined} data-tauri-drag-region>
     <span className="brand" data-tauri-drag-region><img alt="" draggable="false" src={brand}/></span><strong data-tauri-drag-region>MinioDropLink</strong><span className="space" data-tauri-drag-region/>
     {!page&&!historyOpen&&target&&<Choice compact icon="template" value={target.name} label={"上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} title={"当前上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} options={prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket+(t.prefix?'/'+t.prefix:'')}))} disabled={!ready||jobs.running} change={value=>execute('select_template',apply,{value})}/>}
+    {!settingsSized&&!target&&<span className="home-template-slot" aria-hidden="true"/>}
+    {!settingsSized&&<IconButton ref={transferButton} className={'tool transfer-trigger'+(transferOpen?' on':'')} icon="activity" label={transferOpen?'收起上传进度':'查看上传进度'}
+      aria-expanded={transferOpen} aria-controls={transferPanelId} data-running={jobs.running} onClick={()=>setTransferOpen(v=>!v)}/>}
     <IconButton className={'tool pin '+(prefs.alwaysOnTop?'on':'')} label="窗口置顶" title={prefs.alwaysOnTop?'取消置顶':'窗口置顶'} aria-pressed={Boolean(prefs.alwaysOnTop)} icon="pin" disabled={!ready} onClick={togglePin}/>
     <IconButton className={'tool '+(page?'on':'')} label="设置" icon="settings" onClick={()=>{setHistoryOpen(false);page?setPage(false):openPrefs();}}/><IconButton className="tool" label="最小化" icon="minus" onClick={()=>execute('minimize_window')}/><IconButton className="tool close" label="关闭" icon="close" onClick={()=>execute('request_close')}/>
    </header>
@@ -500,19 +528,27 @@ function App(){
      {editField('name','模板名称')}{editField('upload','上传地址')}{editField('download','下载链接地址')}{editField('access','Access Key','text',!!edit.credentialsSaved)}{editField('secret','Secret Key','text',!!edit.credentialsSaved)}{editField('bucket','Bucket')}    {editField('prefix','对象前缀','text',true)}
      {deleteConfirm&&<p role="status">{edit.templateId===prefs.explorerDefaultTemplateId?(replacement?'删除后，「'+replacement.name+'」将成为右键上传的默认模板。':'删除后，右键上传将没有默认模板。'):'删除这份模板？已生成的链接和历史记录不受影响。'}</p>}
      <footer className="settings-footer">
-       {edit.templateId&&<div className="settings-actions">
-         {!deleteConfirm&&<button type="button" className="quiet" ref={linkButton} disabled={!linkCheckReady}
-           title={linkCheckReady?'检查链接':'保存模板后可以检查链接'} onClick={openLinkCheck}><Icon name="link"/>检查链接</button>}
+       <div className="settings-actions">
+         {!deleteConfirm&&<button type="button" className="quiet" disabled={connectionBusy||!!edit.templateId&&credentials?.status!=='ready'}
+           onClick={testTemplateConnection}><Icon name="link"/>{connectionBusy?'测试中…':'测试连接'}</button>}
          {deleteConfirm&&<button type="button" disabled={deleting} onClick={()=>setDeleteConfirm(false)}>取消</button>}
-         <button type="button" disabled={deleting} onClick={deleteTemplate}>{deleteConfirm?'确认删除':'删除模板'}</button>
-       </div>}
+         {edit.templateId&&<button type="button" disabled={deleting} onClick={deleteTemplate}>{deleteConfirm?'确认删除':'删除模板'}</button>}
+       </div>
        <button className="primary" type="submit" disabled={deleting||!!edit.templateId&&credentials?.status!=='ready'}>保存模板</button>
      </footer>
+     <div className="connection-status" role="status">{connection?(connectionResult[connection]||connectionResult.unknown):null}</div>
    </form>:null}</div>}
    {!page&&(historyOpen?<>
      <div className="section settings-fixed-heading"><IconButton className="tool" label="返回" icon="back" onClick={closeHistory}/><h1 ref={historyHeading} tabIndex={-1}>历史记录</h1></div>
      <div className="settings-scroll"><HistoryPage Choice={Choice} IconButton={IconButton} epoch={historyEpoch} onRefresh={refreshHistory} flash={flash}/></div>
    </>:<div className="home-flow" ref={homeFlow}>
+    {<section className="transfer-panel" id={transferPanelId} aria-label="上传进度" hidden={!transferOpen}>
+      <div className="transfer-heading"><h2>上传进度</h2><span className="transfer-queued">排队 {queuedCount}</span></div>
+      {!jobs.running&&!visibleJobs.length&&<p className="transfer-empty">暂无上传</p>}
+      {jobs.running&&<TransferLine job={active} onCancel={()=>execute('stop_queue')}/>}
+      {!!visibleJobs.length&&<ul className="queue" aria-label="传输队列">{visibleJobs.map(j=><li key={j.id}><div><strong title={j.name}>{j.name}</strong><span>{j.detail||rails[j.phase]||j.phase}</span></div>{j.action==='copy'&&<IconButton className="tool" icon="copy" label="复制链接" onClick={()=>execute('copy_link',()=>flash('已复制'),{id:j.id})}/>}
+       {j.action==='retry'&&<IconButton className="tool" icon="retry" label="重新签名" onClick={()=>execute('retry_sign',null,{id:j.id})}/>}</li>)}</ul>}
+    </section>}
     {ready&&(!target?(prefs.templates.length>0?<Choice compact value="" label="选择上传模板"
       options={[{value:'',label:'选择上传模板'},...prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket}))]}
       change={value=>{if(value)execute('select_template',apply,{value});}}/>
@@ -520,14 +556,16 @@ function App(){
       <div className="drop-zone">
       <button className={'drop '+(drag?'over':'')} type="button" onClick={()=>{setError('');execute('pick_files',receive);}} title="拖入文件或点击选择" aria-label="拖入文件或点击选择"><span><Icon name="upload"/></span></button></div></>)}
     {!!recent.length&&<section className="recent-drawer" aria-label="最近记录">
-      <HistoryRows IconButton={IconButton} rows={recent.slice(0,1)} flash={flash} onRefresh={refreshHistory} compact discloseSummary summaryOpen={drawerOpen}/>
-      <div className="recent-motion recent-drawer-content" id={recentDrawerId} data-home-motion="true" data-open={drawerOpen}
-        inert={!drawerOpen?true:undefined} aria-hidden={!drawerOpen?true:undefined}>
-        <div className="recent-motion-clip"><div data-home-natural="true">
-          <HistoryRows IconButton={IconButton} rows={recent.slice(1,5)} flash={flash} onRefresh={refreshHistory} compact/>
-        </div></div>
-      </div>
-      <div className="recent-controls" data-open={drawerOpen}>
+      {!!recent.length&&<>
+        <HistoryRows IconButton={IconButton} rows={recent.slice(0,1)} flash={flash} onRefresh={refreshHistory} compact discloseSummary summaryOpen={drawerOpen}/>
+        <div className="recent-motion recent-drawer-content" id={recentDrawerId} data-home-motion="true" data-open={drawerOpen}
+          inert={!drawerOpen?true:undefined} aria-hidden={!drawerOpen?true:undefined}>
+          <div className="recent-motion-clip"><div data-home-natural="true">
+            <HistoryRows IconButton={IconButton} rows={recent.slice(1,5)} flash={flash} onRefresh={refreshHistory} compact/>
+          </div></div>
+        </div>
+      </>}
+      {!!recent.length&&<div className="recent-controls" data-open={drawerOpen}>
         <button className="recent-toggle" type="button" aria-label={drawerOpen?'收起最近记录':'展开最近记录'} title={drawerOpen?'收起最近记录':'展开最近记录'} aria-expanded={drawerOpen} aria-controls={recentDrawerId} onClick={()=>setRecentExpanded(v=>!v)}>
           <svg className="recent-mark" viewBox="0 0 20 14" aria-hidden="true">
             <g className="recent-mark-dots"><circle cx="5" cy="8" r="1.15"/><circle cx="10" cy="8" r="1.15"/><circle cx="15" cy="8" r="1.15"/></g>
@@ -537,11 +575,8 @@ function App(){
         <div className="recent-history-slot" inert={!drawerOpen?true:undefined} aria-hidden={!drawerOpen?true:undefined}>
           <IconButton ref={historyButton} className="tool recent-history-action" label="查看全部历史记录" icon="history" onClick={showHistory}/>
         </div>
-      </div>
+      </div>}
     </section>}
-    {!!visibleJobs.length&&<ul className="queue" aria-label="传输队列">{visibleJobs.map(j=><li key={j.id}><div><strong title={j.name}>{j.name}</strong><span>{j.detail||rails[j.phase]||j.phase}</span></div>{j.action==='copy'&&<IconButton className="tool" icon="copy" label="复制链接" onClick={()=>execute('copy_link',()=>flash('已复制'),{id:j.id})}/>}
-       {j.action==='retry'&&<IconButton className="tool" icon="retry" label="重新签名" onClick={()=>execute('retry_sign',null,{id:j.id})}/>}</li>)}</ul>}
-    {jobs.running&&<div className="meter"><div><span>{active?.phase==='signing'?'正在生成链接':(active?.progress?.counters||'正在上传')+(active?.progress?.speed?' · '+active.progress.speed:'')+(active?.progress?.eta?' · '+active.progress.eta:'')}</span><progress max="100" value={active?.progress?.percent??undefined}/></div><IconButton className="tool" icon="stop" label="取消当前批次" onClick={()=>execute('stop_queue')}/></div>}
     {error&&<p className="error" role="alert">{error}</p>}
    </div>)}{settingsSized&&error&&<p className="error" role="alert">{error}</p>}</main>
    {notice&&<div className="toast" role="status">{notice}</div>}
@@ -567,27 +602,6 @@ function App(){
          <button type="button" onClick={()=>aboutAction('open_updates')}><Icon name="link"/>查看更新</button>
        </div>
      </div>
-   </div>}
-   {!prompt&&linkCheck&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)closeLinkCheck();}}>
-     <section className="modal link-check" ref={modal} role="dialog" aria-modal="true" aria-label="检查链接">
-       <IconButton className="tool about-close" label="关闭检查" icon="close" onClick={closeLinkCheck}/>
-       <h2>检查链接</h2>
-       <p>当前模板：{linkCheck.template}</p>
-       <label htmlFor="link-to-check">已有下载链接</label>
-       <input id="link-to-check" type="text" inputMode="url" autoComplete="off" spellCheck={false}
-         value={linkCheck.text} maxLength={8192} placeholder="粘贴当前模板的下载链接" onChange={e=>editLink(e.target.value)}/>
-       {linkCheck.error&&<p className="about-error" role="alert">{linkCheck.error}</p>}
-       <div className="check-feedback" role="status">
-         {linkCheck.busy&&<p>正在检查…</p>}
-         {linkCheck.result&&<LinkResult data={linkCheck.result}/>}
-         {linkCheck.rules&&<BucketResult data={linkCheck.rules}/>}
-       </div>
-       <div className="about-actions">
-         <button type="button" className="quiet" disabled={!!linkCheck.busy} onClick={()=>testLink('rules')}>查看桶规则</button>
-         <button type="button" disabled={!linkCheck.text.trim()||!!linkCheck.busy} onClick={()=>testLink('time')}>读取有效期</button>
-         <button type="button" className="primary" disabled={!linkCheck.text.trim()||!!linkCheck.busy} onClick={()=>testLink('probe')}>验证下载</button>
-       </div>
-     </section>
    </div>}
    {prompt&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)dismissPrompt();}}><div className="modal" ref={modal} role="dialog" aria-modal="true" aria-label="关闭界面时">
       <strong>关闭界面时</strong>

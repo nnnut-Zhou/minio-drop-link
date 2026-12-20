@@ -360,6 +360,48 @@ impl Engine {
             if meta.is_dir() && !is_reparse(&meta) { let _ = fs::remove_dir_all(entry.path()); }
         }
     }
+    /// Read-only probe of the explicitly configured upload endpoint and bucket.
+    /// Does not test write permission or contact the download endpoint.
+    pub fn test_connection(&self, profile: Profile) -> Result<ConnectionResult, String> {
+        let destination=Destination::validate(profile)?;
+        let _pinned=verify_mc(&self.inner.executable)
+            .map_err(|_|"随包的 mc.exe 丢失或校验不一致。".to_owned())?;
+        let scratch=Session::new(&self.inner.session_root)
+            .map_err(|_|"无法创建测试连接所需的临时目录。".to_owned())?;
+        let args:Vec<OsString>=vec!["--config-dir".into(),scratch.0.as_os_str().into(),
+            "--no-color".into(),"--disable-pager".into(),"--json".into(),"stat".into(),"--no-list".into(),
+            format!("dlin/{}",destination.profile.bucket).into()];
+        let env=child_env(&scratch.0,destination.host_env(false));
+        let mut child=native::launch(&self.inner.executable,&args,&scratch.0,env)
+            .map_err(|_|"无法启动连接测试。".to_owned())?;
+        let Some(mut stdout)=child.stdout.take() else {
+            child.kill();
+            return Err("无法读取连接测试结果。".into());
+        };
+        let reader=thread::Builder::new().name("miniodroplink-mc-connection".into()).spawn(move || {
+            let mut data=zeroize::Zeroizing::new(Vec::new());
+            let ok=(&mut stdout).take((MAX_OUTPUT+1) as u64).read_to_end(&mut data).is_ok();
+            let _=io::copy(&mut stdout,&mut io::sink());
+            (ok&&data.len()<=MAX_OUTPUT).then_some(data)
+        });
+        let Ok(reader)=reader else {child.kill();return Err("无法读取连接测试结果。".into());};
+        let deadline=Instant::now()+Duration::from_secs(8);
+        let outcome=loop {
+            match child.try_exit() {
+                Ok(Some(code))=>break Some(code==0),
+                Ok(None) if Instant::now()<deadline=>thread::sleep(Duration::from_millis(35)),
+                _=>break None,
+            }
+        };
+        child.kill();
+        let data=reader.join().ok().flatten();
+        let status=match (outcome,data) {
+            (None,_)=>ConnectionStatus::Unreachable,
+            (Some(ok),Some(data))=>connection_status(ok,&data),
+            _=>ConnectionStatus::Unknown,
+        };
+        Ok(ConnectionResult{status})
+    }
     /// Explicit opt-in read over the template's exact configured HTTP(S) download
     /// endpoint. Never changes schemes or relaxes TLS verification.
     /// Never returns raw policies, conditions, URLs, or credentials to the frontend.
@@ -758,6 +800,51 @@ impl Session {
     }
 }
 impl Drop for Session { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all="camelCase")]
+enum ConnectionStatus { Exists, Denied, Unreachable, Unknown }
+
+#[derive(Serialize)]
+pub struct ConnectionResult { status: ConnectionStatus }
+
+fn connection_status(exit_ok:bool, data:&[u8])->ConnectionStatus {
+    use ConnectionStatus::*;
+    let mut rows=data.split(|b|*b==b'\n').filter(|row|!row.iter().all(u8::is_ascii_whitespace));
+    let Some(row)=rows.next() else{return Unknown;};
+    if rows.next().is_some(){return Unknown;}
+    let Ok(json)=serde_json::from_slice::<serde_json::Value>(row) else{return Unknown;};
+    match (exit_ok,json.get("status").and_then(|v|v.as_str())) {
+        (true,Some("success"))=>return Exists,
+        (false,Some("error"))=>{},
+        _=>return Unknown,
+    }
+    let cause=&json["error"]["cause"];
+    let code=cause["error"]["Code"].as_str().or_else(||cause["error"]["code"].as_str())
+        .or_else(||cause["Code"].as_str()).unwrap_or_default();
+    // The pinned S3 client synthesizes NoSuchBucket from a generic proxy 404.
+    if code=="NoSuchBucket"{return Unknown;}
+    if matches!(code,"AccessDenied"|"InvalidAccessKeyId"|"SignatureDoesNotMatch"|"InvalidToken"|"ExpiredToken"){return Denied;}
+    let message=cause["message"].as_str().or_else(||cause["error"].as_str()).unwrap_or_default().to_ascii_lowercase();
+    if matches!(message.as_str(),"access denied"|"access denied."|"permission denied"|"permission denied."){
+        return Denied;
+    }
+    if ["no such host","connection refused","connection reset","i/o timeout","context deadline exceeded","x509:","tls handshake","network is unreachable"]
+        .iter().any(|token|message.contains(token)){return Unreachable;}
+    Unknown
+}
+#[test]
+fn connection_status_only_reports_explicit_bucket_evidence(){
+    use ConnectionStatus::*;
+    assert_eq!(connection_status(true,br#"{"status":"success"}"#),Exists);
+    assert_eq!(connection_status(false,br#"{"status":"success"}"#),Unknown);
+    assert_eq!(connection_status(false,br#"{"status":"error","error":{"cause":{"error":{"Code":"NoSuchBucket"}}}}"#),Unknown);
+    assert_eq!(connection_status(false,br#"{"status":"error","error":{"cause":{"error":{"Code":"NoSuchKey"}}}}"#),Unknown);
+    assert_eq!(connection_status(false,br#"{"status":"error","error":{"cause":{"error":{"Code":"AccessDenied"}}}}"#),Denied);
+    assert_eq!(connection_status(false,br#"{"status":"error","error":{"cause":{"message":"dial tcp: i/o timeout"}}}"#),Unreachable);
+    assert_eq!(connection_status(false,br#"{"status":"error","error":{"message":"unable to stat dlin/bucket"}}"#),Unknown);
+    assert_eq!(connection_status(false,br#"{"status":"error","error":{"cause":{"message":"Bucket `fixture-bucket` does not exist."}}}"#),Unknown);
+}
+
 fn child_env(scratch: &Path, host: (OsString, OsString)) -> Vec<(OsString, OsString)> {
     let mut e: Vec<_> = ["SystemRoot", "WINDIR", "SystemDrive", "ProgramData", "USERPROFILE", "LOCALAPPDATA", "APPDATA"]
         .into_iter().filter_map(|k| std::env::var_os(k).map(|v| (k.into(), v))).collect();
@@ -1362,6 +1449,44 @@ mod tests {
         assert!(snapshot.notice.is_some_and(|v| v.contains("mc.exe")));
         assert!(!data.to_string().contains("synthetic+#@"));
         assert!(engine.batch_links().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "uses the verified packaged mc.exe and the dedicated local S3 fixtures"]
+    fn pinned_mc_tests_connection_against_read_only_loopback() {
+        fn local(name:&str)->String {
+            let raw=std::env::var(name).expect("use tests/tauri_template_connection_windows.py");
+            let u=endpoint(&raw,false).expect("valid local fixture origin");
+            assert_eq!(u.scheme(),"http");
+            assert_eq!(u.host_str(),Some("127.0.0.1"));
+            assert!(u.port().is_some_and(|p|p>=1024));
+            raw
+        }
+        let upload=local("MDL_CONN_UPLOAD");
+        let download=local("MDL_CONN_DOWNLOAD");
+        assert_ne!(upload,download);
+        let mc=PathBuf::from(std::env::var_os("MDL_CONN_MC").expect("use dedicated test launcher"));
+        let _verified=verify_mc(&mc).expect("test requires pinned official mc.exe");
+        let root=std::env::temp_dir().join(format!("mdl-conn-{}",Uuid::new_v4().simple()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self){let _=fs::remove_dir_all(&self.0);} }
+        let _cleanup=Cleanup(root.clone());
+        let e=Engine::new(mc,root.join("sessions"));
+        for (bucket,expected) in [
+            ("exists-fixture",ConnectionStatus::Exists),
+            ("denied-fixture",ConnectionStatus::Denied),
+            ("generic404-fixture",ConnectionStatus::Unknown),
+            ("stall-fixture",ConnectionStatus::Unreachable),
+        ] {
+            let result=e.test_connection(Profile{
+                upload:upload.clone(),download:download.clone(),access:"fixture-key".into(),
+                secret:"fixture-secret".into(),bucket:bucket.into(),prefix:String::new(),expiry:None,template_name:None,
+            }).expect("native connection probe should produce a sanitized result");
+            assert_eq!(result.status,expected,"local simulated bucket status: {bucket}");
+        }
+        println!("PASS: pinned Windows mc classified four local read-only connection outcomes; generic 404 stayed unknown.");
     }
 
     #[cfg(windows)]

@@ -25,8 +25,11 @@ fn main() {
 
 #[cfg(any(windows,test))]
 mod window_geometry {
+    use std::time::{Duration,Instant};
     pub const COMPACT_DIP:i32=232;
     const EXPANDED_DIP:i32=430;
+    const FIT_TIME_MS:u64=165;
+    const MIN_RETARGET_MS:u64=72;
     #[derive(Clone,Copy,PartialEq,Eq,Debug)]
     pub struct Rect { pub x:i32,pub y:i32,pub w:i32,pub h:i32 }
     #[derive(Clone,Copy,PartialEq,Eq)]
@@ -61,11 +64,47 @@ mod window_geometry {
                 h:(f64::from(want.normalized().height)*scale).ceil() as i32,..at})
         }
     }
-    pub fn transition(work:Work,from:Rect,to:Rect,progress:f64)->Rect{
-        let t=progress.clamp(0.0,1.0);
-        let ease=t*t*(3.0-2.0*t);
-        let lerp=|a:i32,b:i32| (f64::from(a)+(f64::from(b)-f64::from(a))*ease).round() as i32;
-        work.constrain(Rect{x:lerp(from.x,to.x),y:lerp(from.y,to.y),w:lerp(from.w,to.w),h:lerp(from.h,to.h)})
+    // Keep the user's top-left separate from the actual constrained frame.
+    // Otherwise a temporary taskbar/edge clamp is adopted as the next anchor.
+    #[derive(Clone,Copy)]
+    pub struct Placement { x:i32,y:i32,last:Rect,pub work:Work }
+    impl Placement {
+        pub fn observe(prior:Option<Self>,at:Rect,work:Work)->Self {
+            if let Some(p)=prior.filter(|p|p.work==work&&p.last.x==at.x&&p.last.y==at.y) {
+                Self{last:at,..p}
+            }else{Self{x:at.x,y:at.y,last:at,work}}
+        }
+        pub fn target(self,want:Request)->Rect {
+            self.work.target(Rect{x:self.x,y:self.y,..self.last},want)
+        }
+        pub fn frame(self,width:i32,height:i32)->Rect {
+            // Move only after the actual interpolating size needs the space,
+            // not just because the eventual destination is clamped.
+            self.work.constrain(Rect{x:self.x,y:self.y,w:width,h:height})
+        }
+        pub fn applied(self,last:Rect)->Self { Self{last,..self} }
+    }
+    #[derive(Clone,Copy,PartialEq,Eq,Debug)]
+    pub struct Axis { from:i32,to:i32,started:Instant,duration:Duration }
+    impl Axis {
+        pub fn retarget(prior:Option<Self>,current:i32,to:i32,now:Instant)->Option<Self> {
+            if current==to{return None;}
+            if let Some(p)=prior.filter(|p|p.to==to){return Some(p);}
+            let duration=prior.map_or(FIT_TIME_MS,|p| {
+                let full=u64::from(p.from.abs_diff(p.to).max(1));
+                let left=u64::from(current.abs_diff(to));
+                (FIT_TIME_MS*left/full).clamp(MIN_RETARGET_MS,FIT_TIME_MS)
+            });
+            Some(Self{from:current,to,started:now,duration:Duration::from_millis(duration)})
+        }
+        pub fn sample(self,now:Instant)->(i32,Option<Self>) {
+            let elapsed=now.saturating_duration_since(self.started);
+            if elapsed>=self.duration{return (self.to,None);}
+            let t=elapsed.as_secs_f64()/self.duration.as_secs_f64();
+            let ease=t*t*(3.0-2.0*t);
+            let value=(f64::from(self.from)+(f64::from(self.to)-f64::from(self.from))*ease).round() as i32;
+            (value,Some(self))
+        }
     }
     #[cfg(test)]
     mod tests {
@@ -82,18 +121,49 @@ mod window_geometry {
             assert!(settings.x+settings.w<=-11&&settings.y+settings.h<=889);
         }
         #[test]
-        fn retarget_starts_at_current_frame_and_stays_inside_work_area(){
-            let work=Work{bounds:Rect{x:0,y:-500,w:520,h:500},dpi:96};
-            let home=work.target(Rect{x:115,y:-260,w:0,h:0},Request::default());
-            let wide=work.target(home,Request{settings:true,..Request::default()});
-            let half=transition(work,home,wide,0.5);
-            assert!(home.w<half.w&&half.w<wide.w);
-            assert_eq!(transition(work,half,home,0.0),half);
-            assert_eq!(transition(work,home,wide,1.0),wide);
-            for i in 0..=30 {
-                let r=transition(work,home,wide,f64::from(i)/30.0);
-                assert_eq!(r,work.constrain(r));
+        fn edge_clamps_only_when_needed_and_shrink_restores_the_user_anchor(){
+            let work=Work{bounds:Rect{x:-1024,y:-768,w:1024,h:768},dpi:96};
+            let at=Rect{x:-310,y:-255,w:232,h:165};
+            let place=Placement::observe(None,at,work);
+            let wide=place.target(Request{expanded:true,height:380,..Request::default()});
+            assert_eq!((wide.x,wide.y),(-437,-387));
+            let early=place.frame(250,190);
+            assert_eq!((early.x,early.y),(at.x,at.y));
+            let mid=place.frame(355,275);
+            assert_eq!((mid.x,mid.y),(-362,-282));
+            assert_eq!(mid,work.constrain(mid));
+            let contracted=Placement::observe(Some(place.applied(wide)),wide,work);
+            assert_eq!(contracted.target(Request::default()),at);
+            // An actual user drag replaces the remembered origin.
+            let moved=Rect{x:-628,y:-490,..wide};
+            assert_eq!(Placement::observe(Some(place.applied(wide)),moved,work)
+                .target(Request::default()),Rect{x:-628,y:-490,..at});
+        }
+        #[test]
+        fn ample_space_keeps_left_and_top_fixed_throughout(){
+            let work=Work{bounds:Rect{x:0,y:0,w:1280,h:800},dpi:96};
+            let home=Rect{x:280,y:100,w:232,h:165};
+            let place=Placement::observe(None,home,work);
+            for n in 0..20 {
+                let frame=place.frame(232+n*10,165+n*14);
+                assert_eq!((frame.x,frame.y),(home.x,home.y));
             }
+        }
+        #[test]
+        fn retarget_starts_at_actual_axis_and_does_not_restart_the_unchanged_axis(){
+            let now=Instant::now();
+            let width=Axis::retarget(None,232,430,now).unwrap();
+            let height=Axis::retarget(None,165,445,now).unwrap();
+            let midway=now+Duration::from_millis(80);
+            let (w,_)=width.sample(midway);
+            let (h,_)=height.sample(midway);
+            assert!(w>232&&w<430&&h>165&&h<445);
+            assert_eq!(Axis::retarget(Some(width),w,430,midway),Some(width));
+            let height_reflow=Axis::retarget(Some(height),h,500,midway).unwrap();
+            assert_eq!(height_reflow.sample(midway).0,h);
+            let reversed=Axis::retarget(Some(width),w,232,midway).unwrap();
+            assert_eq!(reversed.sample(midway).0,w);
+            assert_eq!(reversed.sample(midway+Duration::from_millis(FIT_TIME_MS)),(232,None));
         }
     }
 }
@@ -106,7 +176,7 @@ use std::path::PathBuf;
 use std::sync::{Arc,Mutex,OnceLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration,Instant,SystemTime,UNIX_EPOCH};
-use super::window_geometry::{COMPACT_DIP,Rect as FitRect,Request as FitRequest,Work as FitWork,transition};
+use super::window_geometry::{COMPACT_DIP,Axis as FitAxis,Placement as FitPlacement,Rect as FitRect,Request as FitRequest,Work as FitWork};
 use super::outline::windows::Outline;
 use tauri::{
     AppHandle, DragDropEvent, Emitter, Manager, State, WebviewUrl,
@@ -152,6 +222,8 @@ struct FitControl {
     active:Option<u64>,
     snap:bool,
     deferred:bool,
+    placement:Option<FitPlacement>,
+    outline:Option<Arc<Outline>>,
 }
 #[derive(serde::Serialize)]
 struct ExplorerNotice { kind:&'static str, detail:Option<String> }
@@ -252,10 +324,9 @@ fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
         permitted&&result>=0
     }
 }
-const FIT_TIME:Duration=Duration::from_millis(165);
 const FIT_STEP:Duration=Duration::from_millis(16);
 #[derive(Clone,Copy)]
-struct FitMotion { from:FitRect,last:FitRect,width:i32,work:FitWork,started:Instant,settings:bool }
+struct FitMotion { last:FitRect,width:Option<FitAxis>,height:Option<FitAxis> }
 
 fn fit_rect(rect:RECT)->FitRect {
     FitRect{x:rect.left,y:rect.top,w:rect.right.saturating_sub(rect.left),h:rect.bottom.saturating_sub(rect.top)}
@@ -321,11 +392,11 @@ fn queue_fit(app:&AppHandle,window:&WebviewWindow,request:Option<FitRequest>,sna
 // None means done; a new request arriving during the frame returns Some(None).
 fn fit_frame(app:&AppHandle,window:&WebviewWindow,ticket:u64,prior:Option<FitMotion>)->Option<Option<FitMotion>>{
     let s=app.state::<AppState>();
-    let (wanted,revision,snap)={
+    let (wanted,revision,snap,previous_place,outline)={
         let mut r=s.runtime.lock().ok()?;
         let f=&mut r.fit;
         if f.active!=Some(ticket){return None;}
-        (f.wanted,f.revision,std::mem::take(&mut f.snap))
+        (f.wanted,f.revision,std::mem::take(&mut f.snap),f.placement,f.outline.clone())
     };
     let hwnd=window.hwnd().ok()?.0 as HWND;
     if unsafe{IsIconic(hwnd)}!=0{
@@ -335,33 +406,33 @@ fn fit_frame(app:&AppHandle,window:&WebviewWindow,ticket:u64,prior:Option<FitMot
         return None;
     }
     let (at,work)=read_fit_geometry(hwnd)?;
-    let target=work.target(at,wanted);
-    let now=Instant::now();
-    let snap=snap||wanted.reduce_motion||prior.is_some_and(|p|p.work!=work);
-    let mut active=if snap {None} else {
-        match prior {
-            // DOM reflow height updates do not restart the horizontal motion.
-            // Apply changes from the actual rect when switching modes again.
-            Some(p) if p.last==at&&p.width==target.w&&p.settings==wanted.settings=>Some(p),
-            _ if at.w!=target.w||prior.is_some()&&at!=target=>Some(FitMotion{
-                from:at,last:at,width:target.w,work,started:now,settings:wanted.settings,
-            }),
-            _=>None,
-        }
-    };
-    let next=match active {
-        Some(mut m)=>{
-            let t=now.saturating_duration_since(m.started).as_secs_f64()/FIT_TIME.as_secs_f64();
-            if t>=1.0{active=None;target}
-            else{let frame=transition(work,m.from,target,t);m.last=frame;active=Some(m);frame}
-        }
-        None=>target,
-    };
-    // SetWindowPos can reenter resize/DPI handlers; no Rust locks are held.
-    if next!=at&&unsafe{SetWindowPos(hwnd,std::ptr::null_mut(),next.x,next.y,next.w,next.h,
-        SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER)}==0{active=None;}
+    let place=FitPlacement::observe(previous_place,at,work);
+    let target=place.target(wanted);
+    let snap=snap||wanted.reduce_motion||previous_place.is_some_and(|p|p.work!=work);
+    let continued=prior.filter(|p|p.last==at);
+    let mut active=None;
+    let next=if !snap&&(at.w!=target.w||continued.is_some()) {
+        let now=Instant::now();
+        // Each axis can retarget from the last actual HWND frame without
+        // restarting the other axis on a same-mode DOM height update.
+        let width=FitAxis::retarget(continued.and_then(|p|p.width),at.w,target.w,now);
+        let height=FitAxis::retarget(continued.and_then(|p|p.height),at.h,target.h,now);
+        let (w,width)=width.map_or((target.w,None),|m|m.sample(now));
+        let (h,height)=height.map_or((target.h,None),|m|m.sample(now));
+        let frame=place.frame(w,h);
+        if width.is_some()||height.is_some(){active=Some(FitMotion{last:frame,width,height});}
+        frame
+    }else{target};
+    // SetWindowPos and SetWindowRgn can reenter resize/DPI handlers; hold
+    // no runtime lock. Refresh the squircle for the frame we actually applied.
+    let applied=if next==at{at}else if unsafe{SetWindowPos(hwnd,std::ptr::null_mut(),next.x,next.y,next.w,next.h,
+        SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER)}!=0 {
+        if let Some(outline)=outline { outline.refresh(hwnd); }
+        next
+    }else{active=None;at};
     let mut r=s.runtime.lock().ok()?;
     if r.fit.active!=Some(ticket){return None;}
+    r.fit.placement=Some(place.applied(applied));
     if active.is_none()&&r.fit.revision==revision{
         r.fit.active=None;
         None
@@ -623,6 +694,17 @@ fn archive_link(h:&history::History,complete:engine::CompletedLink)->Answer<()>{
         link_health::check(&link,&endpoint,&bucket,&prefix,None,probe).map_err(|e|e.to_string())
     }).await.map_err(|_|"无法完成链接检查".to_owned())?
 }
+#[derive(serde::Deserialize)]
+struct ConnectionDraft {
+    upload:String, access:String, secret:String, bucket:String,
+}
+#[tauri::command] async fn test_template_connection(app:AppHandle,template:ConnectionDraft)->Answer<engine::ConnectionResult>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let profile=engine::Profile{download:template.upload.clone(),upload:template.upload,access:template.access,
+            secret:template.secret,bucket:template.bucket,prefix:String::new(),expiry:None,template_name:None};
+        app.state::<AppState>().engine.test_connection(profile)
+    }).await.map_err(|_|"无法完成连接测试。".to_owned())?
+}
 #[tauri::command] async fn read_bucket_limits(app:AppHandle,template_id:String)->Answer<engine::BucketEvidence>{
     tauri::async_runtime::spawn_blocking(move||{
         let s=app.state::<AppState>();
@@ -714,7 +796,11 @@ fn make_window(app:&AppHandle)->tauri::Result<WebviewWindow>{
             qa_restore_trace("window-outline-ready");
             let glass=glass_effect(&window,shaped);
             qa_restore_trace("window-backdrop-ready");
-            if let Ok(mut r)=app.state::<AppState>().runtime.lock(){r.glass=glass;}
+            if let Ok(mut r)=app.state::<AppState>().runtime.lock(){
+                r.glass=glass;
+                r.fit.placement=None;
+                r.fit.outline=Some(Arc::clone(&outline));
+            }
             let a=app.clone();let view=window.clone();
             window.on_window_event(move |event|{
                 let s=a.state::<AppState>();
@@ -794,7 +880,7 @@ pub fn run(){
     let explorer_listener=explorer_ipc::start().ok();
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![bootstrap,template_credentials,save_template,select_template,set_explorer_default,reorder_templates,delete_template,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,copy_contact_email,open_project,open_updates,pick_files,queue_state,stop_queue,history_recent,history_list,history_copy,history_source,history_reveal_source,history_check,check_link,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
+        .invoke_handler(tauri::generate_handler![bootstrap,template_credentials,save_template,select_template,set_explorer_default,reorder_templates,delete_template,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,copy_contact_email,open_project,open_updates,pick_files,queue_state,stop_queue,history_recent,history_list,history_copy,history_source,history_reveal_source,history_check,check_link,test_template_connection,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
         .setup(move |app|{
             let exe=std::env::current_exe()?;
             let sidecar=exe.with_file_name("mc.exe");
