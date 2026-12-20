@@ -154,21 +154,28 @@ def longest(bits):
     return loc, best
 
 
-def stable_stroke(closed, stable, accent):
+def stable_stroke(closed, stable, accent, fills):
     w, h = stable[:2]
     found = []
-    # The right-aligned settings control is below the window header; search from
-    # the lower half to reject fixed header strokes and find the distal edge.
-    for y in range(h//2, h-3):
+    # Find the distal edge by the settled panel, not by its position in the
+    # window. General settings can place the entire menu in the upper half.
+    # A local transition from opaque panel fill to outside excludes trigger
+    # lines, selected-option strokes and other new ink inside the menu.
+    for y in range(6, h-5):
         start, n = longest(delta(pixel(stable,x,y),accent) <= 9 and delta(pixel(closed,x,y),accent) > 14
                            for x in range(w))
-        if n >= max(48, int(w*.34)):
+        if n < max(48, int(w*.34)):
+            continue
+        inset = max(6,n//20)
+        columns = range(start+inset,start+n-inset)
+        above = [body_ratio(closed,stable,row,columns,fills) for row in range(y-5,y)]
+        below = [body_ratio(closed,stable,row,columns,fills) for row in range(y+1,y+4)]
+        if sum(value >= .58 for value in above) >= 3 and sum(value < .28 for value in below) >= 2:
             found.append((y, start, n))
     if not found:
-        raise ValueError("settled native frame has no new horizontal stroke of the expected theme")
+        raise ValueError("settled native frame has no new stroke separating the expected panel from its exterior")
     max_run = max(n for _,_,n in found)
     return max((item for item in found if item[2] >= max_run*.82), key=lambda item: item[0])
-
 
 def body_ratio(closed, image, y, columns, fills):
     hit = 0
@@ -219,7 +226,7 @@ def verify(capture, prefix):
     if first[:3] != last[:3]:
         raise ValueError("window dimensions or pixel format changed during motion")
     closed, stable = (first,last) if phase=="open" else (last,first)
-    distal, x, width = stable_stroke(closed,stable,accent)
+    distal, x, width = stable_stroke(closed,stable,accent,fills)
     inset = max(6,width//20)
     columns = range(x+inset, x+width-inset)
     # Start of the contiguous settled panel: tolerate text and the selected

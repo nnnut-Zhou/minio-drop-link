@@ -114,9 +114,9 @@ function Capture-VerifiedDesktop([string]$name) {
     if (!$process.MainWindowHandle) { return }
     # Crop only the app window and its synthetic margin, not the user's desktop.
     $path = Join-Path $out "$name.png"
-    if ([MdlQaBackdrop]::WriteWindow($process.MainWindowHandle,$path)) {
+    if ([MdlQaBackdrop]::WriteWindow($process.MainWindowHandle,$process.Id,$path)) {
         Write-Output "Captured desktop compositor output over the synthetic backdrop: $name."
-    } else { Write-Output "LIMIT: compositor/foreground verification unavailable for $name; only WebView2 pixels are included." }
+    } else { Write-Output "LIMIT: compositor/foreground verification unavailable for $name (reason: $([MdlQaBackdrop]::CaptureFailure())); only WebView2 pixels are included." }
 }
 
 $http = $null
@@ -248,8 +248,8 @@ function Native-Frame([string]$name) {
     if ($process.HasExited -or ![MdlQaBackdrop]::HasExactForeground($script:nativeQaWindow,$process.Id)) {
         throw 'Cannot capture a native QA frame without the exact test HWND in foreground.'
     }
-    if (![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,(Join-Path $out "$name.png"))) {
-        throw "Native capture $name did not verify the synthetic compositor backdrop."
+    if (![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,$process.Id,(Join-Path $out "$name.png"))) {
+        throw "Native capture $name did not verify the synthetic compositor backdrop (reason: $([MdlQaBackdrop]::CaptureFailure()))."
     }
     Write-Output "Captured verified Windows compositor frame: $name."
 }
@@ -1284,28 +1284,74 @@ public sealed class MdlQaBackdrop : Form {
         return c.ToArgb()==Marker.ToArgb() || (c.R==242 && c.G==120 && c.B==122)
             || (c.R==103 && c.G==183 && c.B==165) || (c.R==244 && c.G==196 && c.B==117);
     }
-    public static bool WriteWindow(IntPtr handle,string file) {
-        if(instance==null || !Ready.WaitOne(0)) return false;
-        RECT r;
-        if(!GetWindowRect(handle,out r)) return false;
-        var area=Rectangle.FromLTRB(r.left-6,r.top-6,r.right+6,r.bottom+6);
-        if(area.Width<100 || area.Height<60 || !Screen.PrimaryScreen.WorkingArea.Contains(area)) return false;
-        SetWindowPos(handle,IntPtr.Zero,0,0,0,0,0x13); // move to top without changing bounds
-        SetForegroundWindow(handle);
-        Thread.Sleep(230);
-        using(var bitmap=new Bitmap(area.Width,area.Height))
-        using(var g=Graphics.FromImage(bitmap)){
-            try{g.CopyFromScreen(area.Location,Point.Empty,area.Size);}
-            catch(System.ComponentModel.Win32Exception){return false;}
-            // Save only if all exterior samples actually show our synthetic backdrop and the
-            // center is not merely the same synthetic backdrop without an app window.
-            int w=bitmap.Width,h=bitmap.Height;
-            if(!Known(bitmap.GetPixel(0,0))||!Known(bitmap.GetPixel(w-1,0))
-               ||!Known(bitmap.GetPixel(0,h-1))||!Known(bitmap.GetPixel(w-1,h-1))
-               ||Known(bitmap.GetPixel(w/2,h/2))) return false;
-            bitmap.Save(file,ImageFormat.Png);
-            return true;
+    private static string captureFailure = "not-attempted";
+    public static string CaptureFailure() { return captureFailure; }
+    private static IntPtr TopWindowAt(int x,int y) {
+        var hit=WindowFromPoint(new POINT{x=x,y=y});
+        return hit==IntPtr.Zero?IntPtr.Zero:GetAncestor(hit,2);
+    }
+    private static bool OwnedCrop(Rectangle area,IntPtr app,IntPtr backdrop) {
+        // The four exterior samples must be the actual synthetic window, not
+        // an obscuring window that happens to use a similar pixel color.
+        if(TopWindowAt(area.Left,area.Top)!=backdrop || TopWindowAt(area.Right-1,area.Top)!=backdrop ||
+           TopWindowAt(area.Left,area.Bottom-1)!=backdrop || TopWindowAt(area.Right-1,area.Bottom-1)!=backdrop ||
+           TopWindowAt(area.Left+area.Width/2,area.Top+area.Height/2)!=app) return false;
+        for(int y=area.Top;y<area.Bottom;y+=16) for(int x=area.Left;x<area.Right;x+=16) {
+            var owner=TopWindowAt(x,y);
+            if(owner!=app && owner!=backdrop) return false;
         }
+        return true;
+    }
+    public static bool WriteWindow(IntPtr handle,int expectedProcess,string file) {
+        captureFailure="synthetic-backdrop-unavailable";
+        if(instance==null || !Ready.WaitOne(0) || instance.IsDisposed) return false;
+        IntPtr backdrop;
+        try { backdrop=(IntPtr)instance.Invoke((Func<IntPtr>)(()=>instance.Handle)); }
+        catch(InvalidOperationException) { return false; }
+        captureFailure="expected-pid-not-foreground";
+        if(!FocusExact(handle,expectedProcess)) return false;
+        // Tray restore can trigger an asynchronous 232->430 DIP animation.
+        // Do not cache its old origin/extent before the compositor settles.
+        Thread.Sleep(230);
+        Rectangle previous=Rectangle.Empty;
+        int unchanged=0;
+        for(int attempt=0;attempt<22;attempt++) {
+            if(attempt!=0) Thread.Sleep(65);
+            if(!HasExactForeground(handle,expectedProcess)) {
+                captureFailure="expected-pid-not-foreground"; return false;
+            }
+            if(!IsWindowVisible(handle)) { captureFailure="app-not-visible"; continue; }
+            var bounds=AppBounds(handle);
+            unchanged=bounds==previous?unchanged+1:0;
+            previous=bounds;
+            if(unchanged<2) { captureFailure="app-bounds-not-settled"; continue; }
+            var area=Rectangle.Inflate(bounds,6,6);
+            if(bounds.IsEmpty || area.Width<100 || area.Height<60 || !Screen.PrimaryScreen.WorkingArea.Contains(area)) {
+                captureFailure="crop-outside-synthetic-work-area"; continue;
+            }
+            DwmFlush();
+            if(AppBounds(handle)!=bounds) { unchanged=0;captureFailure="app-bounds-changed-before-capture";continue; }
+            if(!OwnedCrop(area,handle,backdrop)) { captureFailure="crop-not-owned-by-app-and-synthetic-backdrop";continue; }
+            using(var bitmap=new Bitmap(area.Width,area.Height))
+            using(var g=Graphics.FromImage(bitmap)){
+                try{g.CopyFromScreen(area.Location,Point.Empty,area.Size);}
+                catch(System.ComponentModel.Win32Exception){captureFailure="screen-copy-failed";continue;}
+                if(!HasExactForeground(handle,expectedProcess) || AppBounds(handle)!=bounds || !OwnedCrop(area,handle,backdrop)) {
+                    unchanged=0;captureFailure="crop-changed-during-capture";continue;
+                }
+                // Retain the original exact color-palette assertions.
+                int w=bitmap.Width,h=bitmap.Height;
+                if(!Known(bitmap.GetPixel(0,0))||!Known(bitmap.GetPixel(w-1,0))
+                    ||!Known(bitmap.GetPixel(0,h-1))||!Known(bitmap.GetPixel(w-1,h-1))
+                    ||Known(bitmap.GetPixel(w/2,h/2))) {
+                    captureFailure="corner-palette-or-app-center-did-not-match";continue;
+                }
+                bitmap.Save(file,ImageFormat.Png);
+                captureFailure="none";
+                return true;
+            }
+        }
+        return false;
     }
 }
 '@
@@ -1426,6 +1472,9 @@ try {
         $historyFailure = $null
         try { Verify-NativeHistory } catch {
             $historyFailure = $_
+            # Another acceptance check may fail next. Keep this first failure
+            # in the log rather than letting it be masked by the later throw.
+            Write-Warning "Native history failed: $($historyFailure.Exception.Message)"
             Capture-VerifiedDesktop '09-history-diagnostic-native'
         }
         Verify-PackagedExplorerHandoff

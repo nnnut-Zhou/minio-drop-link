@@ -112,6 +112,47 @@ public static class MdlUpgradeVisibleWindow {
         return count;
     }
 }
+
+public static class MdlUnicodeShortcut {
+    private static readonly Guid ShellLinkClass = new Guid("00021401-0000-0000-C000-000000000046");
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown),
+     Guid("000214F9-0000-0000-C000-000000000046")]
+    private interface IShellLinkW {
+        [PreserveSig] int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file,
+            int max, IntPtr findData, uint flags);
+        // Keep the SDK vtable order. These intermediate members are not called.
+        [PreserveSig] int GetIDList(out IntPtr pidl);
+        [PreserveSig] int SetIDList(IntPtr pidl);
+        [PreserveSig] int GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder description, int max);
+        [PreserveSig] int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string description);
+        [PreserveSig] int GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder directory, int max);
+        [PreserveSig] int SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
+        [PreserveSig] int GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder arguments, int max);
+    }
+    public sealed class Fields {
+        public int TargetResult, WorkResult, ArgsResult;
+        public string Target, Work, Args;
+    }
+    public static Fields Read(string filename) {
+        object com = Activator.CreateInstance(Type.GetTypeFromCLSID(ShellLinkClass, true));
+        try {
+            // Read without Resolve, invoking the target, updating, or saving the link.
+            ((System.Runtime.InteropServices.ComTypes.IPersistFile)com).Load(filename, 0);
+            var link = (IShellLinkW)com;
+            var target = new StringBuilder(32768);
+            var work = new StringBuilder(32768);
+            var args = new StringBuilder(32768);
+            var answer = new Fields();
+            answer.TargetResult = link.GetPath(target, target.Capacity, IntPtr.Zero, 0);
+            answer.WorkResult = link.GetWorkingDirectory(work, work.Capacity);
+            answer.ArgsResult = link.GetArguments(args, args.Capacity);
+            answer.Target = target.ToString();
+            answer.Work = work.ToString();
+            answer.Args = args.ToString();
+            return answer;
+        } finally { Marshal.FinalReleaseComObject(com); }
+    }
+}
 '@
 function Wait-ActualWebView($Process) {
     $diag = Join-Path $env:RUNNER_TEMP 'mdl-tray-restore-qa.log'
@@ -145,6 +186,35 @@ function Verify-Sidecar([string]$File) {
 function Start-MenuLinks {
     Get-ChildItem -LiteralPath $startMenu -File -Filter 'MinioDropLink.lnk' -Recurse
 }
+function Canonical-LinkPath([string]$Value, [switch]$Folder) {
+    if ([string]::IsNullOrEmpty($Value)) { return $null }
+    # Accept only a full drive path, never resolve relative fields against the
+    # test's current working directory. Preserve all Unicode characters.
+    $expanded = [Environment]::ExpandEnvironmentVariables($Value)
+    if ($expanded -notmatch '^[a-zA-Z]:\\') { return $null }
+    try {
+        $full = [IO.Path]::GetFullPath($expanded)
+        if ($Folder) { return $full.TrimEnd('\') }
+        return $full
+    } catch { return $null }
+}
+function Assert-UnicodeShortcut([string]$Link,[string]$Kind) {
+    $fields = [MdlUnicodeShortcut]::Read($Link)
+    $target = Canonical-LinkPath $fields.Target
+    $work = Canonical-LinkPath $fields.Work -Folder
+    $targetMatch = $fields.TargetResult -eq 0 -and $target -and
+        [string]::Equals($target,(Canonical-LinkPath $app),[StringComparison]::OrdinalIgnoreCase)
+    $workMatch = $fields.WorkResult -eq 0 -and $work -and
+        [string]::Equals($work,(Canonical-LinkPath $directory -Folder),[StringComparison]::OrdinalIgnoreCase)
+    $emptyArgs = $fields.ArgsResult -ge 0 -and [string]::IsNullOrEmpty($fields.Args)
+    # Diagnostics contain only booleans, HRESULTs, and code-unit lengths, no paths.
+    Write-Host (('{0} shortcut, direct IShellLinkW: targetMatch={1} workdirMatch={2} emptyArgs={3} ' +
+        'hr={4:X8}/{5:X8}/{6:X8} lengths={7}/{8}') -f $Kind,$targetMatch,$workMatch,$emptyArgs,
+        $fields.TargetResult,$fields.WorkResult,$fields.ArgsResult,$fields.Target.Length,$fields.Work.Length)
+    if (!$targetMatch -or !$workMatch -or !$emptyArgs) {
+        throw "$Kind .lnk did not contain the expected exact executable, working directory and no arguments."
+    }
+}
 function Assert-NoDesktopShortcut {
     if ((Test-Path -LiteralPath $desktopShortcut) -or
         (Read-RegistryValue $markerKey 'DesktopShortcutFile') -or
@@ -158,15 +228,7 @@ function Assert-OwnDesktopShortcut {
         (Read-RegistryValue $markerKey 'DesktopShortcutSha256') -ine (Hash $desktopShortcut)) {
         throw 'The selected desktop shortcut is missing or was not marked as owned.'
     }
-    $shell = New-Object -ComObject WScript.Shell
-    try {
-        $shortcut = $shell.CreateShortcut($desktopShortcut)
-        try {
-            if ($shortcut.TargetPath -ine $app -or $shortcut.WorkingDirectory -ine $directory -or $shortcut.Arguments) {
-                throw 'The installed desktop shortcut did not target the exact selected local path.'
-            }
-        } finally { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) }
-    } finally { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+    Assert-UnicodeShortcut $desktopShortcut 'Desktop'
 }
 function Seed-UnownedDesktopShortcut {
     if ((Test-Path -LiteralPath $desktopShortcut) -or !(Test-Path -LiteralPath $desktopRoot -PathType Container)) {
@@ -247,13 +309,7 @@ function Assert-Identity([string]$RunCommand,[string]$Phase) {
     }
     $links = @(Start-MenuLinks)
     if ($links.Count -ne 1) { throw 'Expected exactly one current-user Start menu entry.' }
-    $shell = New-Object -ComObject WScript.Shell
-    try {
-        $shortcut = $shell.CreateShortcut($links[0].FullName)
-        try {
-            if ($shortcut.TargetPath -ne $app -or $shortcut.WorkingDirectory -ne $directory) { throw 'Unexpected Start menu target.' }
-        } finally { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) }
-    } finally { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+    Assert-UnicodeShortcut $links[0].FullName 'Start menu'
 }
 function Current-TestUninstaller {
     $entries = @(Uninstall-Entries)
