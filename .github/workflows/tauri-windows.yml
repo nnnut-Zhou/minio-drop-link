@@ -1,48 +1,64 @@
-name: Windows 11 desktop notification shell probe
+name: Verify actual Windows 11 notification banner
 on:
   push:
     branches: ['feature/windows-upload-notification']
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  shell:
-    runs-on: windows-11-arm
-    timeout-minutes: 5
+  setup-fixture:
+    runs-on: windows-2025
+    timeout-minutes: 18
     steps:
-      - name: Check for a usable interactive Windows notification desktop
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 62e1dd5865c0a18e48d72e50be8e0a9faa262727
+          persist-credentials: false
+      - name: Build exact x64 notification source privately as fixture
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne '62e1dd5865c0a18e48d72e50be8e0a9faa262727') { throw 'Mismatched notification app source.' }
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed.' }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }
+          cargo build --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Native build failed.' }
+          $assets=Join-Path $env:RUNNER_TEMP 'qa-notification-build'
+          ./scripts/package-tauri.ps1 -Application (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path -OutputDirectory $assets
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: notification-isolated-installer
+          path: |
+            ${{ runner.temp }}/qa-notification-build/MinioDropLink-v0.5.1-windows-x64-setup.exe
+            ${{ runner.temp }}/qa-notification-build/MinioDropLink-v0.5.1-windows-x64-setup.exe.sha256
+          if-no-files-found: error
+          retention-days: 1
+  client-desktop:
+    needs: setup-fixture
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: notification-isolated-installer
+          path: ${{ runner.temp }}/notification-private
+      - name: Upload two synthetic files and require a live native banner
         shell: powershell
         run: |
-          $ErrorActionPreference = 'Stop'
-          $os = Get-CimInstance Win32_OperatingSystem
-          $own = (Get-Process -Id $PID).SessionId
-          Write-Host "System: $($os.Caption) build $($os.BuildNumber), architecture $env:PROCESSOR_ARCHITECTURE, process session $own, interactive $([Environment]::UserInteractive)"
-          Add-Type @'
-          using System;
-          using System.Runtime.InteropServices;
-          public static class NotifyQaWin32 {
-            [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
-            [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
-            [DllImport("user32.dll")] public static extern IntPtr GetProcessWindowStation();
-            [DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint id);
-            [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
-            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformation(IntPtr h, int index, System.Text.StringBuilder text, uint count, out uint size);
-            public static string Name(IntPtr h) { var b=new System.Text.StringBuilder(256); uint len; return GetUserObjectInformation(h,2,b,512,out len) ? b.ToString() : "(unavailable)"; }
-          }
-          '@
-          $station=[NotifyQaWin32]::Name([NotifyQaWin32]::GetProcessWindowStation())
-          $desktop=[NotifyQaWin32]::Name([NotifyQaWin32]::GetThreadDesktop([NotifyQaWin32]::GetCurrentThreadId()))
-          $console=[NotifyQaWin32]::WTSGetActiveConsoleSessionId()
-          $win=[NotifyQaWin32]::GetShellWindow()
-          $explorer=Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $own
-          $shell = Get-Process ShellExperienceHost,StartMenuExperienceHost -ErrorAction SilentlyContinue | Where-Object SessionId -eq $own | ForEach-Object ProcessName
-          Write-Host "Station=$station Desktop=$desktop ActiveConsole=$console ShellHWND=$win Explorer=$([bool]$explorer) ShellProcesses=$shell"
-          try {
-            $null = [Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]
-            $null = [Windows.UI.Notifications.ToastTemplateType,Windows.UI.Notifications,ContentType=WindowsRuntime]
-            $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
-            Write-Host "WinRT toast template available: $([bool]$template)"
-          } catch { Write-Host "WinRT toast template unavailable: $($_.Exception.GetType().Name)" }
-          if ($station -ne 'WinSta0' -or $desktop -ne 'Default' -or $console -ne $own -or !$explorer -or $win -eq [IntPtr]::Zero) {
-            Write-Host 'LIMIT: not an interactive Explorer desktop; no real banner proof can be obtained.'
-          } else {
-            Write-Host 'PASS: active Explorer desktop in this disposable Windows 11 runner; an isolated banner test is eligible.'
-          }
+          $installer=Join-Path $env:RUNNER_TEMP 'notification-private/MinioDropLink-v0.5.1-windows-x64-setup.exe'
+          $sha=(Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
+          if ((Get-Content -Raw ($installer+'.sha256')).Trim() -cne ($sha+'  '+[IO.Path]::GetFileName($installer))) { throw 'Installer checksum mismatch.' }
+          python ./tests/controlled-native-notification/tauri_notification_s3.py --installer "$installer" --output "$env:RUNNER_TEMP/mdl-native-toast-evidence" --require-banner
+          if ($LASTEXITCODE -ne 0) { throw 'Windows did not provide full visible banner proof; examine the separated evidence.' }
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: notification-synthetic-native-evidence
+          path: |
+            ${{ runner.temp }}/mdl-native-toast-evidence/*.json
+            ${{ runner.temp }}/mdl-native-toast-evidence/native-toast-crop.png
+          if-no-files-found: warn
+          retention-days: 1
