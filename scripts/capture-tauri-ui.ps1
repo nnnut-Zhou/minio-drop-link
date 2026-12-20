@@ -5,6 +5,7 @@ param(
     [switch]$Desktop,
     [switch]$HistoryFixture,
     [switch]$HistoryOnly,
+    [switch]$FocusedPolish,
     [switch]$GlassProbe,
     [ValidateSet('off','accent','blur','preview')][string]$GlassMode = 'off'
 )
@@ -12,6 +13,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($GlassProbe -and !$Desktop) { throw '-GlassProbe requires -Desktop.' }
 if ($HistoryOnly -and (!$Desktop -or !$HistoryFixture -or $GlassProbe)) { throw '-HistoryOnly requires -Desktop -HistoryFixture and cannot be combined with -GlassProbe.' }
+if ($FocusedPolish -and (!$Desktop -or !$HistoryFixture -or $HistoryOnly -or $GlassProbe)) { throw '-FocusedPolish requires -Desktop -HistoryFixture and no other mode.' }
 # The debug listener is for a single disposable process, never regular app startup.
 if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {
     throw 'Use only on a disposable Windows CI runner.'
@@ -530,6 +532,7 @@ function Verify-NativeAbout {
     $labelAbout = Native-Label @(0x5173,0x4e8e)
     $labelUpdate = Native-Label @(0x67e5,0x770b,0x66f4,0x65b0)
     $labelProject = Native-Label @(0x9879,0x76ee,0x4e3b,0x9875)
+    $labelContact = Native-Label @(0x8054,0x7cfb,0x4f5c,0x8005)
     $about = Wait-NativeUI { Current-AboutButton } 'settings-only About entry'
     Optional-ScrollNative $about
     Click-ExactNativeControl $about 'About button'
@@ -538,30 +541,23 @@ function Verify-NativeAbout {
     $versionText = '{0}.{1}.{2}' -f $vi.FileMajorPart,$vi.FileMinorPart,$vi.FileBuildPart
     $versionName = (Native-Label @(0x7248,0x672c)) + ' ' + $versionText
     $contact = [regex]::Match($nativeSource,'const\s+CONTACT_EMAIL\s*:\s*&str\s*=\s*"([^"]+)"').Groups[1].Value
-    if ($contact -notmatch '^[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}$') { throw 'About contact was not present in the approved native metadata.' }
-    $address = Wait-NativeUI { Find-NativeUI $contact $null } 'exact About contact email'
-    $copyContactLabel = Native-Label @(0x590d,0x5236,0x90ae,0x7bb1)
-    $copyContact = Wait-NativeUI { Find-NativeUI $copyContactLabel ([Windows.Automation.ControlType]::Button) -Focusable } 'About contact copy control'
-    $emailBounds = $address.Current.BoundingRectangle
-    $copyBounds = $copyContact.Current.BoundingRectangle
-    $scale = [Math]::Max(1, [MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0)
-    $gap = ($copyBounds.Left-$emailBounds.Right)/$scale
-    $centerDelta = [Math]::Abs(($copyBounds.Top + $copyBounds.Height/2) - ($emailBounds.Top + $emailBounds.Height/2))/$scale
-    if (!(Is-NativeVisibleRect $address) -or !(Is-NativeVisibleRect $copyContact) -or
-        $gap -lt -1 -or $gap -gt 16 -or $centerDelta -gt 4) {
-        throw ('About copy target is not immediately adjacent to the visible email (gap={0:F1}; center delta={1:F1} CSS px).' -f $gap,$centerDelta)
+    if ($contact -notmatch '^[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}$' -or
+        $nativeSource -notmatch 'fn\s+open_contact_email\s*\(\s*\)[\s\S]*?open\s*\(\s*&format!\("mailto:\{CONTACT_EMAIL\}"\)\)') {
+        throw 'About does not use the approved fixed mail composer route.'
     }
-    $copyContact.SetFocus()
-    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $copyContactLabel ([Windows.Automation.ControlType]::Button)) } 'adjacent About copy control has keyboard focus'
-    $clipboardBefore = [MdlQaBackdrop]::ClipboardSequence()
-    Send-NativeKey '{ENTER}'
-    $null = Wait-NativeUI { [MdlQaBackdrop]::ClipboardSequence() -ne $clipboardBefore -and (Get-Clipboard -Raw) -ceq $contact } 'Enter copied the exact published contact email'
+    $contactAction = Wait-NativeUI { Find-NativeUI $labelContact ([Windows.Automation.ControlType]::Button) -Focusable } 'About offers a contact action without spelling the address'
+    $copyContactLabel = Native-Label @(0x590d,0x5236,0x90ae,0x7bb1)
+    if ((Find-NativeUI $contact $null) -or (Find-NativeUI $copyContactLabel $null) -or !(Is-NativeVisibleRect $contactAction)) {
+        throw 'About revealed the address or clipped the direct contact action.'
+    }
+    $contactAction.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelContact ([Windows.Automation.ControlType]::Button)) } 'contact link supports keyboard focus'
 
     $null = Wait-NativeUI { Find-NativeUI $versionName $null } 'About version matching this running Windows executable'
     Native-Frame '07-about-dark-native'
     Send-NativeKey '{ESC}'
     $null = Wait-NativeUI { !(Current-UpdateButton) -and (Is-NativeFocus (Current-AboutButton)) } 'Escape restores About trigger focus'
-    Write-Output ('PASS: exact About version {0}, email copy target adjacent by {1:F1} CSS px and activated by keyboard, fixed links not opened, Escape restored About focus.' -f $versionText,$gap)
+    Write-Output ('PASS: exact About version {0}, visible and focusable direct contact without exposing the email as text; the fixed mail route was inspected, no mail app was launched, and Escape restored About focus.' -f $versionText)
 
 }
 
@@ -847,6 +843,28 @@ function Click-NativeHistoryName($Bounds) {
         throw 'No filename click was sent outside the owned window.'
     }
 }
+function Verify-NativeHistoryContext($Bounds,[bool]$CanReveal,[string]$Frame) {
+    $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+    if (!(Test-NativeHistoryRect $Bounds $app) -or ![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
+        throw 'The synthetic history row is not in the exact owned foreground.'
+    }
+    $x=[int]($Bounds.Left+[Math]::Min(16,$Bounds.Width/2))
+    $y=[int]($Bounds.Top+$Bounds.Height/2)
+    if (![MdlQaBackdrop]::RightClickExact($script:nativeQaWindow,$process.Id,$x,$y)) {
+        throw 'Could not right-click the exact synthetic history row.'
+    }
+    $text=Native-Label @(0x5728,0x76ee,0x5f55,0x4e2d,0x663e,0x793a)
+    $item=Wait-NativeUI {
+        $c=Find-NativeUI $text $null
+        if((Is-NativeVisibleRect $c)-and [bool]$c.Current.IsEnabled -eq $CanReveal){$c}
+    } 'history context source action appears with expected availability'
+    if (!(Test-NativeHistoryRect $item.Current.BoundingRectangle $app)){
+        throw 'The source context action crossed the native window bounds.'
+    }
+    Native-Frame $Frame
+    Send-NativeKey '{ESC}'
+    $null=Wait-NativeUI { !(Find-NativeUI $text $null) } 'Escape closes only the history row context menu'
+}
 
 function Get-NativeHomeRailOffsets {
     $outcome=@{}
@@ -1120,6 +1138,7 @@ function Verify-NativeHistory {
     $null = Wait-NativeUI { Native-WidthMatches 232 } 'collapsed recent home returns to the 232-DIP Windows layout' 60
     $folded = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     Native-Frame '08-recent-five-collapsed-native'
+    Verify-NativeHistoryContext $nameBounds $true '08-history-context-compact-native'
     $foldedRail=Get-NativeHomeRailOffsets
 
     Click-NativeHistoryName $pair.NameBounds
@@ -1158,12 +1177,16 @@ function Verify-NativeHistory {
     for ($i=5;$i -le 9;$i++) {
         $rowFile = "QA-link-$i.txt"
         $rowPair = Wait-NativeUI { Find-NativeHistoryCopy $rowFile $copyLabel } "expanded recent row $i, including its own right-hand Copy"
+        if ($rowPair.Delta -gt 4) {
+            throw 'The right-hand Copy action must align to the filename line, not the center of the expanded record.'
+        }
         foreach ($seen in $seenCopies) {
             if ([Windows.Automation.Automation]::Compare($rowPair.Copy,$seen)) {
                 throw 'Expanded history reused one Copy control for different visible records.'
             }
         }
         $seenCopies += $rowPair.Copy
+        if($i -eq 7){Verify-NativeHistoryContext $rowPair.NameBounds $false '08-history-context-legacy-native'}
     }
     for ($i=1;$i -le 4;$i++) {
         if (Find-NativeHistoryNameBounds "QA-link-$i.txt") { throw 'The recent drawer exceeded its five-row limit.' }
@@ -1547,7 +1570,7 @@ function Assert-QATransferFrames([string]$Prefix,[int]$Count,$App,$IdleRect) {
         Write-Host ("LIMIT: sampled compositor endpoints differ but intermediate states could not be separated (samples={0}; peakGapMs={1}; signal pixels={2}); not proof of smooth motion." -f
             $metric.DistinctSteps,$metric.PeakGap,$metric.SignalPixels)
     } else {
-        Write-Host ("PASS: actual idle-panel compositor trace found {0} distinct intermediate paint levels (10–90% between stable endpoints; signal pixels={1}; peakGapMs={2})." -f
+        Write-Host ("PASS: actual idle-panel compositor trace found {0} distinct intermediate paint levels (10 to 90 percent between stable endpoints; signal pixels={1}; peakGapMs={2})." -f
             $metric.DistinctSteps,$metric.SignalPixels,$metric.PeakGap)
     }
 }
@@ -1853,6 +1876,15 @@ public sealed class MdlQaBackdrop : Form {
         if(child==IntPtr.Zero || GetAncestor(child,2)!=handle || !HasExactForeground(handle,expectedProcess))return false;
         mouse_event(0x0002,0,0,0,UIntPtr.Zero);
         mouse_event(0x0004,0,0,0,UIntPtr.Zero);
+        return true;
+    }
+    public static bool RightClickExact(IntPtr handle,int expectedProcess,int x,int y) {
+        var p=new POINT { x=x, y=y };
+        if(!HasExactForeground(handle,expectedProcess) || !AppBounds(handle).Contains(x,y) || !SetCursorPos(x,y))return false;
+        var child=WindowFromPoint(p);
+        if(child==IntPtr.Zero || GetAncestor(child,2)!=handle || !HasExactForeground(handle,expectedProcess))return false;
+        mouse_event(0x0008,0,0,0,UIntPtr.Zero);
+        mouse_event(0x0010,0,0,0,UIntPtr.Zero);
         return true;
     }
     public static bool WheelExact(IntPtr handle,int expectedProcess,int x,int y) {
@@ -2293,7 +2325,9 @@ try {
             Write-Warning "Native history failed: $($historyFailure.Exception.Message)"
             Capture-VerifiedDesktop '09-history-diagnostic-native'
         }
-        Verify-PackagedExplorerHandoff
+        # Same-tree Explorer regressions were covered by their separate packaged
+        # Windows job. The transient candidate focuses on the changed views.
+        if (!$FocusedPolish) { Verify-PackagedExplorerHandoff }
         if ($historyFailure) { throw $historyFailure }
         if ($pinFailure) { throw $pinFailure }
         if ($aboutFailure) { throw $aboutFailure }

@@ -288,15 +288,11 @@ function App(){
   }
   async function aboutAction(command){
     const seq=aboutSequence.current;
-    const copying=command==='copy_contact_email';
+    setAbout(current=>current?{...current,error:''}:current);
     try{
       await invoke(command);
-      if(copying&&seq===aboutSequence.current){
-        setAbout(current=>current?{...current,contactCopied:true,error:''}:current);
-        window.setTimeout(()=>{if(seq===aboutSequence.current)setAbout(current=>current?{...current,contactCopied:false}:current);},1200);
-      }
     }catch{
-      if(seq===aboutSequence.current)setAbout(current=>current?{...current,error:copying?'无法复制邮箱。也可以选中邮箱手动复制。':'无法打开页面，请检查系统浏览器设置。'}:current);
+      if(seq===aboutSequence.current)setAbout(current=>current?{...current,error:command==='open_contact_email'?'无法打开邮件应用，请在 Windows 设置中选择默认邮件应用。':'无法打开页面，请检查系统浏览器设置。'}:current);
     }
   }
   function showHistory(){
@@ -423,6 +419,7 @@ function App(){
     const shell=main.parentElement, header=shell.firstElementChild;
     if(!settingsSized)main.scrollTop=0;
     const roots=settingsSized?[...main.children]:[flow];
+    const currentDialog=dialogKind?modal.current:null;
     let frame=0;
     const schedule=()=>{
       if(frame)return;
@@ -445,9 +442,18 @@ function App(){
         for(const node of probe.querySelectorAll('[id]'))node.removeAttribute('id');
         main.append(probe);
         const mainStyle=getComputedStyle(main), shellStyle=getComputedStyle(shell);
-        const measured=probe.getBoundingClientRect().height+header.getBoundingClientRect().height+
+        let measured=probe.getBoundingClientRect().height+header.getBoundingClientRect().height+
           parseFloat(mainStyle.paddingTop)+parseFloat(mainStyle.paddingBottom)+
           parseFloat(shellStyle.borderTopWidth)+parseFloat(shellStyle.borderBottomWidth);
+        if(currentDialog){
+          // Overlays need their own natural space even if the underlying
+          // Settings category is short. Native work-area clamping still wins.
+          const dialog=currentDialog.cloneNode(true);
+          dialog.classList.add('window-size-dialog');
+          for(const node of dialog.querySelectorAll('[id]'))node.removeAttribute('id');
+          probe.replaceChildren(dialog);
+          measured=Math.max(measured,dialog.getBoundingClientRect().height+26);
+        }
         probe.remove();
         request(settingsSized,Math.ceil(measured+5));
       });
@@ -457,9 +463,10 @@ function App(){
     // changing width/height (which would feed the animation back into itself).
     const observer=new MutationObserver(schedule);
     for(const root of roots)observer.observe(root,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','data-open']});
+    if(currentDialog)observer.observe(currentDialog,{childList:true,subtree:true,characterData:true});
     schedule();
     return()=>{observer.disconnect();cancelAnimationFrame(frame);};
-  },[ready,settingsSized,page,historyOpen,drawerOpen]);
+  },[ready,settingsSized,page,historyOpen,drawerOpen,dialogKind]);
   useEffect(()=>{if(!recent.length)setRecentExpanded(false);},[recent.length]);
 
   function changeInput(e){
@@ -640,17 +647,18 @@ function App(){
            <p className="about-version">{about.info?'版本 '+about.info.version:about.loading?'正在读取版本…':'版本不可用'}</p></div>
        </div>
        <p className="about-description">拖入文件上传到 MinIO，并生成可分享的下载链接。</p>
-       {about.info?.contactEmail&&<section className="about-contact">
-         <span>联系邮箱</span>
-         <div className="about-address">
-           <strong>{about.info.contactEmail}</strong>
-           <IconButton className="tool" label="复制邮箱" title={about.contactCopied?'已复制':'复制邮箱'} icon={about.contactCopied?'check':'copy'} onClick={()=>aboutAction('copy_contact_email')}/>
-         </div>
-       </section>}
        {about.error&&<p className="about-error" role="alert">{about.error}</p>}
        <div className="about-actions">
-         <button type="button" className="quiet" onClick={()=>aboutAction('open_project')}><Icon name="link"/>项目主页</button>
-         <button type="button" onClick={()=>aboutAction('open_updates')}><Icon name="link"/>查看更新</button>
+         <button type="button" onClick={()=>aboutAction('open_contact_email')}>
+           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 6h17v12h-17zM4 7l8 6 8-6"/></svg>
+           联系作者
+         </button>
+         <button type="button" onClick={()=>aboutAction('open_project')}>
+           {/* GitHub Octicons mark, MIT; see THIRD-PARTY-NOTICES.md. */}
+           <svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor"><path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656"/></svg>
+           项目主页
+         </button>
+         <button type="button" onClick={()=>aboutAction('open_updates')}><Icon name="retry"/>查看更新</button>
        </div>
      </div>
    </div>}

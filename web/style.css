@@ -248,6 +248,7 @@ button.tool.close { --hover-halo: var(--danger); }
   visibility:hidden !important; animation:none !important; transition:none !important;
 }
 .window-size-probe > .settings-scroll { flex:0 0 auto; overflow:visible; }
+.window-size-probe > .window-size-dialog { max-block-size:none; overflow:visible; }
 .empty { display: grid; min-height: 70px; place-items: center; }
 .primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); font-weight: 650; }
 .primary:not(:disabled):hover, .primary:not(:disabled):active {
@@ -537,15 +538,10 @@ button.tool.close { --hover-halo: var(--danger); }
 .about-identity h2 { margin: 0; font-size: 16px; font-weight: 670; }
 .about p.about-version { margin: 1px 0 0; font-size: 12px; }
 .about p.about-description { margin: 11px 0; }
-.about-contact { display:grid; justify-items:start; gap:2px; min-width:0; margin:4px 0; }
-.about-contact > span { color:var(--muted); font-size:12px; }
-.about-address { display:inline-flex; align-items:center; gap:4px; max-width:100%; min-width:0; }
-.about-address strong { min-width:0; color:var(--ink); font-weight:600; user-select:text; overflow-wrap:anywhere; }
-.about-address .tool { width:28px; height:28px; min-height:28px; }
-
 .about p.about-error { color: var(--error); }
 .about-actions { border-top: 1px solid var(--quiet-line); margin-top: 10px; padding-top: 10px; }
-.about-actions svg { width: 14px; height: 14px; }
+.about-actions button { white-space:nowrap; }
+.about-actions svg { width: 14px; height: 14px; flex:none; }
 @keyframes appear { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -616,15 +612,27 @@ button.tool.close { --hover-halo: var(--danger); }
   .recent-motion, .recent-controls, .recent-history-slot, .recent-mark-dots, .recent-mark-up, .recent-mark-dots circle { transition:none; }
 }
 
-.history-row { display:flex; gap:8px; align-items:center; justify-content:space-between; padding:5px 2px; min-height:49px; border-top:1px solid var(--quiet-line); }
+.history-row {
+  --history-name-line:24px; --history-action-size:30px;
+  display:flex; gap:8px; align-items:flex-start; justify-content:space-between;
+  padding:5px 2px; min-height:49px; border-top:1px solid var(--quiet-line);
+}
 .history-row:first-child { border-top:0; }
 .history-list.recent .history-row:first-child { border-top:1px solid var(--quiet-line); }
 .history-details { display:grid; min-width:0; }
-.history-details strong { font-size:12px; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+.history-details strong {
+  font-size:12px; line-height:var(--history-name-line); text-overflow:ellipsis; white-space:nowrap; overflow:hidden;
+}
 .history-details span { font-size:11px; color:var(--muted); overflow-wrap:anywhere; }
 .history-details span.expired { color:var(--error); }
-.history-tools { display:flex; align-items:center; flex:none; }
-.history-tools button { flex:none; }
+.history-tools {
+  display:flex; align-items:center; flex:none;
+  margin-block-start:calc((var(--history-name-line) - var(--history-action-size)) / 2);
+}
+.history-tools button {
+  flex:none; width:var(--history-action-size); min-width:var(--history-action-size);
+  height:var(--history-action-size); min-height:var(--history-action-size);
+}
 .history-feedback { color:var(--ink) !important; }
 .history-empty { margin:10px 0; color:var(--muted); }
 .history-pagination { display:flex; align-items:center; justify-content:center; gap:7px; }
@@ -654,6 +662,6 @@ button.tool.close { --hover-halo: var(--danger); }
   .shell:not([data-home="true"]) .titlebar .brand{flex:0 0 auto}
 }
 .settings-scroll,.content.history{overscroll-behavior:contain}
-.history-row.latest-compact{min-height:38px;padding-block:3px}
+.history-row.latest-compact{min-height:38px}
 .history-row.latest-compact strong{white-space:nowrap}
 .recent-wide .history-list.recent .history-details>span,.recent-wide .recent-meta>span{white-space:normal;overflow-wrap:anywhere}
