@@ -23,7 +23,6 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 1130908f22d0b7c5c647527993233dd29450b8bb
           persist-credentials: false
       - name: Compile the pinned React interface and verify the shared Windows icon
         shell: powershell
@@ -62,10 +61,10 @@ jobs:
           $app = (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path
           ./scripts/package-tauri.ps1 -Application $app -OutputDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-package') -GateProbeDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa')
       - name: Retain exact built installers for an authorized desktop QA handoff
-        if: github.ref == 'refs/heads/feature/tauri-desktop-rework' && (github.event_name == 'push' || inputs.desktop_candidate)
+        if: github.event_name == 'workflow_dispatch' && inputs.desktop_candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: windows-desktop-candidate-1130908f22d0b7c5c647527993233dd29450b8bb
+          name: windows-desktop-candidate-${{ github.sha }}
           path: |
             ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip
             ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64-setup.exe
