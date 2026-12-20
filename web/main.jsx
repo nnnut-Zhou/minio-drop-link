@@ -458,7 +458,7 @@ function App(){
           measured=Math.max(measured,dialog.getBoundingClientRect().height+26);
         }
         probe.remove();
-        request(false,Math.ceil(measured+5));
+        request(false,Math.ceil(measured+(settingsSized?5:2)));
       });
     };
     // React updates real content; native viewport interpolation does not.

@@ -2,53 +2,37 @@
 
 [简体中文](README.md) · [![Windows build](https://github.com/nnnut-Zhou/minio-drop-link/actions/workflows/windows-smoke.yml/badge.svg?branch=main)](https://github.com/nnnut-Zhou/minio-drop-link/actions/workflows/windows-smoke.yml) · [Apache-2.0](LICENSE)
 
-**A lightweight Windows drop zone for MinIO.** Upload a file through one S3 endpoint and create a **24-hour download link** for the same object through another. Your bucket can stay private.
+**A lightweight Windows drop zone for MinIO.** Upload through one S3 endpoint and create a download link for the same object through another, without making your bucket public. Links use the upstream `mc` default expiry (seven days).
 
-[Windows x64 downloads](https://github.com/nnnut-Zhou/minio-drop-link/releases) · **This guide covers v0.4.0**
-
-| Light theme | Uploading in dark theme |
-| --- | --- |
-| ![MinioDropLink in light mode, showing the upload drop zone and selected template](docs/images/v0.3-home-light.png) | ![MinioDropLink in dark mode, showing queued files, upload progress, and transfer speed](docs/images/v0.3-upload-dark.png) |
-
-<sub>Actual Windows renders from v0.3.0 with synthetic files and a sample template.</sub>
+[Windows x64 downloads](https://github.com/nnnut-Zhou/minio-drop-link/releases) · **This guide covers v0.5.0**
 
 ## Quick start
 
-1. On the [releases page](https://github.com/nnnut-Zhou/minio-drop-link/releases), choose a Windows x64 package. The `*-setup.exe` installs for your Windows user without administrator rights. For portable use, extract the `*.zip` and run `MinioDropLink.exe`; keep `mc.exe` and `MinioDropLink.exe.config` beside it. Neither option changes PATH. The installer starts with v0.4.0; v0.3.0 is portable only. The unsigned installer may trigger a Windows security prompt.
-2. On first launch, choose **Add upload template**. Enter the **upload address**, **download link address**, access and secret keys, bucket, and optional object prefix. Save these as a named template. Uploads cannot start until a template is saved.
-3. Drop files into the window or click the upload icon to browse. If the app is in the foreground, it copies successful links when the batch finishes. In the background it leaves the clipboard alone; use the copy icon on any completed row when you return.
+1. Install for your Windows user using `*-setup.exe` (no administrator rights required), or extract the portable ZIP and run `MinioDropLink.exe`. Keep `mc.exe` beside the portable app. Both require Microsoft Edge WebView2 Runtime and leave PATH alone. The unsigned installer may trigger a Windows security prompt.
+2. On first launch, add a template. Enter the upload and download link addresses, access and secret keys, bucket, and optional object prefix, then save the named template.
+3. Drop files into the app or click the upload area to select them. Uploads run in order; use the title-bar upload icon to see progress. Copy links from completed rows. Background transfers do not change your clipboard.
 
-### Two endpoints, one object store
+## Two endpoints, one object
 
-| Setting | What it does | Example |
+| Setting | Purpose | Example |
 | --- | --- | --- |
-| Upload address (`上传地址`) | The S3 API endpoint the app uploads to | `https://storage.example.invalid:9000` |
-| Download link address (`下载链接地址`) | The HTTPS S3 endpoint used to sign download links. Link recipients must be able to reach it. | `https://files.example.invalid` |
+| Upload address | The S3 API endpoint your computer uploads to | `https://storage.example.invalid:9000` |
+| Download link address | The S3 API endpoint used in links; recipients must be able to reach it | `https://files.example.invalid` |
 
-Enter only the endpoint host and port, not a bucket, object path, or MinIO Console URL. The download endpoint must preserve the signed host, path, and query string; do not replace the host after signing. Only use HTTP uploads on a trusted, authorized private network; the app asks before proceeding.
+Enter the scheme, host, and optional port only, not a bucket, path, or MinIO Console URL. Do not change the signed host, path, or query string. Use plain HTTP only on a trusted, authorized private network. The app does not downgrade HTTPS to HTTP.
 
-## Everyday use and limits
+## Everyday use
 
-- **A failed file does not stop the batch.** If the upload succeeded but link signing failed, retry that row without uploading again. An interrupted upload may leave an object or unfinished parts.
-- **Keep the current session in the tray.** Choose the background close behavior and double-click the tray icon to reopen. Right-click **Exit** stops current work. Reopening does not restore jobs or links.
-- **Start at Windows sign-in.** Installed copies only; opt in under Settings → Start at sign-in (off by default). The next sign-in opens only the tray icon and never resumes uploads. Exit from the tray before an upgrade or uninstall. Uninstall removes this app's startup entry but keeps local templates and their encrypted credentials.
-- **Appearance.** The app follows the Windows app theme by default. In Settings, you can fix it to Light or Dark.
-- **Credentials and links.** Only templates and preferences are saved; template credentials are protected with Windows DPAPI for the current user. Use least-privilege credentials. Anyone holding a valid signed link can use it until it expires.
-- **Scope.** Multiple files are supported; folders, interrupted-upload resume, and STS session credentials are not.
+- **Templates and history:** Drag-and-drop uses the current template; the installed File Explorer action uses the explicitly selected default template (on Windows 11, look under **Show more options** if needed). Expand recent records to reach full history. A history row with a known source can locate the original file in File Explorer.
+- **Tray and sign-in:** Background mode continues the current queue. Exiting stops the queue; restarting does not resume it. Completed links remain in history. Launch at sign-in is optional and available in the installed edition only. Installed and portable copies share local settings under the same Windows account; they are not separate instances.
+- **Privacy:** Store least-privilege credentials. Template credentials and history are protected locally by Windows DPAPI for the current user. Treat an active signed link like a temporary access credential.
 
 ## Verify and build
 
-Compare the downloaded package with its companion `.sha256` file, for example:
+Compare the package with the companion SHA-256 file:
 
 ```powershell
-Get-FileHash .\MinioDropLink-v0.4.0-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\MinioDropLink-v0.5.0-windows-x64-setup.exe -Algorithm SHA256
 ```
 
-Building requires Windows x64, Visual Studio Build Tools, and the .NET Framework 4.8 Targeting Pack. Running the app does not require developer tools. Packaging also requires Go. Build the installer from a verified portable ZIP with `scripts/build-installer.ps1`.
-
-```powershell
-powershell -NoProfile -File .\scripts\build.ps1 -Test
-powershell -NoProfile -File .\scripts\package.ps1
-```
-
-Windows CI exercises the app with synthetic data and checks progress from pinned upstream `mc` against a local S3 emulator. Installer tests use a disposable Windows CI account. Mixed-DPI physical monitors, Explorer taskbar appearance, and a real sign-out/sign-in still require desktop verification. CI does not validate your live MinIO permissions, proxy, or multi-gigabyte transfers. See [LICENSE](LICENSE) for this project, and [third-party notices](THIRD-PARTY-NOTICES.md) and the corresponding source on the release page for bundled `mc`.
+Source builds use Node.js, Rust, MSVC build tools and Tauri on Windows; complete packaging also uses Inno Setup and Go. See the [Tauri workflow](.github/workflows/tauri-windows.yml). This version uses an opaque window without experimental frosted glass. See the [third-party notices](THIRD-PARTY-NOTICES.md) and corresponding source on the release page for bundled `mc`.

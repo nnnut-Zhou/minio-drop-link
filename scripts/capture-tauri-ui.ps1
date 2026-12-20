@@ -342,11 +342,11 @@ function Native-SettingsBoundsMatch {
     if($scale -le 0){return $false}
     $work=[Windows.Forms.Screen]::FromHandle($p).WorkingArea
     $limit=[Math]::Max(1,$work.Height-2*[Math]::Round(7*$scale))
-    $target=[Math]::Min([Math]::Ceiling(480*$scale),$limit)
+    $target=[Math]::Min([Math]::Ceiling(496*$scale),$limit)
     return ([Math]::Abs([MdlQaBackdrop]::AppBounds($p).Height-$target) -le 2)
 }
 function Wait-NativeFixedSettings([string]$Page) {
-    $null=Wait-NativeUI { Native-SettingsBoundsMatch } "$Page matches the fixed 430 by 480 DIP Settings host (clamped to the work area)" 60
+    $null=Wait-NativeUI { Native-SettingsBoundsMatch } "$Page matches the fixed 430 by 496 DIP Settings host (clamped to the work area)" 60
 }
 function Assert-NativeBrandEdge([string]$Frame) {
     # Brand is a decorative SVG, not an accessible element. Read the actual
@@ -1067,6 +1067,19 @@ function Assert-NativeHomeMotionAnchor([string]$Name,$Folded,$Expanded,[double]$
     Write-Output "Verified fixed left/top throughout $Name ($($samples.Count) actual HWND samples)."
 }
 
+function Measure-NativeCompactFooterGap($App,$Footer,[double]$Scale,[string]$Frame) {
+    $gap=($App.Bottom-$Footer.Bottom)/$Scale
+    $hitHeight=$Footer.Height/$Scale
+    # 9 DIP Home padding + 2 DIP sizing allowance + shell border, plus
+    # fractional centering in the 29-DIP footer row. The previous mix
+    # left about 19 DIP of whitespace. Never pass by shrinking the hit box.
+    if($gap -lt 9 -or $gap -gt 16 -or $hitHeight -lt 27 -or $hitHeight -gt 32){
+        throw ('{0}: compact footer-to-window gap is {1:F2} DIP (expected 9 to 16), with {2:F2} DIP hit height (expected 27 to 32).' -f $Frame,$gap,$hitHeight)
+    }
+    Write-Host ('PASS: {0} matched a {1:F2} DIP footer-to-window gap and {2:F2} DIP native hit target.' -f $Frame,$gap,$hitHeight)
+    return [Math]::Round($gap,2)
+}
+
 function Verify-HistoryNativePointer {
     $script:foldedNativeProbe = ''
     try {
@@ -1093,11 +1106,12 @@ function Verify-HistoryNativePointer {
     Native-Frame '08-recent-five-collapsed-native'
     Assert-NativeBrandEdge '08-recent-five-collapsed-native'
     $foldedRail=Get-NativeHomeRailOffsets
-    # Map the already verified Windows fixture positions to its live DPI.
-    # Each input is additionally guarded by the exact owner HWND and actual hit target.
+    # Map the pointer-only fixture position to live DPI. Home lost 7 DIP of
+    # bottom whitespace (13 -> 9 padding plus 5 -> 2 fit allowance), not
+    # button height. Prefer accessible bounds in the full acceptance route.
     $copyX = [int]($app.Right-28*$scale)
     $filenameX = [int]($app.Left+36*$scale)
-    $fileY = [int]($app.Bottom-69*$scale)
+    $fileY = [int]($app.Bottom-62*$scale)
     $beforeCopy=[MdlQaBackdrop]::ClipboardSequence()
     $expect='https://download.example.invalid:9443/test-bucket/jobs/synthetic-9/QA-link-9.txt?X-Amz-Signature=fixture-only'
     if (![MdlQaBackdrop]::ClickExact($p,$pidTest,$copyX,$fileY)) { throw 'Copy pointer was not sent into the owned app.' }
@@ -1112,7 +1126,7 @@ function Verify-HistoryNativePointer {
 
     # Test an actual hit well left of the glyph; the obsolete 38-DIP zone fails this.
     $expandX=[int]($app.Left+[Math]::Max(14*$scale,[Math]::Min($app.Width/2,116*$scale)-50*$scale))
-    $expandY=[int]($app.Bottom-33*$scale)
+    $expandY=[int]($app.Bottom-26*$scale)
     $open=[MdlQaBackdrop]::EnterAndSampleSize($p,$pidTest,(Join-Path $out 'motion-home-native-resize.csv'),(Join-Path $out '12-home-drawer-open'),$expandX,$expandY)
     if ($open -lt 3) { throw 'Native pointer expansion did not sample three distinct HWND widths.' }
     $null=Wait-NativeUI { Native-WidthMatches 430 } '430-DIP expanded native Home'
@@ -1127,7 +1141,7 @@ function Verify-HistoryNativePointer {
 
     # Native pointer hits well inside the broad collapse cell, not the 46-DIP history cell.
     $collapseX=[int]($expanded.Left+[Math]::Min($expanded.Width*.43,116*$scale))
-    $collapseY=[int]($expanded.Bottom-33*$scale)
+    $collapseY=[int]($expanded.Bottom-26*$scale)
     $close=[MdlQaBackdrop]::EnterAndSampleSize($p,$pidTest,(Join-Path $out 'motion-home-native-close.csv'),(Join-Path $out '12-home-drawer-close'),$collapseX,$collapseY)
     if ($close -lt 3) { throw 'Native pointer collapse did not sample three distinct HWND widths.' }
     $null=Wait-NativeUI {
@@ -1144,12 +1158,12 @@ function Verify-HistoryNativePointer {
 
     $reopen=[MdlQaBackdrop]::AppBounds($p)
     $otherSide=[int]($reopen.Left+[Math]::Min($reopen.Width-14*$scale,[Math]::Min($reopen.Width/2,116*$scale)+50*$scale))
-    if (![MdlQaBackdrop]::ClickExact($p,$pidTest,$otherSide,[int]($reopen.Bottom-33*$scale))) { throw 'Native pointer could not reopen from the right side of the compact footer.' }
+    if (![MdlQaBackdrop]::ClickExact($p,$pidTest,$otherSide,[int]($reopen.Bottom-26*$scale))) { throw 'Native pointer could not reopen from the right side of the compact footer.' }
     $null=Wait-NativeUI { Native-WidthMatches 430 } 'reopened native Home'
     Start-Sleep -Milliseconds 220
     $expanded=[MdlQaBackdrop]::AppBounds($p)
     $historyX=[int]($expanded.Right-34*$scale)
-    $historyY=[int]($expanded.Bottom-33*$scale)
+    $historyY=[int]($expanded.Bottom-26*$scale)
     if (![MdlQaBackdrop]::ClickExact($p,$pidTest,$historyX,$historyY)) { throw 'Right-end history pointer was not sent into the owned app.' }
     $null=Wait-NativeUI {
         $r=[MdlQaBackdrop]::AppBounds($p)
@@ -1228,6 +1242,8 @@ function Verify-NativeHistory {
     $folded = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     Native-Frame '08-recent-five-collapsed-native'
     Assert-NativeBrandEdge '08-recent-five-collapsed-native'
+    $compactFooter=Wait-NativeUI { $edge=Find-NativeUI $expandRecent ([Windows.Automation.ControlType]::Button); if(Is-NativeVisibleRect $edge){$edge} } 'visible compact footer after a native frame'
+    $null=Measure-NativeCompactFooterGap ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)) $compactFooter.Current.BoundingRectangle $scale '08-recent-five-collapsed-native'
     $historyFixture=Join-Path $temporaryRoot 'mdl-history-appdata-v1'
     $historySourceDir=Join-Path $historyFixture (Native-Label @(0x793a,0x4f8b,0x20,0x6e90,0x6587,0x4ef6))
     Verify-NativeHistoryContext $nameBounds $true '08-history-context-compact-native' (Join-Path $historySourceDir 'QA-link-9.txt')
@@ -1555,6 +1571,7 @@ function Test-QAConfiguredHomeSnapshot([string]$Theme,[string]$Phase,[string]$Ro
     $fullLabel=Native-Label @(0x67e5,0x770b,0x5168,0x90e8,0x5386,0x53f2,0x8bb0,0x5f55)
     $foldLabel=if($expanded){$collapseLabel}else{$expandLabel}
     $toggle=(Get-QAHomeButton $foldLabel).Current.BoundingRectangle
+    $footerGapDip=if(!$expanded){Measure-NativeCompactFooterGap $app $toggle $scale $frame}else{$null}
     $footerRight=$toggle.Right
     if($expanded){
         $history=(Get-QAHomeButton $fullLabel).Current.BoundingRectangle
@@ -1608,7 +1625,7 @@ function Test-QAConfiguredHomeSnapshot([string]$Theme,[string]$Phase,[string]$Ro
         throw "Native captured $Phase frame did not show the requested $Theme palette ($luma)."
     }
     $report=[pscustomobject]@{theme=$Theme;phase=$Phase;widthPx=$app.Width;heightPx=$app.Height;scale=$scale;
-        historyEdgesVerified=[bool]$row;rightActionOffsetsDip=$byName;glyphs=$glyph}
+        historyEdgesVerified=[bool]$row;footerGapDip=$footerGapDip;rightActionOffsetsDip=$byName;glyphs=$glyph}
     $report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $out "$frame.json") -Encoding UTF8
     Write-Host "PASS: packaged native $Theme $Phase Home at $expectedWidth DIP, checked footer/drop alignment, actual centered marks, and six painted titlebar actions."
     return $report

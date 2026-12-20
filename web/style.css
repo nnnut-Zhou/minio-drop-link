@@ -643,6 +643,7 @@ button.tool.close { --hover-halo: var(--danger); }
    follow the live client width instead of locking to compact-mode coordinates. */
 .shell[data-home="true"] { --window-gutter:var(--chrome-gutter); }
 .shell[data-home="true"] .titlebar strong { display:none; }
+.shell[data-home="true"] .content { padding-block-end:9px; }
 .drop-zone { position:relative; min-width:0; }
 .choice.template-quick svg,.choice.template-quick[aria-expanded="true"] svg{transform:none}
 /* Match the rounded trigger by giving the larger panel a visibly softer
