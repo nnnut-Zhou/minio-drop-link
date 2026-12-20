@@ -223,11 +223,17 @@ function Optional-ScrollNative($element) {
     $pattern = $null
     if ($element.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$pattern)) { $pattern.ScrollIntoView() }
 }
-function Send-NativeKey([string]$key) {
+function Send-NativeKey([string]$key,[switch]$QuietValue) {
     if ($process.HasExited -or ![MdlQaBackdrop]::HasExactForeground($script:nativeQaWindow,$process.Id)) {
+        if ($QuietValue) { throw 'Refusing to send protected QA text outside the exact launched test HWND.' }
         throw "Refusing to send key $key because the exact launched test HWND is not foreground."
     }
-    [Windows.Forms.SendKeys]::SendWait($key)
+    try {
+        [Windows.Forms.SendKeys]::SendWait($key)
+    } catch {
+        if ($QuietValue) { throw 'Could not enter protected QA text in the owned test window.' }
+        throw
+    }
 }
 function Click-ExactNativeControl($control,[string]$description) {
     if (!(Is-NativeVisibleRect $control) -or ![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
@@ -355,6 +361,9 @@ function Verify-NativeQA {
     }
     Native-Frame '01-first-run-native'
     $homeProof = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'first-run'
+    if ([Math]::Abs($homeProof.Width / ($homeProof.Dpi/96.0) - 232) -gt 9) {
+        throw 'Home did not use its expected compact native width.'
+    }
     # Actual pointer on the fresh control in the exact process after outline
     # instrumentation moved the window. Do not rely on prior focus/send-key state.
     $add = Wait-NativeUI { Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button) } 'fresh Add button after native compositor proof'
@@ -385,6 +394,9 @@ function Verify-NativeQA {
     $null = Wait-NativeUI { ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt ($homeProof.Height+80) } 'real native window resized for template editor'
     Start-Sleep -Milliseconds 180
     $settingsProof = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'settings'
+    if ($settingsProof.Width -le $homeProof.Width + 100 -or [Math]::Abs($settingsProof.Width / ($settingsProof.Dpi/96.0) - 430) -gt 9) {
+        throw 'Settings did not expand the native HWND to the expected working width.'
+    }
     $save = Wait-NativeUI { Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button) } 'Save template button'
     Optional-ScrollNative $save
     $save.SetFocus()
@@ -755,11 +767,13 @@ function Verify-NativeHistory {
 
     $toggle.SetFocus()
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $recentToggle ([Windows.Automation.ControlType]::Button)) } 'focus on recent history toggle'
-    Send-NativeKey '{ENTER}'
+    $motion = [MdlQaBackdrop]::EnterAndSampleSize($script:nativeQaWindow,$process.Id,(Join-Path $out 'motion-home-native-resize.csv'))
+    if ($motion -lt 3) { throw 'Native home expansion did not exhibit enough distinct widths on the animation-enabled runner.' }
     $null = Wait-NativeUI {
         (Is-NativeVisibleRect (Find-NativeUI 'QA-link-5.txt' $null)) -and
-        ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt $folded.Height + 25
-    } 'four earlier recent rows appear and real native window grows' 60
+        ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt $folded.Height + 25 -and
+        ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Width -ge $folded.Width + 120
+    } 'four earlier recent rows appear and real native window grows wider and taller' 60
     $expanded = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     if (![Windows.Forms.Screen]::FromHandle($script:nativeQaWindow).WorkingArea.Contains($expanded)) {
         throw 'Expanded home window crossed the monitor work area.'
@@ -788,13 +802,14 @@ function Verify-NativeHistory {
     $null = Wait-NativeUI {
         !(Is-NativeVisibleRect (Find-NativeUI 'QA-link-8.txt' $null)) -and
         (Is-NativeVisibleRect (Find-NativeUI 'QA-link-9.txt' $null)) -and
-        [Math]::Abs(([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height-$folded.Height) -le 3
+        [Math]::Abs(([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height-$folded.Height) -le 3 -and
+        [Math]::Abs(([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Width-$folded.Width) -le 3
     } 'drawer collapses back to one visible record and original HWND height' 60
 
     Click-ExactNativeControl $button 'history trigger'
     $null = Wait-NativeUI { Find-NativeUI 'QA-link-1.txt' $null } 'older entry from the encrypted history after a new app process'
     Native-Frame '09-history-after-restart-native'
-    Write-Host "PASS: packaged native home keeps only the newest record visible by default; keyboard expands four older recent rows (HWND $($folded.Height) -> $($expanded.Height)) with no outer scrolling while everything fits, then restores the original height. Full history still opens earlier encrypted records; the newest keeps its unknown-expiry note."
+    Write-Host "PASS: packaged native home keeps only the newest record visible by default; keyboard expands four older recent rows (HWND $($folded.Width)x$($folded.Height) -> $($expanded.Width)x$($expanded.Height); $motion sampled widths) with no outer scrolling while everything fits, then restores the original height. Full history still opens earlier encrypted records; the newest keeps its unknown-expiry note."
     Verify-NativeHistorySource
 }
 
@@ -846,13 +861,13 @@ function Verify-PackagedExplorerHandoff {
     }
 }
 
-function Set-QANativeTemplateField([string]$Label,[string]$Value) {
+function Set-QANativeTemplateField([string]$Label,[string]$Value,[switch]$QuietValue) {
     $edit = Wait-NativeUI { Find-NativeUI $Label ([Windows.Automation.ControlType]::Edit) } 'synthetic template editor field'
     Optional-ScrollNative $edit
     $edit.SetFocus()
     $null = Wait-NativeUI { Is-NativeFocus $edit } 'focus on synthetic template editor'
     Send-NativeKey '^a'
-    Send-NativeKey $Value
+    Send-NativeKey $Value -QuietValue:$QuietValue
 }
 function Add-QANativeTemplate([string]$Name,[string]$Suffix) {
     $addLabel = Native-Label @(0x65b0,0x589e,0x6a21,0x677f)
@@ -863,8 +878,8 @@ function Add-QANativeTemplate([string]$Name,[string]$Suffix) {
     Set-QANativeTemplateField (Native-Label @(0x6a21,0x677f,0x540d,0x79f0)) $Name
     Set-QANativeTemplateField (Native-Label @(0x4e0a,0x4f20,0x5730,0x5740)) "https://upload-$Suffix.example.invalid"
     Set-QANativeTemplateField (Native-Label @(0x4e0b,0x8f7d,0x94fe,0x63a5,0x5730,0x5740)) "https://download-$Suffix.example.invalid"
-    Set-QANativeTemplateField 'Access Key' "qa-synthetic-$Suffix"
-    Set-QANativeTemplateField 'Secret Key' "qa-secret-$Suffix"
+    Set-QANativeTemplateField 'Access Key' "qa-synthetic-$Suffix" -QuietValue
+    Set-QANativeTemplateField 'Secret Key' "qa-secret-$Suffix" -QuietValue
     Set-QANativeTemplateField 'Bucket' "qa-bucket-$Suffix"
     $save = Wait-NativeUI { Find-NativeUI $saveLabel ([Windows.Automation.ControlType]::Button) } 'save synthetic template'
     Optional-ScrollNative $save
@@ -889,6 +904,73 @@ function Read-QANativeTemplateOrder {
         $defaultName = if ($defaultRow.Count -eq 1) { $defaultRow[0].Name } else { $null }
         return [pscustomobject]@{Names=$names; DefaultName=$defaultName}
     } finally { [Array]::Clear($plain,0,$plain.Length) }
+}
+function Test-QANativeCredentialField([string]$Label,[string]$Expected) {
+    $edit = Find-NativeUI $Label ([Windows.Automation.ControlType]::Edit)
+    if (!$edit -or !$edit.Current.IsEnabled -or
+        $edit.GetCurrentPropertyValue([Windows.Automation.AutomationElement]::IsPasswordProperty) -ne $false) {
+        return $false
+    }
+    $pattern = $null
+    if (!$edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) { return $false }
+    return [String]::Equals($pattern.Current.Value,$Expected,[StringComparison]::Ordinal)
+}
+function Assert-QANativeNoCredentialsOutsideEditor {
+    foreach ($label in @('Access Key','Secret Key')) {
+        if (Find-NativeUI $label ([Windows.Automation.ControlType]::Edit)) {
+            throw 'An edit control for template credentials remained reachable outside its editor.'
+        }
+    }
+    foreach ($label in @('qa-synthetic-a','qa-secret-a','qa-synthetic-b','qa-secret-b')) {
+        if (Find-NativeUI $label $null) { throw 'A synthetic credential leaked into non-editor accessible text.' }
+    }
+}
+function Open-QANativeSavedTemplate([string]$Name,[string]$Suffix) {
+    $editor = Native-Label @(0x7f16,0x8f91,0x6a21,0x677f)
+    $row = Wait-NativeUI { Find-NativeUI $Name ([Windows.Automation.ControlType]::Button) } 'saved synthetic template manager row'
+    Click-ExactNativeControl $row 'saved synthetic template editor'
+    $null = Wait-NativeUI {
+        (Find-NativeUI $editor $null) -and
+        (Test-QANativeCredentialField 'Access Key' "qa-synthetic-$Suffix") -and
+        (Test-QANativeCredentialField 'Secret Key' "qa-secret-$Suffix")
+    } 'saved editor exposes only this synthetic template in enabled plaintext fields' 65
+    foreach ($label in @('Access Key','Secret Key')) {
+        $field = Find-NativeUI $label ([Windows.Automation.ControlType]::Edit)
+        Optional-ScrollNative $field
+        $field.SetFocus()
+        $null = Wait-NativeUI { (Is-NativeFocus $field) -and (Is-NativeVisibleRect $field) } 'saved credential field is visible and keyboard focusable'
+    }
+}
+function Return-QANativeSavedTemplate {
+    $labelBack = Native-Label @(0x8fd4,0x56de)
+    $managerBackLabel = Native-Label @(0x8fd4,0x56de,0x8bbe,0x7f6e)
+    $back = Wait-NativeUI { Find-NativeUI $labelBack ([Windows.Automation.ControlType]::Button) } 'back from synthetic credential editor'
+    Click-ExactNativeControl $back 'back from synthetic credential editor'
+    $null = Wait-NativeUI { Find-NativeUI $managerBackLabel ([Windows.Automation.ControlType]::Button) } 'manager after closing the saved editor'
+    Assert-QANativeNoCredentialsOutsideEditor
+}
+function Verify-NativeTemplateCredentials {
+    # The native capture process owns a private runtime profile, not the
+    # runner's regular profile. Only the two synthetic records above are read.
+    if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Credential UIA checks are permitted only in a disposable GitHub-hosted Windows runner.'
+    }
+    Assert-QANativeNoCredentialsOutsideEditor
+    Open-QANativeSavedTemplate 'CI Alpha' 'a'
+    Return-QANativeSavedTemplate
+    Open-QANativeSavedTemplate 'CI Bravo' 'b'
+    Return-QANativeSavedTemplate
+    $managerBackLabel = Native-Label @(0x8fd4,0x56de,0x8bbe,0x7f6e)
+    $managerEntry = Native-Label @(0x6a21,0x677f,0x7ba1,0x7406)
+    $out = Wait-NativeUI { Find-NativeUI $managerBackLabel ([Windows.Automation.ControlType]::Button) } 'back from template manager'
+    Click-ExactNativeControl $out 'back from template manager'
+    $in = Wait-NativeUI { Find-NativeUI $managerEntry ([Windows.Automation.ControlType]::Button) } 'return to the template manager'
+    Assert-QANativeNoCredentialsOutsideEditor
+    Click-ExactNativeControl $in 'return to the template manager'
+    Open-QANativeSavedTemplate 'CI Alpha' 'a'
+    Return-QANativeSavedTemplate
+    # Intentionally no screenshot while the credentials are visible.
+    Write-Output 'PASS: native UIA switched saved template A to B and reopened A; only the active saved editor displayed its enabled plaintext fields. The manager and settings did not expose these fixture values.'
 }
 function Verify-NativeTemplateManager {
     # Run after the no-default Explorer QA, which must see an untouched empty
@@ -927,6 +1009,7 @@ function Verify-NativeTemplateManager {
         ($meta.Names -join ',') -ceq "$firstName,$secondName" -and $meta.DefaultName -ceq $firstName
     } 'moving the first row down persists the new first template as default'
     Write-Output 'PASS: native editor saved two disposable templates back to their manager; no implicit default on save, explicit default, promotion and move-down preserve rendered order and the DPAPI default identity.'
+    Verify-NativeTemplateCredentials
 }
 
 if ($Desktop) {
@@ -1003,6 +1086,30 @@ public sealed class MdlQaBackdrop : Form {
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window,uint flags);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint processId);
     [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr handle,int index);
+    public static int EnterAndSampleSize(IntPtr handle,int expectedProcess,string csvFile) {
+        if(!HasExactForeground(handle,expectedProcess))return 0;
+        var bounds=AppBounds(handle);
+        if(bounds.IsEmpty)return 0;
+        var work=Screen.FromHandle(handle).WorkingArea;
+        var sizes=new System.Collections.Generic.HashSet<int>();
+        var rows=new System.Collections.Generic.List<string>();
+        rows.Add("milliseconds,x,y,width,height");
+        bool precise=timeBeginPeriod(1)==0;
+        try {
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            keybd_event(0x0d,0,0,UIntPtr.Zero);keybd_event(0x0d,0,2,UIntPtr.Zero);
+            do {
+                if(!HasExactForeground(handle,expectedProcess))return 0;
+                var r=AppBounds(handle);
+                if(r.IsEmpty||!work.Contains(r))return 0;
+                sizes.Add(r.Width);
+                rows.Add(watch.ElapsedMilliseconds+","+r.X+","+r.Y+","+r.Width+","+r.Height);
+                Thread.Sleep(8);
+            } while(watch.ElapsedMilliseconds<460);
+            System.IO.File.WriteAllLines(csvFile,rows.ToArray());
+            return sizes.Count;
+        } finally {if(precise)timeEndPeriod(1);}
+    }
     public static bool AlwaysOnTop(IntPtr handle) { return (GetWindowLongPtr(handle,-20).ToInt64()&8L)!=0; }
     public static uint WindowDpi(IntPtr handle) { return GetDpiForWindow(handle); }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);

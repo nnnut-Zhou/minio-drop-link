@@ -80,6 +80,31 @@ const
   The optional PIDL arguments to this notification are always null. }
 procedure NotifyShell(EventId: LongInt; Flags, Item1, Item2: LongWord);
   external 'SHChangeNotify@shell32.dll stdcall';
+function DriveKind(Path: String): LongWord;
+  external 'GetDriveTypeW@kernel32.dll stdcall';
+function PathAttributes(Path: String): LongWord;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function IsOrdinaryInstallDirectory(const Folder: String): Boolean;
+var
+  Drive, Current, Parent: String;
+  Attributes: LongWord;
+begin
+  Result := False;
+  Drive := ExtractFileDrive(Folder);
+  if (Length(Drive) <> 2) or (DriveKind(AddBackslash(Drive)) <> 3) then exit; { DRIVE_FIXED }
+  Current := RemoveBackslashUnlessRoot(Folder);
+  if CompareText(Current, AddBackslash(Drive)) = 0 then exit;
+  repeat
+    Attributes := PathAttributes(Current);
+    if (Attributes <> $FFFFFFFF) and (((Attributes and $10) = 0) or ((Attributes and $400) <> 0)) then
+      exit; { Ordinary directories only; do not follow junctions or other reparse points. }
+    Parent := ExtractFileDir(Current);
+    if Parent = Current then break;
+    Current := Parent;
+  until Current = '';
+  Result := True;
+end;
 
 function ExplorerExecutable: String;
 begin
@@ -288,6 +313,10 @@ begin
     Result := 'Microsoft Edge WebView2 Runtime is required. The existing app and settings were not changed.' + #13#10
       + 'Install the official Evergreen Standalone Installer (x64), then run this setup again:' + #13#10
       + 'https://developer.microsoft.com/microsoft-edge/webview2/#download-section';
+    exit;
+  end;
+  if not IsOrdinaryInstallDirectory(ExpandConstant('{app}')) then begin
+    Result := 'Choose a folder on a local fixed drive. Drive roots, network/removable locations, and redirected folders are not supported.';
     exit;
   end;
   Existing := '';

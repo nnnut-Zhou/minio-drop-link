@@ -23,6 +23,81 @@ fn main() {
     eprintln!("MinioDropLink runs on Windows. For frontend development use npm run dev.");
 }
 
+#[cfg(any(windows,test))]
+mod window_geometry {
+    pub const COMPACT_DIP:i32=232;
+    const EXPANDED_DIP:i32=430;
+    #[derive(Clone,Copy,PartialEq,Eq,Debug)]
+    pub struct Rect { pub x:i32,pub y:i32,pub w:i32,pub h:i32 }
+    #[derive(Clone,Copy,PartialEq,Eq)]
+    pub struct Work { pub bounds:Rect,pub dpi:u32 }
+    #[derive(Clone,Copy,PartialEq,Eq)]
+    pub struct Request { pub settings:bool,pub height:u32,pub expanded:bool,pub reduce_motion:bool }
+    impl Default for Request {
+        fn default()->Self{Self{settings:false,height:165,expanded:false,reduce_motion:false}}
+    }
+    impl Request {
+        pub fn normalized(self)->Self{
+            Self{height:if self.settings{654}else{self.height.clamp(145,4096)},..self}
+        }
+    }
+    impl Work {
+        pub fn constrain(self,r:Rect)->Rect {
+            let a=self.bounds;
+            let inset=(7.0*f64::from(self.dpi.max(1))/96.0).round() as i32;
+            let ix=inset.min((a.w-1).max(0)/2);
+            let iy=inset.min((a.h-1).max(0)/2);
+            let w=r.w.clamp(1,(a.w-2*ix).max(1));
+            let h=r.h.clamp(1,(a.h-2*iy).max(1));
+            let (left,top)=(a.x.saturating_add(ix),a.y.saturating_add(iy));
+            let right=a.x.saturating_add(a.w).saturating_sub(ix+w).max(left);
+            let bottom=a.y.saturating_add(a.h).saturating_sub(iy+h).max(top);
+            Rect{x:r.x.clamp(left,right),y:r.y.clamp(top,bottom),w,h}
+        }
+        pub fn target(self,at:Rect,want:Request)->Rect {
+            let scale=f64::from(self.dpi.max(1))/96.0;
+            let w=if want.settings||want.expanded{EXPANDED_DIP}else{COMPACT_DIP};
+            self.constrain(Rect{w:(f64::from(w)*scale).round() as i32,
+                h:(f64::from(want.normalized().height)*scale).ceil() as i32,..at})
+        }
+    }
+    pub fn transition(work:Work,from:Rect,to:Rect,progress:f64)->Rect{
+        let t=progress.clamp(0.0,1.0);
+        let ease=t*t*(3.0-2.0*t);
+        let lerp=|a:i32,b:i32| (f64::from(a)+(f64::from(b)-f64::from(a))*ease).round() as i32;
+        work.constrain(Rect{x:lerp(from.x,to.x),y:lerp(from.y,to.y),w:lerp(from.w,to.w),h:lerp(from.h,to.h)})
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn widths_follow_dpi_on_negative_origin_monitor(){
+            let work=Work{bounds:Rect{x:-1440,y:0,w:1440,h:900},dpi:144};
+            let at=Rect{x:-290,y:520,w:348,h:248};
+            let home=work.target(at,Request::default());
+            let drawer=work.target(at,Request{expanded:true,..Request::default()});
+            let settings=work.target(at,Request{settings:true,..Request::default()});
+            assert_eq!((home.w,drawer.w),(348,645));
+            assert_eq!((home.h,settings.h),(248,878));
+            assert!(settings.x+settings.w<=-11&&settings.y+settings.h<=889);
+        }
+        #[test]
+        fn retarget_starts_at_current_frame_and_stays_inside_work_area(){
+            let work=Work{bounds:Rect{x:0,y:-500,w:520,h:500},dpi:96};
+            let home=work.target(Rect{x:115,y:-260,w:0,h:0},Request::default());
+            let wide=work.target(home,Request{settings:true,..Request::default()});
+            let half=transition(work,home,wide,0.5);
+            assert!(home.w<half.w&&half.w<wide.w);
+            assert_eq!(transition(work,half,home,0.0),half);
+            assert_eq!(transition(work,home,wide,1.0),wide);
+            for i in 0..=30 {
+                let r=transition(work,home,wide,f64::from(i)/30.0);
+                assert_eq!(r,work.constrain(r));
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 mod app {
 use super::{engine,explorer_ipc,history,link_health,settings,tray_badge};
@@ -30,22 +105,26 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc,Mutex,OnceLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration,SystemTime,UNIX_EPOCH};
+use std::time::{Duration,Instant,SystemTime,UNIX_EPOCH};
+use super::window_geometry::{COMPACT_DIP,Rect as FitRect,Request as FitRequest,Work as FitWork,transition};
 use super::outline::windows::Outline;
 use tauri::{
-    AppHandle, DragDropEvent, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    AppHandle, DragDropEvent, Emitter, Manager, State, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri::menu::{Menu,MenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri_plugin_dialog::DialogExt;
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND,RECT};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW,MonitorFromWindow,MONITORINFO,MONITOR_DEFAULTTONEAREST};
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::System::Registry::{RegGetValueW,HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE,RRF_RT_REG_DWORD,RRF_RT_REG_SZ,RRF_SUBKEY_WOW6432KEY};
 use windows_sys::Win32::UI::Accessibility::{HIGHCONTRASTW,HCF_HIGHCONTRASTON};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics,SystemParametersInfoW,SM_REMOTESESSION,SPI_GETHIGHCONTRAST,
+    GetSystemMetrics,GetWindowRect,IsIconic,SetWindowPos,SystemParametersInfoW,SM_REMOTESESSION,SPI_GETHIGHCONTRAST,
+    SWP_NOACTIVATE,SWP_NOOWNERZORDER,SWP_NOZORDER,
     MessageBoxW, IDYES, MB_ICONERROR,MB_ICONWARNING, MB_OK,MB_YESNO,SW_SHOWNORMAL,
 };
 
@@ -64,7 +143,16 @@ struct AppState {
     explorer_notices:Mutex<VecDeque<ExplorerNotice>>,
     explorer_waiting:AtomicUsize,
 }
-struct Runtime { glass:bool, dimensions:(bool,u32),  }
+struct Runtime { glass:bool, fit:FitControl }
+#[derive(Default)]
+struct FitControl {
+    wanted:FitRequest,
+    revision:u64,
+    launch_id:u64,
+    active:Option<u64>,
+    snap:bool,
+    deferred:bool,
+}
 #[derive(serde::Serialize)]
 struct ExplorerNotice { kind:&'static str, detail:Option<String> }
 #[derive(serde::Serialize)]
@@ -164,22 +252,120 @@ fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
         permitted&&result>=0
     }
 }
-fn fit(window:&WebviewWindow,(settings,home_height):(bool,u32))->Answer<()> {
-    let monitor=window.current_monitor().map_err(|_|"无法读取此屏幕")?;
-    let Some(m)=monitor else{return Ok(());};let area=m.work_area();let scale=m.scale_factor();
-    let scaled=|n:i32| (n as f64*scale).round() as i32;
-    let inset=scaled(7);
-    let want=if settings{654}else{home_height.clamp(145,4096) as i32};
-    let w=scaled(430).min((area.size.width as i32-2*inset).max(1));
-    let h=((f64::from(want)*scale).ceil() as i32).min((area.size.height as i32-2*inset).max(1));
-    let pos=window.outer_position().map_err(|_|"无法定位窗口")?;
-    let xmin=area.position.x+inset.min(area.size.width as i32/2);
-    let ymin=area.position.y+inset.min(area.size.height as i32/2);
-    let x=pos.x.clamp(xmin,(area.position.x+area.size.width as i32-inset-w).max(xmin));
-    let y=pos.y.clamp(ymin,(area.position.y+area.size.height as i32-inset-h).max(ymin));
-    if window.inner_size().ok()!=Some(PhysicalSize::new(w as u32,h as u32)){window.set_size(PhysicalSize::new(w as u32,h as u32)).map_err(|_|"无法调整窗口")?;}
-    if (pos.x,pos.y)!=(x,y){window.set_position(PhysicalPosition::new(x,y)).map_err(|_|"无法移动窗口")?;}
+const FIT_TIME:Duration=Duration::from_millis(165);
+const FIT_STEP:Duration=Duration::from_millis(16);
+#[derive(Clone,Copy)]
+struct FitMotion { from:FitRect,last:FitRect,width:i32,work:FitWork,started:Instant,settings:bool }
+
+fn fit_rect(rect:RECT)->FitRect {
+    FitRect{x:rect.left,y:rect.top,w:rect.right.saturating_sub(rect.left),h:rect.bottom.saturating_sub(rect.top)}
+}
+fn read_fit_geometry(hwnd:HWND)->Option<(FitRect,FitWork)> {
+    let mut rect:RECT=unsafe{std::mem::zeroed()};
+    let mut monitor:MONITORINFO=unsafe{std::mem::zeroed()};
+    monitor.cbSize=std::mem::size_of::<MONITORINFO>() as u32;
+    let active=unsafe{MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST)};
+    if active.is_null()||unsafe{GetWindowRect(hwnd,&mut rect)==0||GetMonitorInfoW(active,&mut monitor)==0}{return None;}
+    let dpi=unsafe{GetDpiForWindow(hwnd)};
+    let bounds=fit_rect(monitor.rcWork);
+    if bounds.w<1||bounds.h<1{return None;}
+    Some((fit_rect(rect),FitWork{bounds,dpi:if dpi==0{96}else{dpi}}))
+}
+fn release_fit(app:&AppHandle,ticket:u64){
+    let s=app.state::<AppState>();
+    if let Ok(mut r)=s.runtime.lock(){if r.fit.active==Some(ticket){r.fit.active=None;}};
+}
+fn queue_fit(app:&AppHandle,window:&WebviewWindow,request:Option<FitRequest>,snap:bool)->Answer<()>{
+    let ticket={
+        let s=app.state::<AppState>();
+        let mut r=s.runtime.lock().map_err(|_|"窗口暂不可用")?;
+        let f=&mut r.fit;
+        if let Some(request)=request {
+            let wanted=request.normalized();
+            if wanted==f.wanted&&!snap&&!f.deferred{return Ok(());}
+            f.wanted=wanted;
+        }
+        f.revision=f.revision.wrapping_add(1);
+        f.snap|=snap;
+        f.deferred=false;
+        if f.active.is_some(){return Ok(());}
+        f.launch_id=f.launch_id.wrapping_add(1);
+        f.active=Some(f.launch_id);
+        f.launch_id
+    };
+    // At most one in-flight frame. UI callbacks never sleep/wait on the worker,
+    // and a settled layout does not keep a timer or window-geometry polling.
+    let (host,view)=(app.clone(),window.clone());
+    if std::thread::Builder::new().name("mdl-window-fit".into()).spawn(move||{
+        let mut motion=None;
+        loop {
+            let began=Instant::now();
+            let (reply,recv)=std::sync::mpsc::sync_channel(1);
+            let (a,w)=(host.clone(),view.clone());
+            if host.run_on_main_thread(move||{
+                let _=reply.send(fit_frame(&a,&w,ticket,motion));
+            }).is_err(){break;}
+            match recv.recv_timeout(Duration::from_secs(2)){
+                Ok(Some(next))=>motion=next,
+                _=>break,
+            }
+            std::thread::sleep(FIT_STEP.saturating_sub(began.elapsed()));
+        }
+        release_fit(&host,ticket);
+    }).is_err(){
+        release_fit(app,ticket);
+        return Err("无法调整窗口".into());
+    }
     Ok(())
+}
+// None means done; a new request arriving during the frame returns Some(None).
+fn fit_frame(app:&AppHandle,window:&WebviewWindow,ticket:u64,prior:Option<FitMotion>)->Option<Option<FitMotion>>{
+    let s=app.state::<AppState>();
+    let (wanted,revision,snap)={
+        let mut r=s.runtime.lock().ok()?;
+        let f=&mut r.fit;
+        if f.active!=Some(ticket){return None;}
+        (f.wanted,f.revision,std::mem::take(&mut f.snap))
+    };
+    let hwnd=window.hwnd().ok()?.0 as HWND;
+    if unsafe{IsIconic(hwnd)}!=0{
+        if let Ok(mut r)=s.runtime.lock(){
+            if r.fit.active==Some(ticket){r.fit.deferred=true;r.fit.active=None;}
+        }
+        return None;
+    }
+    let (at,work)=read_fit_geometry(hwnd)?;
+    let target=work.target(at,wanted);
+    let now=Instant::now();
+    let snap=snap||wanted.reduce_motion||prior.is_some_and(|p|p.work!=work);
+    let mut active=if snap {None} else {
+        match prior {
+            // DOM reflow height updates do not restart the horizontal motion.
+            // Apply changes from the actual rect when switching modes again.
+            Some(p) if p.last==at&&p.width==target.w&&p.settings==wanted.settings=>Some(p),
+            _ if at.w!=target.w||prior.is_some()&&at!=target=>Some(FitMotion{
+                from:at,last:at,width:target.w,work,started:now,settings:wanted.settings,
+            }),
+            _=>None,
+        }
+    };
+    let next=match active {
+        Some(mut m)=>{
+            let t=now.saturating_duration_since(m.started).as_secs_f64()/FIT_TIME.as_secs_f64();
+            if t>=1.0{active=None;target}
+            else{let frame=transition(work,m.from,target,t);m.last=frame;active=Some(m);frame}
+        }
+        None=>target,
+    };
+    // SetWindowPos can reenter resize/DPI handlers; no Rust locks are held.
+    if next!=at&&unsafe{SetWindowPos(hwnd,std::ptr::null_mut(),next.x,next.y,next.w,next.h,
+        SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER)}==0{active=None;}
+    let mut r=s.runtime.lock().ok()?;
+    if r.fit.active!=Some(ticket){return None;}
+    if active.is_none()&&r.fit.revision==revision{
+        r.fit.active=None;
+        None
+    }else{Some(active)}
 }
 fn state_view(s:&AppState)->Answer<View>{
     let preferences=s.preferences.lock().map_err(|_|"设置暂不可用")?;
@@ -195,6 +381,18 @@ fn mutate<F:FnOnce(&mut settings::Settings)->Answer<()>>(s:&AppState, f:F)->Answ
     state_view(s)
 }
 #[tauri::command] fn bootstrap(s:State<'_,AppState>)->Answer<View>{state_view(&s)}
+#[derive(serde::Serialize)]
+struct TemplateCredentials { access:String, secret:String }
+impl Drop for TemplateCredentials {
+    fn drop(&mut self){use zeroize::Zeroize; self.access.zeroize();self.secret.zeroize();}
+}
+#[tauri::command] fn template_credentials(window:WebviewWindow,s:State<'_,AppState>,id:String)->Answer<TemplateCredentials>{
+    if window.label()!="main"{return Err("仅能在上传模板编辑器中读取密钥。".into());}
+    let state=s.preferences.lock().map_err(|_|"设置暂不可用")?;
+    let prefs=state.as_ref().map_err(Clone::clone)?;
+    let row=prefs.templates.iter().find(|t|t.template_id==id).ok_or("找不到该上传模板。")?;
+    Ok(TemplateCredentials{access:row.profile.access.clone(),secret:row.profile.secret.clone()})
+}
 #[tauri::command] fn save_template(s:State<'_,AppState>,draft:settings::TemplateInput)->Answer<View>{mutate(&s,|p|p.save_template_input(draft))}
 #[tauri::command] fn select_template(s:State<'_,AppState>,value:String)->Answer<View>{mutate(&s,|p|p.select_template(&value))}
 #[tauri::command] fn reorder_templates(s:State<'_,AppState>,ordered_ids:Vec<String>,confirm_default:bool)->Answer<View>{
@@ -224,10 +422,8 @@ fn mutate<F:FnOnce(&mut settings::Settings)->Answer<()>>(s:&AppState, f:F)->Answ
 #[tauri::command] fn set_close(s:State<'_,AppState>,value:settings::CloseBehavior)->Answer<View>{mutate(&s,|p|p.set_close_behavior(value))}
 #[tauri::command] fn set_theme(s:State<'_,AppState>,value:settings::Theme)->Answer<View>{mutate(&s,|p|p.set_theme(value))}
 #[tauri::command] fn set_startup(s:State<'_,AppState>,value:bool)->Answer<View>{settings::set_startup(value)?;state_view(&s)}
-#[tauri::command] fn fit_window(window:WebviewWindow,s:State<'_,AppState>,settings:bool,home_height:u32)->Answer<()> {
-    let dims=(settings,home_height.clamp(145,4096));
-    s.runtime.lock().map_err(|_|"窗口暂不可用")?.dimensions=dims;
-    fit(&window,dims)
+#[tauri::command] fn fit_window(window:WebviewWindow,app:AppHandle,settings:bool,home_height:u32,expanded:bool,reduce_motion:bool)->Answer<()> {
+    queue_fit(&app,&window,Some(FitRequest{settings,height:home_height,expanded,reduce_motion}),false)
 }
 #[tauri::command] fn minimize_window(window:WebviewWindow)->Answer<()>{window.minimize().map_err(|_|"无法最小化窗口".into())}
 #[derive(serde::Serialize)]
@@ -505,7 +701,7 @@ fn make_window(app:&AppHandle)->tauri::Result<WebviewWindow>{
                 .and_then(|p|p.as_ref().ok().map(|p|p.always_on_top)).unwrap_or(false);
             qa_restore_trace("window-builder-enter");
             let window=WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()))
-                .title("MinioDropLink").always_on_top(always_on_top).inner_size(430.0,165.0).resizable(false).maximizable(false)
+                .title("MinioDropLink").always_on_top(always_on_top).inner_size(f64::from(COMPACT_DIP),165.0).resizable(false).maximizable(false)
                 .transparent(true).background_color(tauri::window::Color(0,0,0,0)).decorations(false).shadow(false).center().visible(false)
                 .on_navigation(|url|match (url.scheme(),url.host_str(),url.port()){
                     ("tauri",Some("localhost"),_)|("http"|"https",Some("tauri.localhost"),_)=>true,
@@ -536,14 +732,16 @@ fn make_window(app:&AppHandle)->tauri::Result<WebviewWindow>{
                     }
                     WindowEvent::Resized(_)=>outline.schedule(&a,&view),
                     WindowEvent::ScaleFactorChanged{..}=>{
-                        let w=view.clone();let d=s.runtime.lock().ok().map(|r|r.dimensions);
-                        let app=a.clone();let outline=outline.clone();
-                        let _=a.run_on_main_thread(move||{
-                            if let Some(d)=d{let _=fit(&w,d);}
-                            outline.schedule(&app,&w);
-                        });
+                        let _=queue_fit(&a,&view,None,true);
+                        outline.schedule(&a,&view);
                     }
-                    WindowEvent::Focused(true)=>{let shaped=view.hwnd().ok().is_some_and(|h|outline.refresh(h.0 as HWND));let effect=glass_effect(&view,shaped);if let Ok(mut r)=s.runtime.lock(){if effect!=r.glass{r.glass=effect;let _=view.emit("mdl://glass",effect);}}}
+                    WindowEvent::Focused(true)=>{
+                        let deferred=s.runtime.lock().ok().is_some_and(|r|r.fit.deferred);
+                        if deferred{let _=queue_fit(&a,&view,None,true);}
+                        let shaped=view.hwnd().ok().is_some_and(|h|outline.refresh(h.0 as HWND));
+                        let effect=glass_effect(&view,shaped);
+                        if let Ok(mut r)=s.runtime.lock(){if effect!=r.glass{r.glass=effect;let _=view.emit("mdl://glass",effect);}}
+                    }
                     _=>{}
                 }
             });
@@ -596,7 +794,7 @@ pub fn run(){
     let explorer_listener=explorer_ipc::start().ok();
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_explorer_default,reorder_templates,delete_template,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,copy_contact_email,open_project,open_updates,pick_files,queue_state,stop_queue,history_recent,history_list,history_copy,history_source,history_reveal_source,history_check,check_link,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
+        .invoke_handler(tauri::generate_handler![bootstrap,template_credentials,save_template,select_template,set_explorer_default,reorder_templates,delete_template,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,copy_contact_email,open_project,open_updates,pick_files,queue_state,stop_queue,history_recent,history_list,history_copy,history_source,history_reveal_source,history_check,check_link,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
         .setup(move |app|{
             let exe=std::env::current_exe()?;
             let sidecar=exe.with_file_name("mc.exe");
@@ -617,7 +815,7 @@ pub fn run(){
                 });
             engine.sweep_stale_sessions();
             app.manage(AppState{preferences:Mutex::new(settings::Settings::load()),engine,
-                restore_lock:Mutex::new(()),runtime:Mutex::new(Runtime{glass:false,dimensions:(false,165)}),
+                restore_lock:Mutex::new(()),runtime:Mutex::new(Runtime{glass:false,fit:FitControl::default()}),
                 history,history_root:state_path,explorer_notices:Mutex::new(VecDeque::new()),explorer_waiting:AtomicUsize::new(0)});
             let handle=app.handle();
             let menu=Menu::with_items(handle,&[&MenuItem::with_id(handle,"quit","退出",true,None::<&str>)?])?;

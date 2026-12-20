@@ -7,7 +7,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {
+if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or
+    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP) {
     throw 'This installs and removes software, and must only run in a clean disposable GitHub Actions Windows account.'
 }
 Add-Type -AssemblyName System.Security
@@ -346,7 +347,7 @@ try {
         $runCommand = ''
         if ($startupEnabled) {
             $runCommand = $correctCommand
-            $null = New-Item -Path $runKey -Force
+            if (!(Test-Path -LiteralPath $runKey)) { $null = New-Item -Path $runKey }
             $null = New-ItemProperty -LiteralPath $runKey -PropertyType String -Name $appName -Value $runCommand -Force
         }
         Assert-Identity $runCommand "historic baseline; startup=$startupEnabled"
@@ -509,7 +510,7 @@ try {
     Assert-ExplorerRegistration
     Assert-OwnDesktopShortcut
     $ownedDeskHash = Hash $desktopShortcut
-    $null = New-Item -Path $runKey -Force
+    if (!(Test-Path -LiteralPath $runKey)) { $null = New-Item -Path $runKey }
     $null = New-ItemProperty -LiteralPath $runKey -PropertyType String -Name $appName -Value $correctCommand -Force
     $env:MINIODROPLINK_UPGRADE_QA = '1'
     try {
@@ -521,6 +522,11 @@ try {
     Assert-ExplorerRegistration
     Assert-OwnDesktopShortcut
     if ((Hash $desktopShortcut) -cne $ownedDeskHash) { throw 'Same-path overlay rewrote its unchanged desktop link.' }
+    Assert-OK $installer ($installFlags + '/MERGETASKS=!desktopicon')
+    Assert-Identity $correctCommand 'custom path with explicit desktop opt-out'
+    Assert-NoDesktopShortcut
+    Assert-OK $installer $desktopFlags
+    Assert-OwnDesktopShortcut
     Assert-OK (Current-TestUninstaller) $uninstallFlags
     Assert-NoDesktopShortcut
     Assert-NoExplorerRegistration
