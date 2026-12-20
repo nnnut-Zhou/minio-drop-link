@@ -841,6 +841,77 @@ function Click-NativeHistoryName($Bounds) {
     }
 }
 
+function Verify-HistoryNativePointer {
+    $null = Wait-NativeUI {
+        $r=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+        $dpi=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)
+        (Native-WidthMatches 232) -and $dpi -gt 0 -and $r.Height/($dpi/96.0) -ge 220
+    } 'rendered 232-DIP packaged Home fixture'
+    $app = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+    $scale=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0
+    if ($scale -le 0 -or $app.Height/$scale -lt 220 -or $app.Height/$scale -gt 258) {
+        throw 'Native folded fixture does not match the safety bounds of the reference capture.'
+    }
+    $p = $script:nativeQaWindow
+    $pidTest = $process.Id
+    Native-Frame '08-recent-five-collapsed-native'
+    # Map the already verified Windows fixture positions to its live DPI.
+    # Each input is additionally guarded by the exact owner HWND and actual hit target.
+    $copyX = [int]($app.Right-28*$scale)
+    $filenameX = [int]($app.Left+36*$scale)
+    $fileY = [int]($app.Bottom-69*$scale)
+    $beforeCopy=[MdlQaBackdrop]::ClipboardSequence()
+    $expect='https://download.example.invalid:9443/test-bucket/jobs/synthetic-9/QA-link-9.txt?X-Amz-Signature=fixture-only'
+    if (![MdlQaBackdrop]::ClickExact($p,$pidTest,$copyX,$fileY)) { throw 'Copy pointer was not sent into the owned app.' }
+    $null = Wait-NativeUI {
+        [MdlQaBackdrop]::ClipboardSequence() -ne $beforeCopy -and (Get-Clipboard -Raw) -ceq $expect
+    } 'native Copy returns the exact seeded link'
+    Start-Sleep -Milliseconds 180
+    if ([MdlQaBackdrop]::AppBounds($p) -ne $app) { throw 'Copy unexpectedly changed the native Home dimensions.' }
+    if (![MdlQaBackdrop]::ClickExact($p,$pidTest,$filenameX,$fileY)) { throw 'Filename pointer was not sent into the owned app.' }
+    Start-Sleep -Milliseconds 240
+    if ([MdlQaBackdrop]::AppBounds($p) -ne $app) { throw 'Clicking the filename unexpectedly expanded Home.' }
+
+    $expandX=[int]($app.Left+$app.Width/2)
+    $expandY=[int]($app.Bottom-33*$scale)
+    $open=[MdlQaBackdrop]::EnterAndSampleSize($p,$pidTest,(Join-Path $out 'motion-home-native-resize.csv'),(Join-Path $out '12-home-drawer-open'),$expandX,$expandY)
+    if ($open -lt 3) { throw 'Native pointer expansion did not sample three distinct HWND widths.' }
+    $null=Wait-NativeUI { Native-WidthMatches 430 } '430-DIP expanded native Home'
+    $expanded=[MdlQaBackdrop]::AppBounds($p)
+    if ($expanded.Height -lt $app.Height+100*$scale -or ![Windows.Forms.Screen]::FromHandle($p).WorkingArea.Contains($expanded)) {
+        throw 'Expanded native Home did not fit five records in the current monitor work area.'
+    }
+    Native-Frame '08-recent-five-native'
+
+    # Native pointer targets the middle of the broad LEFT zone, not the far-right history zone.
+    $collapseX=[int]($expanded.Left+$expanded.Width*.43)
+    $collapseY=[int]($expanded.Bottom-33*$scale)
+    $close=[MdlQaBackdrop]::EnterAndSampleSize($p,$pidTest,(Join-Path $out 'motion-home-native-close.csv'),(Join-Path $out '12-home-drawer-close'),$collapseX,$collapseY)
+    if ($close -lt 3) { throw 'Native pointer collapse did not sample three distinct HWND widths.' }
+    $null=Wait-NativeUI {
+        $r=[MdlQaBackdrop]::AppBounds($p)
+        [Math]::Abs($r.Width-$app.Width) -le 3 -and [Math]::Abs($r.Height-$app.Height) -le 3
+    } 'same app and original native dimensions after left-side collapse'
+    Native-Frame '08-recent-collapsed-after-pointer-native'
+
+    $reopen=[MdlQaBackdrop]::AppBounds($p)
+    if (![MdlQaBackdrop]::ClickExact($p,$pidTest,[int]($reopen.Left+$reopen.Width/2),[int]($reopen.Bottom-33*$scale))) { throw 'Native pointer could not reopen the footer.' }
+    $null=Wait-NativeUI { Native-WidthMatches 430 } 'reopened native Home'
+    Start-Sleep -Milliseconds 220
+    $expanded=[MdlQaBackdrop]::AppBounds($p)
+    $historyX=[int]($expanded.Right-39*$scale)
+    $historyY=[int]($expanded.Bottom-33*$scale)
+    if (![MdlQaBackdrop]::ClickExact($p,$pidTest,$historyX,$historyY)) { throw 'Right-end history pointer was not sent into the owned app.' }
+    $null=Wait-NativeUI {
+        $r=[MdlQaBackdrop]::AppBounds($p)
+        (Native-WidthMatches 430) -and ($r.Height -gt $expanded.Height+80*$scale)
+    } 'far-right button navigates from expanded Home to the taller full-history page'
+    Native-Frame '09-history-after-restart-native'
+    Write-Output ("PASS: exact-package HWND pointer copied the seeded link without expanding, filename click did not expand, " +
+        "opened and closed by the left zone ($open and $close real width samples), returned to original dimensions, " +
+        "and the separate far-right action opened the full-history page. Portably bundled binary was not built by this test.")
+}
+
 function Verify-NativeHistory {
     if (!$Desktop -or !$HistoryFixture) { return }
     # On this runner a second WebView process did not create a usable document
@@ -1344,6 +1415,9 @@ public sealed class MdlQaBackdrop : Form {
         } finally {if(image!=null)image.Dispose();}
     }
     public static int EnterAndSampleSize(IntPtr handle,int expectedProcess,string csvFile,string framePrefix) {
+        return EnterAndSampleSize(handle,expectedProcess,csvFile,framePrefix,-1,-1);
+    }
+    public static int EnterAndSampleSize(IntPtr handle,int expectedProcess,string csvFile,string framePrefix,int clickX,int clickY) {
         if(!HasExactForeground(handle,expectedProcess))return 0;
         var bounds=AppBounds(handle);
         if(bounds.IsEmpty)return 0;
@@ -1367,7 +1441,12 @@ public sealed class MdlQaBackdrop : Form {
             if(!HasExactForeground(handle,expectedProcess))return 0;
             long nextFrame=20;
             var watch=System.Diagnostics.Stopwatch.StartNew();
-            keybd_event(0x0d,0,0,UIntPtr.Zero);keybd_event(0x0d,0,2,UIntPtr.Zero);
+            if(clickX>=0 && clickY>=0) {
+                if(!ClickExact(handle,expectedProcess,clickX,clickY))return 0;
+                if(backdrop!=IntPtr.Zero)ParkOwnedPointer(handle,expectedProcess,backdrop,true);
+            } else {
+                keybd_event(0x0d,0,0,UIntPtr.Zero);keybd_event(0x0d,0,2,UIntPtr.Zero);
+            }
             do {
                 if(!HasExactForeground(handle,expectedProcess))return 0;
                 var r=AppBounds(handle);
@@ -1699,7 +1778,7 @@ try {
         if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
             throw 'History-only native capture could not foreground the exact app HWND.'
         }
-        try { Verify-NativeHistory } catch {
+        try { Verify-HistoryNativePointer } catch {
             $failure=$_
             try { Capture-VerifiedDesktop '09-history-diagnostic-native' } catch {}
             throw $failure

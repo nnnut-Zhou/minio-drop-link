@@ -2,7 +2,7 @@ name: Recheck packaged Windows history
 on:
   push:
     branches: ['feature/tauri-desktop-rework']
-    paths: ['.github/workflows/tauri-windows.yml']
+    paths: ['.github/workflows/tauri-windows.yml','scripts/capture-tauri-ui.ps1']
 permissions:
   contents: read
   actions: read
