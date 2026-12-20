@@ -2,6 +2,7 @@ import React,{useEffect,useId,useLayoutEffect,useRef,useState,useSyncExternalSto
 import {createPortal,flushSync} from 'react-dom';
 import {invoke} from '@tauri-apps/api/core';
 import './HistorySource.css';
+import HistoryDate,{localDateKey} from './HistoryDate.jsx';
 
 const readableDate=(seconds)=>Number.isFinite(seconds)?new Date(seconds*1000).toLocaleString():null;
 const checkLabels={available:'检查时可读',missing:'服务器未找到',unknown:'未能确认'};
@@ -66,46 +67,6 @@ function dayBounds(day){
   const first=new Date(year,month-1,date);
   if(first.getFullYear()!==year||first.getMonth()!==month-1||first.getDate()!==date)return {};
   return {from:Math.floor(first.getTime()/1000),to:Math.floor(new Date(year,month-1,date+1).getTime()/1000)};
-}
-
-function HistorySource({id}){
-  const [open,setOpen]=useState(false);
-  const [source,setSource]=useState({loading:true,path:null,error:false});
-  const [revealing,setRevealing]=useState(false);
-  const [message,setMessage]=useState('');
-  const epoch=React.useRef(0);
-  useEffect(()=>{
-    if(!open)return;
-    let current=true;
-    invoke('history_source',{id}).then(path=>{
-      if(current)setSource({loading:false,path:typeof path==='string'&&path?path:null,error:false});
-    }).catch(()=>{
-      if(current)setSource({loading:false,path:null,error:true});
-    });
-    return()=>{current=false;epoch.current+=1;};
-  },[id,open]);
-  async function reveal(){
-    if(revealing)return;
-    const attempt=epoch.current;
-    setRevealing(true);setMessage('');
-    try{await invoke('history_reveal_source',{id});}
-    catch{if(epoch.current===attempt)setMessage('无法打开源文件位置。文件可能已移动、删除，或所在磁盘不可用。');}
-    finally{if(epoch.current===attempt)setRevealing(false);}
-  }
-  return <details className="history-source" onToggle={event=>{
-    const next=event.currentTarget.open;
-    if(!next){epoch.current+=1;setSource({loading:true,path:null,error:false});setRevealing(false);setMessage('');}
-    setOpen(next);
-  }}>
-    <summary>源文件位置</summary>
-    {open&&<div className="history-source-content">
-      {source.loading?<div role="status">正在读取位置…</div>:source.error?<div role="status">无法读取源文件位置。</div>:source.path?<>
-        <bdi className="history-source-path" dir="ltr">{source.path}</bdi>
-        <button type="button" disabled={revealing} onClick={reveal}>在文件资源管理器中显示</button>
-      </>:<div role="status">这条记录没有保存源文件位置。</div>}
-      {message&&<div role="status">{message}</div>}
-    </div>}
-  </details>;
 }
 
 function HistoryFileName({item,hint}){
@@ -237,7 +198,7 @@ function HistoryRow({IconButton,item,compact,discloseSummary,summaryOpen,flash,r
     finally{setChecking(false);}
   }
   function openContext(event,keyboard=false){
-    if(event.target.closest('input,textarea,[contenteditable="true"],.history-source'))return;
+    if(event.target.closest('input,textarea,[contenteditable="true"]'))return;
     event.preventDefault();event.stopPropagation();
     hintMenuOwner=hint;clearHistoryHints();
     const row=event.currentTarget,name=row.querySelector('.history-file-name');
@@ -271,7 +232,7 @@ function HistoryRow({IconButton,item,compact,discloseSummary,summaryOpen,flash,r
     }}
     onPointerMove={e=>{
       if(!e.currentTarget.contains(e.target))return; // portal events bubble through React, not this DOM row
-      if(context||e.target.closest?.('.history-tools,.history-source,.history-feedback')){
+      if(context||e.target.closest?.('.history-tools,.history-feedback')){
         if(hintOwner===hint)clearHistoryHints();
         return;
       }
@@ -284,7 +245,6 @@ function HistoryRow({IconButton,item,compact,discloseSummary,summaryOpen,flash,r
         <div className="recent-motion-clip"><div className="recent-meta" data-home-natural="true">{metadata}</div></div>
       </div>:metadata}
       {!compact&&check&&<span>{checkLabels[check.status]||checkLabels.unknown} · {readableDate(check.checkedAt)}</span>}
-      {!compact&&<HistorySource id={item.id}/>}
       {inline&&<span className="history-feedback" role="status">{inline}</span>}
     </div>
     <div className="history-tools">
@@ -303,7 +263,7 @@ export function HistoryRows({IconButton,rows,flash,onRefresh,compact=false,discl
 }
 
 export function HistoryPage({Choice,IconButton,epoch,onRefresh,flash}){
-  const [day,setDay]=useState(''),[filter,setFilter]=useState(''),[page,setPage]=useState(0);
+  const [day,setDay]=useState(localDateKey),[filter,setFilter]=useState(''),[page,setPage]=useState(0);
   const [result,setResult]=useState(DEFAULT),[loadError,setLoadError]=useState(''),[busy,setBusy]=useState(true);
   const [,updateClock]=useState(0);
   useEffect(()=>{
@@ -323,7 +283,7 @@ export function HistoryPage({Choice,IconButton,epoch,onRefresh,flash}){
   const pages=Math.max(1,Math.ceil(result.total/result.pageSize));
   return <div className="history-page">
     <div className="history-filters">
-      <label>日期<input type="date" value={day} onChange={e=>{setDay(e.target.value);setPage(0);}}/></label>
+      <HistoryDate value={day} onChange={v=>{setDay(v);setPage(0);}}/>
       <div className="history-template"><span>模板</span><Choice label="筛选历史模板" value={filter} options={filters} change={v=>{setFilter(v);setPage(0);}}/></div>
     </div>
     {loadError?<p role="alert" className="error">{loadError}</p>:!busy&&!result.records.length?(

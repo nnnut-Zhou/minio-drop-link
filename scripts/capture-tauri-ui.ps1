@@ -655,39 +655,6 @@ function Verify-NativePin {
     Write-Output 'PASS: actual titlebar clicks toggle real Win32 topmost both ways, with saved preferences checked between clicks.'
 }
 
-function Find-NativeHistorySource([string]$FileName,[string]$Label) {
-    $element = Find-NativeUI $FileName $null
-    $walker = [Windows.Automation.TreeWalker]::RawViewWalker
-    # Match the disclosure inside the named row, never the first repeated label
-    # in the list. Different WebView2 builds may insert extra intermediate panes.
-    for ($depth=0; $element -and $depth -lt 9; $depth++) {
-        if ($element.Current.ControlType -eq [Windows.Automation.ControlType]::List) { return $null }
-        $disclosure = Find-NativeUI $Label $null -Focusable -within $element
-        if ($disclosure) {
-            $other = if ($FileName -ceq 'QA-link-9.txt') { 'QA-link-8.txt' } else { 'QA-link-9.txt' }
-            if (Find-NativeUI $other $null -within $element) { return $null }
-            return [pscustomobject]@{Row=$element; Disclosure=$disclosure}
-        }
-        $element = $walker.GetParent($element)
-    }
-    return $null
-}
-function Activate-NativeHistoryControl($element,[string]$Description) {
-    Optional-ScrollNative $element
-    $element.SetFocus()
-    $null = Wait-NativeUI { Is-NativeFocus $element } "$Description has focus"
-    Click-ExactNativeControl $element $Description
-}
-function Native-HistoryPathVisible($row,[string]$Path) {
-    $element = Find-NativeUI $Path $null -within $row
-    if ($element) { return (Is-NativeVisibleRect $element) }
-    # MSAA/UIA may expose wrapped inline text through the containing text range.
-    $pattern = $null
-    if ($row.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$pattern)) {
-        return $pattern.DocumentRange.GetText(4096).Replace("`r","").Replace("`n","").Contains($Path)
-    }
-    return $false
-}
 function Release-QATestCom($object) {
     if ($null -ne $object -and [Runtime.InteropServices.Marshal]::IsComObject($object)) {
         $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($object)
@@ -735,12 +702,32 @@ function Observe-QANativeExplorerSelection([string]$Directory,[string]$ExpectedF
     } finally { Release-QATestCom $shell }
     return $false
 }
+function Verify-NativeHistoryDate {
+    $triggerLabel=Native-Label @(0x7b5b,0x9009,0x5386,0x53f2,0x65e5,0x671f)
+    $previous=Native-Label @(0x4e0a,0x4e2a,0x6708)
+    $next=Native-Label @(0x4e0b,0x4e2a,0x6708)
+    $today=Native-Label @(0x4eca,0x5929)
+    $clear=Native-Label @(0x6e05,0x9664)
+    $defaultLabel=$triggerLabel + ([char]0xff1a) + (Get-Date).ToString('yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)
+    $trigger=Wait-NativeUI { Find-NativeUI $defaultLabel ([Windows.Automation.ControlType]::Button) -Focusable } 'History calendar trigger'
+    Click-ExactNativeControl $trigger 'open packaged History calendar'
+    $null=Wait-NativeUI { Is-NativeVisibleRect (Find-NativeUI $today ([Windows.Automation.ControlType]::Button)) } 'visible custom calendar footer'
+    $prevButton=Wait-NativeUI { Find-NativeUI $previous ([Windows.Automation.ControlType]::Button) -Focusable } 'previous month calendar control'
+    Click-ExactNativeControl $prevButton 'previous month in packaged calendar'
+    $nextButton=Wait-NativeUI { Find-NativeUI $next ([Windows.Automation.ControlType]::Button) -Focusable } 'next month calendar control'
+    Click-ExactNativeControl $nextButton 'next month in packaged calendar'
+    Native-Frame '09-history-calendar-native'
+    Send-NativeKey '{ESC}'
+    $null=Wait-NativeUI { !(Find-NativeUI $today ([Windows.Automation.ControlType]::Button)) -and (Is-NativeFocus (Find-NativeUI $defaultLabel ([Windows.Automation.ControlType]::Button))) } 'Escape dismisses calendar and restores History date trigger'
+    Click-ExactNativeControl $trigger 'reopen History calendar to clear the default local date'
+    $clearButton=Wait-NativeUI { Find-NativeUI $clear ([Windows.Automation.ControlType]::Button) -Focusable } 'clear the selected local date'
+    Click-ExactNativeControl $clearButton 'show encrypted records from all dates'
+    $null=Wait-NativeUI { !(Find-NativeUI $today ([Windows.Automation.ControlType]::Button)) -and (Is-NativeFocus (Find-NativeUI $triggerLabel ([Windows.Automation.ControlType]::Button))) } 'clear selects all dates and restores focus'
+    Write-Output 'PASS: native History defaults to the local date, renders the themed calendar and clears to all dates without resetting.'
+}
+
 function Verify-NativeHistorySource {
     $sourceLabel=Native-Label @(0x6e90,0x6587,0x4ef6,0x4f4d,0x7f6e)
-    $revealLabel=Native-Label @(0x5728,0x6587,0x4ef6,0x8d44,0x6e90,0x7ba1,0x7406,0x5668,0x4e2d,0x663e,0x793a)
-    $noSource=Native-Label @(0x8fd9,0x6761,0x8bb0,0x5f55,0x6ca1,0x6709,0x4fdd,0x5b58,0x6e90,0x6587,0x4ef6,0x4f4d,0x7f6e,0x3002)
-    $moved=Native-Label @(0x65e0,0x6cd5,0x6253,0x5f00,0x6e90,0x6587,0x4ef6,0x4f4d,0x7f6e,0x3002,0x6587,0x4ef6,0x53ef,0x80fd,0x5df2,0x79fb,0x52a8,0x3001,0x5220,0x9664,0xff0c,0x6216,0x6240,0x5728,0x78c1,0x76d8,0x4e0d,0x53ef,0x7528,0x3002)
-    $movedNative=Native-Label @(0x539f,0x6587,0x4ef6,0x53ef,0x80fd,0x5df2,0x79fb,0x52a8,0x3001,0x5220,0x9664,0xff0c,0x6216,0x5f53,0x524d,0x4e0d,0x53ef,0x8bbf,0x95ee,0x3002)
     $fixture=Join-Path $temporaryRoot 'mdl-history-appdata-v1'
     $directory=Join-Path $fixture (Native-Label @(0x793a,0x4f8b,0x20,0x6e90,0x6587,0x4ef6))
     $validPath=Join-Path $directory 'QA-link-9.txt'
@@ -753,56 +740,16 @@ function Verify-NativeHistorySource {
     if (!(Test-Path -LiteralPath $validPath -PathType Leaf) -or (Test-Path -LiteralPath $missingPath)) {
         throw 'The source fixture did not seed the expected existing and removed files.'
     }
-    $old=Wait-NativeUI { Find-NativeHistorySource 'QA-link-7.txt' $sourceLabel } 'legacy history source disclosure'
-    Activate-NativeHistoryControl $old.Disclosure 'legacy source disclosure'
-    $null=Wait-NativeUI {
-        $row=(Find-NativeHistorySource 'QA-link-7.txt' $sourceLabel).Row
-        Is-NativeVisibleRect (Find-NativeUI $noSource $null -within $row)
-    } 'older record states that no path was saved'
-    $old=Find-NativeHistorySource 'QA-link-7.txt' $sourceLabel
-    if (Find-NativeUI $revealLabel ([Windows.Automation.ControlType]::Button) -within $old.Row) {
-        throw 'A record without a source must not offer an Explorer action.'
+    if (Find-NativeUI $sourceLabel $null) {
+        throw 'The former inline source location disclosure was still present.'
     }
-    Activate-NativeHistoryControl $old.Disclosure 'collapse legacy source'
-
-    $gone=Wait-NativeUI { Find-NativeHistorySource 'QA-link-8.txt' $sourceLabel } 'removed-file source disclosure'
-    Activate-NativeHistoryControl $gone.Disclosure 'removed-file source disclosure'
-    $goneButton=Wait-NativeUI {
-        $row=(Find-NativeHistorySource 'QA-link-8.txt' $sourceLabel).Row
-        if (Native-HistoryPathVisible $row $missingPath) { Find-NativeUI $revealLabel ([Windows.Automation.ControlType]::Button) -within $row }
-    } 'the remembered missing path is displayed beside its Explorer action'
-    Activate-NativeHistoryControl $goneButton 'removed-file Explorer action'
-    $null=Wait-NativeUI {
-        $row=(Find-NativeHistorySource 'QA-link-8.txt' $sourceLabel).Row
-        (Is-NativeVisibleRect (Find-NativeUI $moved $null -within $row)) -or
-        (Is-NativeVisibleRect (Find-NativeUI $movedNative $null -within $row))
-    } 'removed source receives a visible moved/deleted status'
-    Native-Frame '09-history-source-removed-native'
-    $gone=Find-NativeHistorySource 'QA-link-8.txt' $sourceLabel
-    Activate-NativeHistoryControl $gone.Disclosure 'collapse removed-file source'
-
-    $current=Wait-NativeUI { Find-NativeHistorySource 'QA-link-9.txt' $sourceLabel } 'existing source disclosure'
-    Activate-NativeHistoryControl $current.Disclosure 'existing source disclosure'
-    $reveal=Wait-NativeUI {
-        $row=(Find-NativeHistorySource 'QA-link-9.txt' $sourceLabel).Row
-        if (Native-HistoryPathVisible $row $validPath) { Find-NativeUI $revealLabel ([Windows.Automation.ControlType]::Button) -within $row }
-    } 'original Unicode-and-space source path and its Explorer action'
-    Native-Frame '09-history-source-present-native'
-    Activate-NativeHistoryControl $reveal 'existing-file Explorer action'
-    if (Observe-QANativeExplorerSelection $directory $validPath) {
-        Write-Output 'PASS: actual local Explorer selected the single exact synthetic file with a Unicode-and-space parent.'
-    } else {
-        Write-Output 'LIMIT: the runner did not make the exact synthetic Explorer selection observable; do not count an open request as selected-file proof.'
-    }
-    if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
-        throw 'Could not restore foreground to the exact QA app after the optional Explorer observation.'
-    }
-    # Close the ordinary details pane before measuring path-only tooltip text.
-    $current=Wait-NativeUI { Find-NativeHistorySource 'QA-link-9.txt' $sourceLabel } 'existing source disclosure after returning to the app'
-    Activate-NativeHistoryControl $current.Disclosure 'collapse ordinary source details'
+    $oldRow=Wait-NativeUI { Find-NativeHistoryNameBounds 'QA-link-7.txt' } 'visible legacy filename'
+    Verify-NativeHistoryContext $oldRow $false '09-history-context-legacy-native'
     $missingRow=Wait-NativeUI { Find-NativeHistoryNameBounds 'QA-link-8.txt' } 'visible filename for the known removed source'
     Verify-NativeHistoryContext $missingRow $true '09-history-context-missing-reveal-native' $missingPath -SelectMissingFixture
-    Write-Output 'PASS: packaged history shows the exact original Unicode path, a legacy record has no Explorer action, and the removed source returns its distinct status from both details and context routes. No source fixture was modified by the capture script.'
+    $current=Wait-NativeUI { Find-NativeHistoryNameBounds 'QA-link-9.txt' } 'visible filename for the existing source'
+    Verify-NativeHistoryContext $current $true '09-history-context-present-native' $validPath -SelectPresentFixture
+    Write-Output 'PASS: Full History has no inline source disclosure. Context fallback, missing-file status and the exact source path remain available.'
 }
 
 function Test-NativeHistoryRect($Rect,$App) {
@@ -893,7 +840,7 @@ function Test-NativeSourceTooltip([string]$SyntheticPath) {
     # versions flatten role=tooltip into a Text node.
     return ($SyntheticPath -and (Is-NativeVisibleRect (Find-NativeUI $SyntheticPath $null)))
 }
-function Verify-NativeHistoryContext($Bounds,[bool]$CanReveal,[string]$Frame,[string]$TooltipPath='', [switch]$SelectMissingFixture) {
+function Verify-NativeHistoryContext($Bounds,[bool]$CanReveal,[string]$Frame,[string]$TooltipPath='', [switch]$SelectMissingFixture,[switch]$SelectPresentFixture) {
     $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     if (!(Test-NativeHistoryRect $Bounds $app) -or ![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
         throw 'The synthetic history row is not in the exact owned foreground.'
@@ -940,6 +887,18 @@ function Verify-NativeHistoryContext($Bounds,[bool]$CanReveal,[string]$Frame,[st
         Click-ExactNativeControl $item 'reveal only the known missing synthetic source'
         $message=Native-Label @(0x65e0,0x6cd5,0x6253,0x5f00,0x6e90,0x6587,0x4ef6,0x4f4d,0x7f6e,0xff0c,0x539f,0x6587,0x4ef6,0x53ef,0x80fd,0x5df2,0x79fb,0x52a8,0x6216,0x5220,0x9664,0x3002)
         $null=Wait-NativeUI { !(Find-NativeUI $text $null) -and (Is-NativeVisibleRect (Find-NativeUI $message $null)) } 'context Reveal closed the menu and reached the missing-source status in the app'
+    } elseif($SelectPresentFixture){
+        Click-ExactNativeControl $item 'reveal only the known existing synthetic source'
+        $directory=[IO.Path]::GetDirectoryName($TooltipPath)
+        if (Observe-QANativeExplorerSelection $directory $TooltipPath) {
+            Write-Output 'PASS: actual local Explorer selected the single exact synthetic file with a Unicode-and-space parent.'
+        } else {
+            Write-Output 'LIMIT: the runner did not make the exact synthetic Explorer selection observable.'
+        }
+        if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
+            throw 'Could not restore foreground to the exact QA app after Explorer.'
+        }
+        $null=Wait-NativeUI { !(Find-NativeUI $text $null) } 'existing source action closes the context menu'
     } else {
         Send-NativeKey '{ESC}'
         $null=Wait-NativeUI { !(Find-NativeUI $text $null) } 'Escape closes only the history row context menu'
@@ -1351,6 +1310,7 @@ function Verify-NativeHistory {
     $button = Wait-NativeUI { Find-NativeUI $label ([Windows.Automation.ControlType]::Button) -Focusable } 'full history action on expanded Home'
     Optional-ScrollNative $button
     Click-ExactNativeControl $button 'full history action on expanded Home'
+    Verify-NativeHistoryDate
     $null = Wait-NativeUI { Find-NativeUI 'QA-link-1.txt' $null } 'older entry from the encrypted history after a new app process'
     Native-Frame '09-history-after-restart-native'
     Assert-NativeBrandEdge '09-history-after-restart-native'
