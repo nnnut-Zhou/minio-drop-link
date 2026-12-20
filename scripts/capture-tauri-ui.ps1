@@ -797,7 +797,12 @@ function Verify-NativeHistorySource {
     if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
         throw 'Could not restore foreground to the exact QA app after the optional Explorer observation.'
     }
-    Write-Output 'PASS: packaged history shows the exact original Unicode path, a legacy record has no Explorer action, and a removed file yields a visible error. No source fixture was modified by the capture script.'
+    # Close the ordinary details pane before measuring path-only tooltip text.
+    $current=Wait-NativeUI { Find-NativeHistorySource 'QA-link-9.txt' $sourceLabel } 'existing source disclosure after returning to the app'
+    Activate-NativeHistoryControl $current.Disclosure 'collapse ordinary source details'
+    $missingRow=Wait-NativeUI { Find-NativeHistoryNameBounds 'QA-link-8.txt' } 'visible filename for the known removed source'
+    Verify-NativeHistoryContext $missingRow $true '09-history-context-missing-reveal-native' $missingPath -SelectMissingFixture
+    Write-Output 'PASS: packaged history shows the exact original Unicode path, a legacy record has no Explorer action, and the removed source returns its distinct status from both details and context routes. No source fixture was modified by the capture script.'
 }
 
 function Test-NativeHistoryRect($Rect,$App) {
@@ -882,13 +887,36 @@ function Click-NativeHistoryName($Bounds) {
         throw 'No filename click was sent outside the owned window.'
     }
 }
-function Verify-NativeHistoryContext($Bounds,[bool]$CanReveal,[string]$Frame) {
+function Test-NativeSourceTooltip([string]$SyntheticPath) {
+    # In the chosen test states no source disclosure is open; exact visible
+    # path text can only belong to its app-owned tooltip. Some WebView2
+    # versions flatten role=tooltip into a Text node.
+    return ($SyntheticPath -and (Is-NativeVisibleRect (Find-NativeUI $SyntheticPath $null)))
+}
+function Verify-NativeHistoryContext($Bounds,[bool]$CanReveal,[string]$Frame,[string]$TooltipPath='', [switch]$SelectMissingFixture) {
     $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     if (!(Test-NativeHistoryRect $Bounds $app) -or ![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
         throw 'The synthetic history row is not in the exact owned foreground.'
     }
     $x=[int]($Bounds.Left+[Math]::Min(16,$Bounds.Width/2))
     $y=[int]($Bounds.Top+$Bounds.Height/2)
+    $hintObserved=$false
+    if($TooltipPath){
+        if(![MdlQaBackdrop]::MoveExact($script:nativeQaWindow,$process.Id,$x,$y)){
+            throw 'Could not hover the intended synthetic history row within its owned window.'
+        }
+        try {
+            $null=Wait-NativeUI { Test-NativeSourceTooltip $TooltipPath } 'the exact synthetic source tooltip after a native pointer move' 14
+            $hintObserved=$true
+        } catch {
+            Write-Host 'LIMIT: WebView2 UIA did not expose this exact synthetic tooltip before opening the menu. The pre-open frame is visual evidence for review only.'
+        }
+        # Deliberately do not park the pointer: a normal native capture parks
+        # it outside and would dismiss exactly the tooltip being measured.
+        if(![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,$process.Id,(Join-Path $out "$Frame-tooltip-before.png"),$false)){
+            Write-Host ('LIMIT: the hover frame could not be captured with native foreground ownership: ' + [MdlQaBackdrop]::CaptureFailure())
+        }
+    }
     if (![MdlQaBackdrop]::RightClickExact($script:nativeQaWindow,$process.Id,$x,$y)) {
         throw 'Could not right-click the exact synthetic history row.'
     }
@@ -900,11 +928,29 @@ function Verify-NativeHistoryContext($Bounds,[bool]$CanReveal,[string]$Frame) {
     if (!(Test-NativeHistoryRect $item.Current.BoundingRectangle $app)){
         throw 'The source context action crossed the native window bounds.'
     }
-    Native-Frame $Frame
-    Send-NativeKey '{ESC}'
-    $null=Wait-NativeUI { !(Find-NativeUI $text $null) } 'Escape closes only the history row context menu'
+    if($TooltipPath -and (Test-NativeSourceTooltip $TooltipPath)){throw 'A history source tooltip remained visible under its open context menu.'}
+    if($TooltipPath){
+        if(![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,$process.Id,(Join-Path $out "$Frame.png"),$false)){
+            Write-Host ('LIMIT: the menu frame could not be captured without moving the pointer: ' + [MdlQaBackdrop]::CaptureFailure())
+        }
+    } else {
+        Native-Frame $Frame
+    }
+    if($SelectMissingFixture){
+        Click-ExactNativeControl $item 'reveal only the known missing synthetic source'
+        $message=Native-Label @(0x65e0,0x6cd5,0x6253,0x5f00,0x6e90,0x6587,0x4ef6,0x4f4d,0x7f6e,0xff0c,0x539f,0x6587,0x4ef6,0x53ef,0x80fd,0x5df2,0x79fb,0x52a8,0x6216,0x5220,0x9664,0x3002)
+        $null=Wait-NativeUI { !(Find-NativeUI $text $null) -and (Is-NativeVisibleRect (Find-NativeUI $message $null)) } 'context Reveal closed the menu and reached the missing-source status in the app'
+    } else {
+        Send-NativeKey '{ESC}'
+        $null=Wait-NativeUI { !(Find-NativeUI $text $null) } 'Escape closes only the history row context menu'
+    }
+    if($TooltipPath){
+        Start-Sleep -Milliseconds 350  # Longer than the normal hover delay; pointer has not moved.
+        if(Test-NativeSourceTooltip $TooltipPath){throw 'Restoring history focus after the context menu reopened the source tooltip without new hover.'}
+        Native-Frame "$Frame-after-dismissal"
+        if($hintObserved){Write-Output 'PASS: an observed native source tooltip disappeared under the context menu and stayed closed after dismissal without new hover.'}
+    }
 }
-
 function Get-NativeHomeRailOffsets {
     $outcome=@{}
     $p=$script:nativeQaWindow
@@ -1182,7 +1228,9 @@ function Verify-NativeHistory {
     $folded = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     Native-Frame '08-recent-five-collapsed-native'
     Assert-NativeBrandEdge '08-recent-five-collapsed-native'
-    Verify-NativeHistoryContext $nameBounds $true '08-history-context-compact-native'
+    $historyFixture=Join-Path $temporaryRoot 'mdl-history-appdata-v1'
+    $historySourceDir=Join-Path $historyFixture (Native-Label @(0x793a,0x4f8b,0x20,0x6e90,0x6587,0x4ef6))
+    Verify-NativeHistoryContext $nameBounds $true '08-history-context-compact-native' (Join-Path $historySourceDir 'QA-link-9.txt')
     $foldedRail=Get-NativeHomeRailOffsets
 
     Click-NativeHistoryName $pair.NameBounds
@@ -1928,11 +1976,15 @@ public sealed class MdlQaBackdrop : Form {
         mouse_event(0x0004,0,0,0,UIntPtr.Zero);
         return true;
     }
-    public static bool RightClickExact(IntPtr handle,int expectedProcess,int x,int y) {
+    public static bool MoveExact(IntPtr handle,int expectedProcess,int x,int y) {
         var p=new POINT { x=x, y=y };
-        if(!HasExactForeground(handle,expectedProcess) || !AppBounds(handle).Contains(x,y) || !SetCursorPos(x,y))return false;
+        if(!HasExactForeground(handle,expectedProcess) || !AppBounds(handle).Contains(x,y))return false;
         var child=WindowFromPoint(p);
-        if(child==IntPtr.Zero || GetAncestor(child,2)!=handle || !HasExactForeground(handle,expectedProcess))return false;
+        if(child==IntPtr.Zero || GetAncestor(child,2)!=handle || !SetCursorPos(x,y))return false;
+        return HasExactForeground(handle,expectedProcess) && TopWindowAt(x,y)==handle;
+    }
+    public static bool RightClickExact(IntPtr handle,int expectedProcess,int x,int y) {
+        if(!MoveExact(handle,expectedProcess,x,y))return false;
         mouse_event(0x0008,0,0,0,UIntPtr.Zero);
         mouse_event(0x0010,0,0,0,UIntPtr.Zero);
         return true;
@@ -2171,6 +2223,9 @@ public sealed class MdlQaBackdrop : Form {
         }
     }
     public static bool WriteWindow(IntPtr handle,int expectedProcess,string file) {
+        return WriteWindow(handle,expectedProcess,file,true);
+    }
+    public static bool WriteWindow(IntPtr handle,int expectedProcess,string file,bool parkPointer) {
         captureFailure="synthetic-backdrop-unavailable";
         if(instance==null || !Ready.WaitOne(0) || instance.IsDisposed) return false;
         IntPtr backdrop;
@@ -2178,7 +2233,7 @@ public sealed class MdlQaBackdrop : Form {
         catch(InvalidOperationException) { return false; }
         captureFailure="expected-pid-not-foreground";
         if(!FocusExact(handle,expectedProcess)) return false;
-        bool parked=ParkOwnedPointer(handle,expectedProcess,backdrop,false);
+        bool parked=parkPointer&&ParkOwnedPointer(handle,expectedProcess,backdrop,false);
         // Tray restore can trigger an asynchronous 232->430 DIP animation.
         // Do not cache its old origin/extent before the compositor settles.
         Thread.Sleep(230);

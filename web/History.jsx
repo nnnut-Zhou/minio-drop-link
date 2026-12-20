@@ -1,11 +1,62 @@
-import React,{useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
-import {createPortal} from 'react-dom';
+import React,{useEffect,useId,useLayoutEffect,useRef,useState,useSyncExternalStore} from 'react';
+import {createPortal,flushSync} from 'react-dom';
 import {invoke} from '@tauri-apps/api/core';
 import './HistorySource.css';
 
 const readableDate=(seconds)=>Number.isFinite(seconds)?new Date(seconds*1000).toLocaleString():null;
 const checkLabels={available:'检查时可读',missing:'服务器未找到',unknown:'未能确认'};
 const DEFAULT={records:[],templates:[],total:0,page:0,pageSize:50};
+// One owner for all rendered history lists. Input selects a tooltip; window
+// activation or programmatically restoring a previously focused row does not.
+let hintOwner=null,heldFocus=null,lastPointer=null,hintMenuOwner=null;
+const hintListeners=new Set();
+function setHistoryHint(owner){
+  if(owner===hintOwner)return;
+  hintOwner=owner;
+  for(const notify of hintListeners)notify();
+}
+function clearHistoryHints(){setHistoryHint(null);}
+function suspendHistoryHints(){
+  heldFocus=document.activeElement;
+  clearHistoryHints();
+}
+function watchHistoryHints(notify){
+  if(!hintListeners.size){
+    window.addEventListener('blur',suspendHistoryHints);
+    window.addEventListener('scroll',clearHistoryHints,true);
+    document.addEventListener('visibilitychange',visibilityChanged);
+    document.addEventListener('pointerdown',rememberPointerDown,true);
+    document.addEventListener('keydown',releaseHintFocus,true);
+  }
+  hintListeners.add(notify);
+  return()=>{
+    hintListeners.delete(notify);
+    if(hintListeners.size)return;
+    window.removeEventListener('blur',suspendHistoryHints);
+    window.removeEventListener('scroll',clearHistoryHints,true);
+    document.removeEventListener('visibilitychange',visibilityChanged);
+    document.removeEventListener('pointerdown',rememberPointerDown,true);
+    document.removeEventListener('keydown',releaseHintFocus,true);
+    hintOwner=null;heldFocus=null;lastPointer=null;hintMenuOwner=null;
+  };
+}
+function visibilityChanged(){if(document.hidden)suspendHistoryHints();}
+function pointerPosition(event){return [event.screenX,event.screenY];}
+function rememberPointerDown(event){lastPointer=pointerPosition(event);clearHistoryHints();}
+function releaseHintFocus(event){if(event.key==='Tab')heldFocus=null;}
+function showHistoryPointer(owner,event){
+  if(event.pointerType==='touch'||document.hidden)return;
+  // WebView2 sometimes re-delivers a stationary pointer one pixel away
+  // after a menu or foreground change. Wait for purposeful displacement.
+  const at=pointerPosition(event),changed=!lastPointer||Math.hypot(at[0]-lastPointer[0],at[1]-lastPointer[1])>=4;
+  if(!changed)return;
+  lastPointer=at;
+  if(!hintMenuOwner)setHistoryHint(owner);
+}
+function restoreHistoryFocus(node){
+  heldFocus=node;clearHistoryHints();
+  node?.focus({preventScroll:true});
+}
 
 function dayBounds(day){
   if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return {};
@@ -55,15 +106,11 @@ function HistorySource({id}){
   </details>;
 }
 
-function HistoryFileName({item,hovered,blocked}){
+function HistoryFileName({item,hint}){
   const element=useRef(null),bubble=useRef(null),lastPath=useRef(null);
-  const [focused,setFocused]=useState(false),[dismissed,setDismissed]=useState(false);
   const [path,setPath]=useState(null),[position,setPosition]=useState(null);
-  const id=useId();
-  const active=(hovered||focused)&&!dismissed&&!blocked;
-  useEffect(()=>{
-    if(!hovered&&!focused)setDismissed(false);
-  },[hovered,focused]);
+  const active=useSyncExternalStore(watchHistoryHints,()=>hintOwner===hint);
+  useEffect(()=>()=>{if(hintOwner===hint)clearHistoryHints();},[hint]);
   useEffect(()=>{
     if(!active){setPath(null);setPosition(null);return;}
     let current=true;
@@ -75,11 +122,9 @@ function HistoryFileName({item,hovered,blocked}){
         lastPath.current={id:item.id,value:localPath};setPath(localPath);
       }).catch(()=>{});
     };
-    const timer=window.setTimeout(show,focused?0:190);
-    const dismiss=()=>setDismissed(true);
-    window.addEventListener('blur',dismiss);
-    return()=>{current=false;clearTimeout(timer);window.removeEventListener('blur',dismiss);};
-  },[active,focused,item.id]);
+    const timer=window.setTimeout(show,document.activeElement===element.current?0:190);
+    return()=>{current=false;clearTimeout(timer);};
+  },[active,item.id]);
   useLayoutEffect(()=>{
     if(!active||!path||!element.current||!bubble.current)return;
     const place=()=>{
@@ -97,9 +142,12 @@ function HistoryFileName({item,hovered,blocked}){
     return()=>{window.removeEventListener('resize',place);window.removeEventListener('scroll',place,true);};
   },[active,path,item.id]);
   return <><strong className="history-file-name" ref={element} tabIndex={0} aria-haspopup="menu"
-    aria-describedby={active&&path?id:undefined} onFocus={()=>{setDismissed(false);setFocused(true);}}
-    onBlur={()=>setFocused(false)} onKeyDown={e=>{if(e.key==='Escape'&&active&&path){e.preventDefault();e.stopPropagation();setDismissed(true);}}}>{item.fileName}</strong>
-    {active&&path&&createPortal(<div id={id} className="history-path-tooltip" role="tooltip" ref={bubble}
+    aria-describedby={active&&path?hint:undefined} onFocus={event=>{
+      if(event.currentTarget!==heldFocus&&!document.hidden&&!hintMenuOwner)setHistoryHint(hint);
+    }}
+    onBlur={()=>{if(hintOwner===hint)clearHistoryHints();}}
+    onKeyDown={e=>{if(e.key==='Escape'&&active){e.preventDefault();e.stopPropagation();clearHistoryHints();}}}>{item.fileName}</strong>
+    {active&&path&&createPortal(<div id={hint} className="history-path-tooltip" role="tooltip" ref={bubble}
       style={position||{visibility:'hidden'}}><bdi dir="ltr">{path}</bdi></div>,document.body)}
   </>;
 }
@@ -161,8 +209,10 @@ function HistoryContextMenu({id,point,close,reveal}){
 }
 
 function HistoryRow({IconButton,item,compact,discloseSummary,summaryOpen,flash,refresh}){
-  const [checking,setChecking]=useState(false),[inline,setInline]=useState(''),[hoverPart,setHoverPart]=useState('outside');
+  const [checking,setChecking]=useState(false),[inline,setInline]=useState('');
+  const hint=useId();
   const [context,setContext]=useState(null),focusFrom=useRef(null),revealLock=useRef(false);
+  useEffect(()=>()=>{if(hintMenuOwner===hint)hintMenuOwner=null;},[hint]);
   const expired=item.expired||Number.isFinite(item.expiresAt)&&item.expiresAt<=Date.now()/1000;
   const expiry=readableDate(item.expiresAt);
   const check=item.check;
@@ -187,6 +237,7 @@ function HistoryRow({IconButton,item,compact,discloseSummary,summaryOpen,flash,r
   function openContext(event,keyboard=false){
     if(event.target.closest('input,textarea,[contenteditable="true"],.history-source'))return;
     event.preventDefault();event.stopPropagation();
+    hintMenuOwner=hint;clearHistoryHints();
     const row=event.currentTarget,name=row.querySelector('.history-file-name');
     const box=name?.getBoundingClientRect()||row.getBoundingClientRect();
     focusFrom.current=row.contains(document.activeElement)?document.activeElement:name;
@@ -194,17 +245,18 @@ function HistoryRow({IconButton,item,compact,discloseSummary,summaryOpen,flash,r
       ?{x:box.left+4,y:box.bottom+4}:{x:event.clientX,y:event.clientY});
   }
   function closeContext(restore){
+    if(hintMenuOwner===hint)hintMenuOwner=null;
     setContext(null);
-    if(restore)focusFrom.current?.focus({preventScroll:true});
+    if(restore)restoreHistoryFocus(focusFrom.current);
   }
   async function reveal(){
     if(revealLock.current)return;
-    closeContext(true);setInline('');revealLock.current=true;
+    flushSync(()=>{closeContext(true);setInline('');});revealLock.current=true;
     try{await invoke('history_reveal_source',{id:item.id});}
     catch{setInline('无法打开源文件位置，原文件可能已移动或删除。');}
     finally{revealLock.current=false;}
   }
-  const name=<HistoryFileName item={item} hovered={hoverPart==='content'} blocked={hoverPart==='control'||Boolean(context)}/>;
+  const name=<HistoryFileName item={item} hint={hint}/>;
   const metadata=<>
     <span title={(item.templateName||'未命名模板')+' · '+(readableDate(item.completedAt)||'')}>{item.templateName||'未命名模板'}<span aria-hidden="true"> · </span>{readableDate(item.completedAt)}</span>
     {expiry?<span title={(expired?'已过期：':'预计最晚到期：')+expiry} className={expired?'expired':''}>{(expired?'已过期：':'预计最晚到期：')+expiry}</span>
@@ -215,8 +267,15 @@ function HistoryRow({IconButton,item,compact,discloseSummary,summaryOpen,flash,r
     onKeyDown={event=>{
       if(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey)openContext(event,true);
     }}
-    onPointerOver={e=>setHoverPart(e.pointerType==='touch'?'outside':e.target.closest?.('.history-tools,.history-source,.history-feedback')?'control':'content')}
-    onPointerLeave={()=>setHoverPart('outside')}>
+    onPointerMove={e=>{
+      if(!e.currentTarget.contains(e.target))return; // portal events bubble through React, not this DOM row
+      if(context||e.target.closest?.('.history-tools,.history-source,.history-feedback')){
+        if(hintOwner===hint)clearHistoryHints();
+        return;
+      }
+      showHistoryPointer(hint,e);
+    }}
+    onPointerLeave={()=>{if(hintOwner===hint)clearHistoryHints();}}>
     <div className="history-details">
       {name}
       {discloseSummary?<div className="recent-motion" data-home-motion="true" data-open={summaryOpen} inert={!summaryOpen?true:undefined} aria-hidden={!summaryOpen?true:undefined}>

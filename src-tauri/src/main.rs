@@ -356,20 +356,17 @@ fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
     let Ok(handle)=window.hwnd() else{return false;};let handle=handle.0 as HWND;
     let radius=if custom_outline {1i32} else {2i32}; // native fallback only if Win32 clipping fails
     let no_system_border=0xFFFFFFFE_u32;
-    // The HWND region affects pointer targeting, but the Windows Runner
-    // showed this DWM material painting grey into its excluded corner pixels.
-    // Prefer a correct real outline. Let Acrylic run only with the normal
-    // system-geometry fallback until a clipped backdrop is independently proven.
-    // Candidate builds only: a one-run explicit flag, never saved or enabled by the installer.
+    // A correct HWND hit region does not guarantee that the system backdrop
+    // respects it. A desktop test showed an unclipped rectangular backdrop.
+    // Keep normal use opaque, even if the shell falls back to system corners.
+    // Engineering builds only: explicit one-run probe, never saved by the app.
     let preview=cfg!(feature="experimental-desktop-glass")&&{
         let mut args=std::env::args_os().skip(1);
         args.next().is_some_and(|a|a=="--test-window-glass")&&args.next().is_none()
     };
     let effects_allowed=enabled!=0&&contrast_ok&&contrast.dwFlags&HCF_HIGHCONTRASTON==0&&
         unsafe{GetSystemMetrics(SM_REMOTESESSION)}==0;
-    let permitted=!preview&&!custom_outline&&effects_allowed;
-    // DWMSBT_TRANSIENTWINDOW ("Desktop Acrylic") is documented from Windows 11 22621.
-    let mode=if permitted {3i32}else{1i32};
+    let mode=1i32; // DWMSBT_NONE: ordinary launches stay solid.
     unsafe {
         DwmSetWindowAttribute(handle,33,(&radius as *const i32).cast(),4);
         DwmSetWindowAttribute(handle,34,(&no_system_border as *const u32).cast(),4);
@@ -390,7 +387,7 @@ fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
                 return probe!="off"&&accent_probe(handle,&probe);
             }
         }
-        permitted&&result>=0
+        false
     }
 }
 const FIT_STEP:Duration=Duration::from_millis(16);
