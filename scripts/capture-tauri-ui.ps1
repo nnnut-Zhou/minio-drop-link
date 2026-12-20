@@ -946,6 +946,8 @@ public sealed class MdlQaBackdrop : Form {
     private static Thread thread;
     private int split = int.MinValue;
     [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+    [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint milliseconds);
+    [DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint milliseconds);
     public static bool CaptureSplit(IntPtr handle,int pid,string prefix) {
         if(instance==null || !FocusExact(handle,pid))return false;
         var app=AppBounds(handle);
@@ -1039,8 +1041,12 @@ public sealed class MdlQaBackdrop : Form {
         var frames=new System.Collections.Generic.List<Bitmap>();
         var times=new System.Collections.Generic.List<long>();
         var clock=new System.Diagnostics.Stopwatch();
+        // Windows may otherwise round every short wait up to a 15.6 ms tick,
+        // which together with GDI can skip most of the closing animation.
+        // Balance the timer request even if the isolated capture is interrupted.
+        bool preciseTimer=timeBeginPeriod(1)==0;
         try {
-            for(int i=0;i<30;i++){
+            for(int i=0;i<46;i++){
                 if(!HasExactForeground(handle,expectedProcess)||AppBounds(handle)!=area)return false;
                 if(i==1){
                     clock.Start();
@@ -1050,13 +1056,16 @@ public sealed class MdlQaBackdrop : Form {
                 var b=new Bitmap(area.Width,area.Height);
                 frames.Add(b);times.Add(i==0?-1:clock.ElapsedMilliseconds);
                 using(var g=Graphics.FromImage(b)){g.CopyFromScreen(area.Location,Point.Empty,area.Size);}
-                int rest=(int)(i*19-clock.ElapsedMilliseconds);
+                int rest=(int)(i*11-clock.ElapsedMilliseconds);
                 if(i>0 && rest>0)Thread.Sleep(rest);
             }
             for(int i=0;i<frames.Count;i++)frames[i].Save(prefix+"-"+i.ToString("D2")+".png",ImageFormat.Png);
             System.IO.File.WriteAllLines(prefix+".csv",times.ConvertAll(v=>v.ToString()).ToArray());
             return true;
-        } finally {foreach(var b in frames)b.Dispose();}
+        } finally {
+            if(preciseTimer)timeEndPeriod(1);
+            foreach(var b in frames)b.Dispose();
+        }
     }
     public static bool FocusExact(IntPtr handle,int expectedProcess) {
         uint owner;
