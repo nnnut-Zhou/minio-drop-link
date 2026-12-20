@@ -17,7 +17,9 @@ function setHistoryHint(owner){
 }
 function clearHistoryHints(){setHistoryHint(null);}
 function suspendHistoryHints(){
-  heldFocus=document.activeElement;
+  // A native handoff can briefly report <body> as the active element.
+  // Keep the already parked filename instead of forgetting and reviving it.
+  if(document.activeElement?.matches('.history-file-name'))heldFocus=document.activeElement;
   clearHistoryHints();
 }
 function watchHistoryHints(notify){
