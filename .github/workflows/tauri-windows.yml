@@ -36,9 +36,10 @@ jobs:
           $label='MinioDropLink'
           $created=$false
           try {
-            $null=New-Item -Path $key
+            $owned=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Software\Classes\AppUserModelId\$appId")
+            if ($null -eq $owned) { throw 'Could not create disposable application identity' }
             $created=$true
-            $null=New-ItemProperty -LiteralPath $key -Name 'DisplayName' -Value $label -PropertyType String
+            try { $owned.SetValue('DisplayName',$label,[Microsoft.Win32.RegistryValueKind]::String) } finally { $owned.Dispose() }
             python ./tests/controlled-native-notification/tauri_notification_s3.py --installer "$installer" --output "$out" --require-banner
             $nativeExit=$LASTEXITCODE
             if (!(Test-Path -LiteralPath $env:MINIODROPLINK_NOTIFICATION_QA_TRACE)) { throw 'Native trace did not open' }
