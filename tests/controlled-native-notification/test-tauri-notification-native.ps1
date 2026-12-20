@@ -28,12 +28,54 @@ $sum=(Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash.ToLowerInvari
 if ((Get-Content -LiteralPath ($Installer+'.sha256') -Raw).Trim() -cne ($sum+'  '+[IO.Path]::GetFileName($Installer))) {
     throw 'Official installer does not match the supplied package checksum.'
 }
+$owner=$null;$senders=@();$installed=$false
+$script:fixtureStage='bootstrap'
+function Set-FixtureStage([string]$Name) {
+    $script:fixtureStage=$Name
+    Write-Host "[native-toast-fixture] stage=$Name"
+    @{Stage=$Name;Outcome='running'}|ConvertTo-Json -Compress|Set-Content -LiteralPath (Join-Path $Output 'fixture-stage.json') -Encoding UTF8
+}
+try {
+Set-FixtureStage 'bootstrap'
 Add-Type -AssemblyName System.Security,System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class MdlToastQa {
+  [ComImport, Guid("00021401-0000-0000-C000-000000000046")] private class ShellLink {}
+  [StructLayout(LayoutKind.Sequential)] private struct PropertyKey { public Guid FormatId; public uint PropertyId; }
+  // Windows x64 and ARM64 PROPVARIANT: 8-byte header, 16-byte payload.
+  [StructLayout(LayoutKind.Explicit, Size=24)] private struct PropertyValue {
+    [FieldOffset(0)] public ushort Type;
+    [FieldOffset(8)] public IntPtr Text;
+  }
+  [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"),
+    InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  private interface IPropertyStore {
+    [PreserveSig] int GetCount(out uint count);
+    [PreserveSig] int GetAt(uint index,out PropertyKey key);
+    [PreserveSig] int GetValue(ref PropertyKey key,out PropertyValue value);
+  }
+  [DllImport("ole32.dll")] private static extern int PropVariantClear(ref PropertyValue value);
+  public static string ShortcutAppId(string path) {
+    if(!Environment.Is64BitProcess)throw new PlatformNotSupportedException("Require the native 64-bit runner PowerShell.");
+    var shell=(object)new ShellLink();
+    try {
+      ((System.Runtime.InteropServices.ComTypes.IPersistFile)shell).Load(path,0);
+      var key=new PropertyKey{FormatId=new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),PropertyId=5};
+      var store=(IPropertyStore)shell;
+      PropertyValue value;
+      var hr=store.GetValue(ref key,out value);
+      try {
+        if(hr<0)Marshal.ThrowExceptionForHR(hr);
+        if(value.Text==IntPtr.Zero)return "";
+        if(value.Type==31)return Marshal.PtrToStringUni(value.Text);
+        if(value.Type==8)return Marshal.PtrToStringBSTR(value.Text);
+        return "";
+      } finally {PropVariantClear(ref value);}
+    } finally {Marshal.FinalReleaseComObject(shell);}
+  }
   private delegate bool Visit(IntPtr hwnd,IntPtr unused);
   [DllImport("user32.dll")] private static extern bool EnumWindows(Visit v,IntPtr l);
   [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
@@ -88,14 +130,13 @@ $profileDir=Join-Path $isolated 'MinioDropLink'
 $history=Join-Path $profileDir 'history-v1'
 $templates=Join-Path $profileDir 'templates.dat'
 $utf8=[Text.UTF8Encoding]::new($false,$true)
-$owner=$null; $installed=$false; $senders=@()
 $aumid='com.nnnut-zhou.minio-drop-link'
 function Chars([int[]]$Codes) { return -join ([char[]]$Codes) }
 $title=Chars @(0x4e0a,0x4f20,0x5b8c,0x6210)
 $body=Chars @(0x32,0x20,0x4e2a,0x94fe,0x63a5,0x5df2,0x5c31,0x7eea)
 $bodyOne='1'+$body.Substring(1)
 $settle=[Diagnostics.Stopwatch]::new()
-$ntype=[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]
+$ntype=$null
 
 function Wait-Fact([scriptblock]$Check,[string]$Description,[int]$Seconds=15) {
     $time=[Diagnostics.Stopwatch]::StartNew()
@@ -123,7 +164,10 @@ function Start-Owned([string]$Arguments='') {
     return [Diagnostics.Process]::Start($psi)
 }
 function Get-MatchingHistory {
-    foreach ($t in $ntype::History.GetHistory($aumid)) {
+    if($null -eq $ntype){throw 'WinRT notifications type is unavailable.'}
+    $historyReader=$ntype::History
+    if($null -eq $historyReader){throw 'WinRT returned no toast history object.'}
+    foreach ($t in $historyReader.GetHistory($aumid)) {
         $strings=@($t.Content.SelectNodes('//binding/text') | ForEach-Object {$_.InnerText})
         if ($strings -ccontains $title -and $strings -ccontains $body) {'two'}
         elseif($strings -ccontains $title -and $strings -ccontains $bodyOne){'one'}
@@ -132,6 +176,7 @@ function Get-MatchingHistory {
 function Find-VisibleShellPair {
     # Never open Action Center. Enumerate native shell UIA, not the application document.
     $uiRoot=[Windows.Automation.AutomationElement]::RootElement
+    if($null -eq $uiRoot){return}
     $allow=@(Get-Process -Name explorer,ShellExperienceHost,ShellHost,StartMenuExperienceHost -ErrorAction SilentlyContinue |
         Where-Object SessionId -eq $session | ForEach-Object Id)
     $condTitle=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$title)
@@ -180,9 +225,10 @@ function Save-Crop($match) {
         return $true
     } finally {$bitmap.Dispose()}
 }
-try {
+    Set-FixtureStage 'install'
     Run-Exact $Installer @('/SP-','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/MERGETASKS=!desktopicon',('/DIR="'+$dest+'"'))
     $installed=$true
+    Set-FixtureStage 'verify-install-and-explorer-registration'
     if (!(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $shortcut) -or
         (Get-ItemPropertyValue -LiteralPath $marker -Name InstalledExe) -ine $exe -or
         (Get-FileHash -LiteralPath $mc -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'c8db13ebeda31497f354c0e950809db0ae9b2a2a69b8afee68c128c37300c157') {
@@ -194,17 +240,25 @@ try {
         $verbCommand=$reg.GetValue('', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
         if ($verbCommand -cne ('"'+$exe+'" --explorer-upload -- "%1"')) {throw 'Registered Explorer command did not match the path tested.'}
     } finally {$reg.Dispose()}
-    $shell=New-Object -ComObject Shell.Application
-    try {
-        $programs=$shell.Namespace((Split-Path -Parent $shortcut))
-        $link=$programs.ParseName((Split-Path -Leaf $shortcut))
-        $shortcutAumid=[string]$link.ExtendedProperty('System.AppUserModel.ID')
-        if($shortcutAumid -cne $aumid){throw 'Installed Start Menu shortcut has a nonmatching notification AUMID.'}
-    } finally {$null=[Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
-    $setting=($ntype::CreateToastNotifier($aumid)).Setting.ToString()
+    # Read the exact installed .lnk property directly. Shell.Application
+    # Namespace/ParseName can return null (the old script chained both).
+    Set-FixtureStage 'read-start-menu-aumid'
+    $shortcutAumid=[MdlToastQa]::ShortcutAppId($shortcut)
+    if($shortcutAumid -cne $aumid){throw 'Installed Start Menu shortcut has a missing or different notification AUMID.'}
+    Set-FixtureStage 'winrt-baseline'
+    $setting='Unavailable'
     $baseline=@();$historyAvailable=$true
+    try{
+        $ntype=[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]
+        $notifier=$ntype::CreateToastNotifier($aumid)
+        if($null -ne $notifier) {
+            $nativeSetting=$notifier.Setting
+            if($null -ne $nativeSetting){$setting=[string]$nativeSetting}
+        }
+    }catch { Write-Warning 'PowerShell WinRT notifier setting was unavailable; continuing with observed shell evidence only.' }
     try{$baseline=@(Get-MatchingHistory)}catch{$historyAvailable=$false}
     if ($baseline.Count -gt 0 -or (Find-VisibleShellPair)) {throw 'Pre-existing matching Windows notification would confound proof.'}
+    Set-FixtureStage 'seed-synthetic-template'
     $null=New-Item -ItemType Directory -Path $profileDir -Force
     $id='11111111111111111111111111111111'
     $fixture=@{Version=1;SelectedTemplate='Synthetic';ExplorerDefaultTemplateId=$id;CloseBehavior=2;Theme=1;Templates=@(
@@ -216,20 +270,28 @@ try {
         $cipher=[Security.Cryptography.ProtectedData]::Protect($clear,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
         [IO.File]::WriteAllBytes($templates,$cipher)
     } finally {[Array]::Clear($clear,0,$clear.Length)}
+    Set-FixtureStage 'start-installed-owner'
     $owner=Start-Owned
+    if($null -eq $owner){throw 'Installed owner Process.Start returned null.'}
     $window=Wait-Fact {[MdlToastQa]::VisibleApp($owner.Id) | Where-Object {$_ -ne [IntPtr]::Zero}} 'installed app visible'
     $null=Wait-Fact {Get-CimInstance Win32_Process -Filter "ParentProcessId=$($owner.Id) AND Name='msedgewebview2.exe'"} 'real app WebView2 construction'
+    Set-FixtureStage 'hide-to-tray'
     if (![MdlToastQa]::PostMessage($window,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)) {throw 'Cannot tell the installed app to close to tray.'}
     $null=Wait-Fact {!$owner.HasExited -and [MdlToastQa]::VisibleApp($owner.Id) -eq [IntPtr]::Zero} 'hidden live tray process'
     $clipboard=[MdlToastQa]::GetClipboardSequenceNumber()
     foreach($name in @('synthetic first.bin','synthetic second.bin')) {
+        if ($senders.Count -eq 0){Set-FixtureStage 'first-explorer-forward'}
         if ($senders.Count -eq 1) {
+            Set-FixtureStage 'await-first-upload-start'
+
             $null=Wait-Fact {Test-Path -LiteralPath (Join-Path $Work 'first-upload-received')} 'first real mc upload paused'
             $held=@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($owner.Id) AND Name='mc.exe'")
             if ($held.Count -ne 1 -or $held[0].ExecutablePath -ine $mc) {throw 'The first loopback upload is not a pinned child of the installed owner.'}
         }
+        if ($senders.Count -eq 1){Set-FixtureStage 'second-explorer-forward'}
         $arg='--explorer-upload -- "'+(Join-Path $Work $name)+'"'
         $proc=Start-Owned $arg
+        if($null -eq $proc){throw 'Explorer sender Process.Start returned null.'}
         $senders+=@($proc)
         if (!$proc.WaitForExit(8000) -or $proc.ExitCode -ne 0) {throw 'Explorer forward was not accepted by the foreground-independent owner.'}
     }
@@ -237,6 +299,7 @@ try {
     # until the second forward has been delivered and that window has elapsed.
     Start-Sleep -Milliseconds 1150
     [IO.File]::WriteAllBytes((Join-Path $Work 'release-first-upload'),[byte[]]@())
+    Set-FixtureStage 'await-upload-drain-and-notification'
     $settle.Start()
     $banner=$false;$crop=$false;$hist=@();$archived=0
     while($settle.Elapsed.TotalSeconds -lt 32) {
@@ -255,6 +318,7 @@ try {
         Start-Sleep -Milliseconds 120
     }
     if($archived -ne 2){throw 'Actual app did not archive exactly two signed successes.'}
+    Set-FixtureStage 'verify-native-notification'
     if($clipboard -ne [MdlToastQa]::GetClipboardSequenceNumber()){throw 'A background transfer changed the clipboard sequence.'}
     $twos=@($hist|Where-Object {$_ -ceq 'two'}).Count
     $ones=@($hist|Where-Object {$_ -ceq 'one'}).Count
@@ -270,15 +334,33 @@ try {
     else {Write-Warning 'No matching native shell or WinRT History observation; do not count this as banner or delivery proof.'}
     if ($RequireBanner -and !$banner) {throw 'Visible native banner is required for this CI invocation.'}
     if (!$banner -and $twos -ne 1) {throw 'Native notification delivery could not be established.'}
+    @{Stage='complete';Outcome='success'}|ConvertTo-Json -Compress|Set-Content -LiteralPath (Join-Path $Output 'fixture-stage.json') -Encoding UTF8
+} catch {
+    $record=$_
+    $line=$record.InvocationInfo.ScriptLineNumber
+    $where=$record.ScriptStackTrace
+    Write-Host "[native-toast-fixture] failure stage=$script:fixtureStage line=$line id=$($record.FullyQualifiedErrorId)"
+    Write-Host $where
+    @{Stage=$script:fixtureStage;Outcome='failure';Line=$line;ErrorId=$record.FullyQualifiedErrorId}|
+        ConvertTo-Json -Compress|Set-Content -LiteralPath (Join-Path $Output 'fixture-stage.json') -Encoding UTF8
+    throw
 } finally {
     foreach($p in ($senders+@($owner))) {
         if($null -ne $p){try{if(!$p.HasExited){$p.Kill();$null=$p.WaitForExit(6000)}}finally{$p.Dispose()}}
     }
-    $uninstall=Join-Path $dest 'unins000.exe'
-    if($installed -and (Test-Path -LiteralPath $uninstall)) {
-        Run-Exact $uninstall @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') 35
-        if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $uninstallKey)) {
-            throw 'Owned disposable installation did not cleanly uninstall.'
+    if($installed) {
+        $uninstall=Join-Path $dest 'unins000.exe'
+        try {
+            if(!(Test-Path -LiteralPath $uninstall)){throw 'Owned scratch uninstaller missing.'}
+            Run-Exact $uninstall @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') 35
+            if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $uninstallKey)) {
+                throw 'Owned disposable installation did not cleanly uninstall.'
+            }
+        } catch {
+            Write-Host "[native-toast-fixture] cleanup failure: $($_.FullyQualifiedErrorId)"
+            @{Stage='uninstall';Outcome='failure';Line=$_.InvocationInfo.ScriptLineNumber;ErrorId=$_.FullyQualifiedErrorId}|
+                ConvertTo-Json -Compress|Set-Content -LiteralPath (Join-Path $Output 'fixture-cleanup.json') -Encoding UTF8
+            if((Get-Content -Raw -LiteralPath (Join-Path $Output 'fixture-stage.json')|ConvertFrom-Json).Outcome -eq 'success'){throw}
         }
     }
 }

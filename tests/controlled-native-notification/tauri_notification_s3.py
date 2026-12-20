@@ -182,15 +182,27 @@ def main():
                 state.released.set()
                 for server in (upload,sign): server.shutdown()
                 for thread in threads: thread.join()
+        stage_file=output/"fixture-stage.json"
+        try:
+            stage=json.loads(stage_file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            stage={"Stage":"bootstrap-before-stage-proof","Outcome":"unknown"}
         with state.lock:
+            ordered=[KEY.fullmatch(item).group(1) for item in state.uploads]
+            queue_verified=(not state.failures and ordered==list(NAMES) and state.peak==1
+                            and state.sign_heads==set(state.uploads))
             proof={"uploadCount":len(state.uploads),"uploadPeak":state.peak,"signMetadataReads":len(state.sign_heads),
-                   "bytesVerified":sum(state.objects.values()),"fixtureErrors":state.failures}
-            (output/"synthetic-s3-proof.json").write_text(json.dumps(proof, indent=2),encoding="utf8")
-            assert not state.failures, state.failures
-            assert [KEY.fullmatch(item).group(1) for item in state.uploads]==list(NAMES), "two serial original uploads required"
-            assert state.peak==1 and state.sign_heads==set(state.uploads), "exact two matching signing metadata keys required"
+                   "bytesVerified":sum(state.objects.values()),"fixtureErrors":state.failures,
+                   "nativeExitCode":status,"nativeStage":stage.get("Stage"),"queueVerified":queue_verified}
+            (output/"synthetic-s3-proof.json").write_text(json.dumps(proof,indent=2),encoding="utf8")
         if status:
+            # Preserve the earliest native diagnostic. Missing transfers are
+            # an expected consequence of bootstrap/registration failure.
+            print(f"Native fixture stopped at {stage.get('Stage','unknown')} (exit={status}, "
+                  f"validated queue={queue_verified}); see fixture-stage.json.",file=sys.stderr)
             raise SystemExit(status)
+        if not queue_verified:
+            raise RuntimeError("native fixture ran but independent S3 queue proof failed; see synthetic-s3-proof.json")
     print("PASS: installed app uploaded and signed two synthetic 10 MiB files using two loopback listeners.")
 
 if __name__=="__main__":

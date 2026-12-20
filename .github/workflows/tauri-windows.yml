@@ -1,40 +1,12 @@
-name: Verify actual Windows 11 notification banner
+name: Recheck native upload notification on Windows 11
 on:
   push:
     branches: ['feature/windows-upload-notification']
 permissions:
   contents: read
+  actions: read
 jobs:
-  setup-fixture:
-    runs-on: windows-2025
-    timeout-minutes: 18
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: 62e1dd5865c0a18e48d72e50be8e0a9faa262727
-          persist-credentials: false
-      - name: Build exact x64 notification source privately as fixture
-        shell: pwsh
-        run: |
-          if ((git rev-parse HEAD).Trim() -ne '62e1dd5865c0a18e48d72e50be8e0a9faa262727') { throw 'Mismatched notification app source.' }
-          npm ci --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed.' }
-          npm run build
-          if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }
-          cargo build --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { throw 'Native build failed.' }
-          $assets=Join-Path $env:RUNNER_TEMP 'qa-notification-build'
-          ./scripts/package-tauri.ps1 -Application (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path -OutputDirectory $assets
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: notification-isolated-installer
-          path: |
-            ${{ runner.temp }}/qa-notification-build/MinioDropLink-v0.5.1-windows-x64-setup.exe
-            ${{ runner.temp }}/qa-notification-build/MinioDropLink-v0.5.1-windows-x64-setup.exe.sha256
-          if-no-files-found: error
-          retention-days: 1
   client-desktop:
-    needs: setup-fixture
     runs-on: windows-11-arm
     timeout-minutes: 10
     steps:
@@ -44,19 +16,22 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: notification-isolated-installer
+          run-id: 50661062934
+          repository: nnnut-Zhou/minio-drop-link
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/notification-private
-      - name: Upload two synthetic files and require a live native banner
+      - name: Use exact isolated installer and require a visible native banner
         shell: powershell
         run: |
           $installer=Join-Path $env:RUNNER_TEMP 'notification-private/MinioDropLink-v0.5.1-windows-x64-setup.exe'
           $sha=(Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
-          if ((Get-Content -Raw ($installer+'.sha256')).Trim() -cne ($sha+'  '+[IO.Path]::GetFileName($installer))) { throw 'Installer checksum mismatch.' }
+          if ($sha -cne 'cd2672f76f0b463ffb33fae7b24f5917c5d9150645f27c9f4548f6f7fd9e7ef7' -or (Get-Content -Raw ($installer+'.sha256')).Trim() -cne ($sha+'  '+[IO.Path]::GetFileName($installer))) { throw 'Isolated installer checksum mismatch.' }
           python ./tests/controlled-native-notification/tauri_notification_s3.py --installer "$installer" --output "$env:RUNNER_TEMP/mdl-native-toast-evidence" --require-banner
-          if ($LASTEXITCODE -ne 0) { throw 'Windows did not provide full visible banner proof; examine the separated evidence.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Full native banner acceptance not established; inspect the named failure stage and available evidence.' }
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: notification-synthetic-native-evidence
+          name: notification-synthetic-native-evidence-refined
           path: |
             ${{ runner.temp }}/mdl-native-toast-evidence/*.json
             ${{ runner.temp }}/mdl-native-toast-evidence/native-toast-crop.png
