@@ -181,7 +181,7 @@ function compactSpeed(raw){
   return new Intl.NumberFormat('en-GB',{useGrouping:false,maximumFractionDigits:digits}).format(value)+'\u202f'+unit+'/s';
 }
 function TransferLine({job,onCancel}){
-  const signing=job?.phase==='signing';
+  const signing=job?.phase==='signing'||job?.phase==='uploaded';
   const progress=signing?null:job?.progress;
   const value=Number.isFinite(progress?.percent)&&progress.percent>=0&&progress.percent<=100?progress.percent:null;
   const actualSpeed=compactSpeed(progress?.speed);
@@ -191,7 +191,7 @@ function TransferLine({job,onCancel}){
     <strong className="transfer-name">{job?.name||'准备传输'}</strong>
     <IconButton className="tool transfer-cancel" icon="stop" label="取消当前批次" onClick={onCancel}/>
     <div className="transfer-stats">
-      <span className="transfer-speed">{actualSpeed||text||'等待进度'}</span>
+      <span className="transfer-speed">{actualSpeed||text||(value===null?'等待进度':'')}</span>
       {value!==null&&<span className="transfer-value">{value<100?Math.floor(value):100}%</span>}
     </div>
     <div key={job?.id} className={'transfer-progress'+(value===null?' indeterminate':'')}

@@ -600,7 +600,7 @@ button.tool.close { --hover-halo: var(--danger); }
 .popup-items{padding:var(--menu-inset)}
 .popup-option{border-radius:max(4px,calc(var(--menu-radius) - var(--menu-inset) - 1px));corner-shape:squircle}
 .titlebar strong{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.history-row .history-details{min-width:0}
+.history-row .history-details{flex:1 1 0;min-width:0}
 .history-list.recent .history-details>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 @media (max-width: 270px){
   .shell:not([data-home="true"]) .titlebar{gap:2px;padding-inline:8px}

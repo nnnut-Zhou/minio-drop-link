@@ -1,4 +1,5 @@
-import React,{useEffect,useState} from 'react';
+import React,{useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
+import {createPortal} from 'react-dom';
 import {invoke} from '@tauri-apps/api/core';
 import './HistorySource.css';
 
@@ -54,8 +55,57 @@ function HistorySource({id}){
   </details>;
 }
 
+function HistoryFileName({item,hovered,blocked}){
+  const element=useRef(null),bubble=useRef(null),lastPath=useRef(null);
+  const [focused,setFocused]=useState(false),[dismissed,setDismissed]=useState(false);
+  const [path,setPath]=useState(null),[position,setPosition]=useState(null);
+  const id=useId();
+  const active=(hovered||focused)&&!dismissed&&!blocked;
+  useEffect(()=>{
+    if(!hovered&&!focused)setDismissed(false);
+  },[hovered,focused]);
+  useEffect(()=>{
+    if(!active){setPath(null);setPosition(null);return;}
+    let current=true;
+    const show=()=>{
+      if(lastPath.current?.id===item.id){setPath(lastPath.current.value);return;}
+      invoke('history_source',{id:item.id}).then(value=>{
+        if(!current)return;
+        const localPath=typeof value==='string'&&value?value:null;
+        lastPath.current={id:item.id,value:localPath};setPath(localPath);
+      }).catch(()=>{});
+    };
+    const timer=window.setTimeout(show,focused?0:190);
+    const dismiss=()=>setDismissed(true);
+    window.addEventListener('blur',dismiss);
+    return()=>{current=false;clearTimeout(timer);window.removeEventListener('blur',dismiss);};
+  },[active,focused,item.id]);
+  useLayoutEffect(()=>{
+    if(!active||!path||!element.current||!bubble.current)return;
+    const place=()=>{
+      const name=element.current?.getBoundingClientRect(),box=bubble.current?.getBoundingClientRect();
+      if(!name||!box)return;
+      const gap=6,pad=8;
+      const left=Math.max(pad,Math.min(name.left,window.innerWidth-box.width-pad));
+      const preferred=name.bottom+gap+box.height<=window.innerHeight-pad?name.bottom+gap:name.top-box.height-gap;
+      const top=Math.max(pad,Math.min(preferred,window.innerHeight-box.height-pad));
+      setPosition(old=>old?.left===left&&old?.top===top?old:{left,top});
+    };
+    place();
+    window.addEventListener('resize',place);
+    window.addEventListener('scroll',place,true);
+    return()=>{window.removeEventListener('resize',place);window.removeEventListener('scroll',place,true);};
+  },[active,path,item.id]);
+  return <><strong className="history-file-name" ref={element} tabIndex={0}
+    aria-describedby={active&&path?id:undefined} onFocus={()=>{setDismissed(false);setFocused(true);}}
+    onBlur={()=>setFocused(false)} onKeyDown={e=>{if(e.key==='Escape'&&active&&path){e.preventDefault();e.stopPropagation();setDismissed(true);}}}>{item.fileName}</strong>
+    {active&&path&&createPortal(<div id={id} className="history-path-tooltip" role="tooltip" ref={bubble}
+      style={position||{visibility:'hidden'}}><bdi dir="ltr">{path}</bdi></div>,document.body)}
+  </>;
+}
+
 function HistoryRow({IconButton,item,compact,discloseSummary,summaryOpen,flash,refresh}){
-  const [checking,setChecking]=useState(false),[inline,setInline]=useState('');
+  const [checking,setChecking]=useState(false),[inline,setInline]=useState(''),[hoverPart,setHoverPart]=useState('outside');
   const expired=item.expired||Number.isFinite(item.expiresAt)&&item.expiresAt<=Date.now()/1000;
   const expiry=readableDate(item.expiresAt);
   const check=item.check;
@@ -77,13 +127,15 @@ function HistoryRow({IconButton,item,compact,discloseSummary,summaryOpen,flash,r
     }catch(e){setInline(String(e));}
     finally{setChecking(false);}
   }
-  const name=<strong title={item.fileName}>{item.fileName}</strong>;
+  const name=<HistoryFileName item={item} hovered={hoverPart==='content'} blocked={hoverPart==='control'}/>;
   const metadata=<>
     <span title={(item.templateName||'未命名模板')+' · '+(readableDate(item.completedAt)||'')}>{item.templateName||'未命名模板'}<span aria-hidden="true"> · </span>{readableDate(item.completedAt)}</span>
     {expiry?<span title={(expired?'已过期：':'预计最晚到期：')+expiry} className={expired?'expired':''}>{(expired?'已过期：':'预计最晚到期：')+expiry}</span>
       :<span role="note" aria-label="到期时间未知">到期时间未知</span>}
   </>;
-  return <li className={discloseSummary?'history-row latest-compact':'history-row'}>
+  return <li className={discloseSummary?'history-row latest-compact':'history-row'}
+    onPointerOver={e=>setHoverPart(e.pointerType==='touch'?'outside':e.target.closest?.('.history-tools,.history-source,.history-feedback')?'control':'content')}
+    onPointerLeave={()=>setHoverPart('outside')}>
     <div className="history-details">
       {name}
       {discloseSummary?<div className="recent-motion" data-home-motion="true" data-open={summaryOpen} inert={!summaryOpen?true:undefined} aria-hidden={!summaryOpen?true:undefined}>
