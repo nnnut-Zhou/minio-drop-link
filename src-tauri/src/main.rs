@@ -41,7 +41,7 @@ mod window_geometry {
     }
     impl Request {
         pub fn normalized(self)->Self{
-            Self{height:if self.settings{654}else{self.height.clamp(145,4096)},..self}
+            Self{height:self.height.clamp(145,4096),..self}
         }
     }
     impl Work {
@@ -84,26 +84,31 @@ mod window_geometry {
         }
         pub fn applied(self,last:Rect)->Self { Self{last,..self} }
     }
+    // Both dimensions share one time interval and easing curve. Individual
+    // axis timelines would let the width arrive before late height retargets.
     #[derive(Clone,Copy,PartialEq,Eq,Debug)]
-    pub struct Axis { from:i32,to:i32,started:Instant,duration:Duration }
-    impl Axis {
-        pub fn retarget(prior:Option<Self>,current:i32,to:i32,now:Instant)->Option<Self> {
+    pub struct JointSize { from:(i32,i32),to:(i32,i32),started:Instant,duration:Duration }
+    impl JointSize {
+        pub fn retarget(prior:Option<Self>,current:(i32,i32),to:(i32,i32),now:Instant)->Option<Self> {
             if current==to{return None;}
             if let Some(p)=prior.filter(|p|p.to==to){return Some(p);}
+            let distance=|a:(i32,i32),b:(i32,i32)|u64::from(a.0.abs_diff(b.0))+u64::from(a.1.abs_diff(b.1));
             let duration=prior.map_or(FIT_TIME_MS,|p| {
-                let full=u64::from(p.from.abs_diff(p.to).max(1));
-                let left=u64::from(current.abs_diff(to));
-                (FIT_TIME_MS*left/full).clamp(MIN_RETARGET_MS,FIT_TIME_MS)
+                let original=distance(p.from,p.to).max(1);
+                (FIT_TIME_MS*distance(current,to)/original).clamp(MIN_RETARGET_MS,FIT_TIME_MS)
             });
             Some(Self{from:current,to,started:now,duration:Duration::from_millis(duration)})
         }
-        pub fn sample(self,now:Instant)->(i32,Option<Self>) {
+        pub fn sample(self,now:Instant)->((i32,i32),Option<Self>) {
             let elapsed=now.saturating_duration_since(self.started);
             if elapsed>=self.duration{return (self.to,None);}
             let t=elapsed.as_secs_f64()/self.duration.as_secs_f64();
-            let ease=t*t*(3.0-2.0*t);
-            let value=(f64::from(self.from)+(f64::from(self.to)-f64::from(self.from))*ease).round() as i32;
-            (value,Some(self))
+            // Start promptly and continuously decelerate to rest, matching
+            // the WebView cubic-bezier(.333333,1,.666667,1).
+            let remaining=1.0-t;
+            let ease=1.0-remaining*remaining*remaining;
+            let mix=|a:i32,b:i32|(f64::from(a)+(f64::from(b)-f64::from(a))*ease).round() as i32;
+            ((mix(self.from.0,self.to.0),mix(self.from.1,self.to.1)),Some(self))
         }
     }
     #[cfg(test)]
@@ -115,10 +120,13 @@ mod window_geometry {
             let at=Rect{x:-290,y:520,w:348,h:248};
             let home=work.target(at,Request::default());
             let drawer=work.target(at,Request{expanded:true,..Request::default()});
-            let settings=work.target(at,Request{settings:true,..Request::default()});
-            assert_eq!((home.w,drawer.w),(348,645));
-            assert_eq!((home.h,settings.h),(248,878));
+            let settings=work.target(at,Request{settings:true,height:654,..Request::default()});
+            let short_settings=work.target(at,Request{settings:true,height:235,..Request::default()});
+            assert_eq!((home.w,drawer.w,short_settings.w),(348,645,645));
+            assert_eq!((home.h,settings.h,short_settings.h),(248,878,353));
             assert!(settings.x+settings.w<=-11&&settings.y+settings.h<=889);
+            assert_eq!(Request{settings:true,height:12,..Request::default()}.normalized().height,145);
+            assert_eq!(Request{settings:true,height:12_000,..Request::default()}.normalized().height,4096);
         }
         #[test]
         fn edge_clamps_only_when_needed_and_shrink_restores_the_user_anchor(){
@@ -150,20 +158,46 @@ mod window_geometry {
             }
         }
         #[test]
-        fn retarget_starts_at_actual_axis_and_does_not_restart_the_unchanged_axis(){
+        fn drawer_dimensions_follow_one_nonlinear_time_curve_in_both_directions(){
             let now=Instant::now();
-            let width=Axis::retarget(None,232,430,now).unwrap();
-            let height=Axis::retarget(None,165,445,now).unwrap();
-            let midway=now+Duration::from_millis(80);
-            let (w,_)=width.sample(midway);
-            let (h,_)=height.sample(midway);
-            assert!(w>232&&w<430&&h>165&&h<445);
-            assert_eq!(Axis::retarget(Some(width),w,430,midway),Some(width));
-            let height_reflow=Axis::retarget(Some(height),h,500,midway).unwrap();
-            assert_eq!(height_reflow.sample(midway).0,h);
-            let reversed=Axis::retarget(Some(width),w,232,midway).unwrap();
-            assert_eq!(reversed.sample(midway).0,w);
-            assert_eq!(reversed.sample(midway+Duration::from_millis(FIT_TIME_MS)),(232,None));
+            let closed=(232,185);
+            let open=(430,492);
+            for (from,to) in [(closed,open),(open,closed)] {
+                let motion=JointSize::retarget(None,from,to,now).unwrap();
+                assert_eq!(motion.sample(now).0,from);
+                let quarter=now+Duration::from_millis(41);
+                let (sample,still)=motion.sample(quarter);
+                assert_eq!(still,Some(motion));
+                assert!(sample.0!=from.0&&sample.1!=from.1);
+                let x=f64::from(sample.0-from.0)/f64::from(to.0-from.0);
+                let y=f64::from(sample.1-from.1)/f64::from(to.1-from.1);
+                assert!((x-y).abs()<0.01&&x>0.54&&x<0.62);
+                let later=motion.sample(now+Duration::from_millis(82)).0;
+                assert!(sample.0.abs_diff(from.0)>later.0.abs_diff(sample.0));
+                assert!(sample.1.abs_diff(from.1)>later.1.abs_diff(sample.1));
+                assert_eq!(motion.sample(now+Duration::from_millis(FIT_TIME_MS)),(to,None));
+            }
+        }
+        #[test]
+        fn reversal_and_height_reflow_retarget_the_two_dimensions_from_the_same_actual_rect(){
+            let now=Instant::now();
+            let closed=(232,185);
+            let target=(430,500);
+            let first=JointSize::retarget(None,closed,target,now).unwrap();
+            let midway=now+Duration::from_millis(70);
+            let (actual,_)=first.sample(midway);
+            assert_eq!(JointSize::retarget(Some(first),actual,target,midway),Some(first));
+            let revised=(430,540);
+            let update=JointSize::retarget(Some(first),actual,revised,midway).unwrap();
+            assert_eq!(update.sample(midway).0,actual);
+            let (continuing,_)=update.sample(midway+Duration::from_millis(30));
+            assert!(continuing.0>actual.0&&continuing.1>actual.1);
+            let reverse=JointSize::retarget(Some(first),actual,closed,midway).unwrap();
+            assert_eq!(reverse.sample(midway).0,actual);
+            let (back,_)=reverse.sample(midway+Duration::from_millis(30));
+            assert!(back.0<actual.0&&back.1<actual.1);
+            assert_eq!(reverse.sample(midway+Duration::from_millis(FIT_TIME_MS)),(closed,None));
+            assert!(JointSize::retarget(Some(reverse),closed,closed,midway).is_none());
         }
     }
 }
@@ -176,7 +210,7 @@ use std::path::PathBuf;
 use std::sync::{Arc,Mutex,OnceLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration,Instant,SystemTime,UNIX_EPOCH};
-use super::window_geometry::{COMPACT_DIP,Axis as FitAxis,Placement as FitPlacement,Rect as FitRect,Request as FitRequest,Work as FitWork};
+use super::window_geometry::{COMPACT_DIP,JointSize as FitSize,Placement as FitPlacement,Rect as FitRect,Request as FitRequest,Work as FitWork};
 use super::outline::windows::Outline;
 use tauri::{
     AppHandle, DragDropEvent, Emitter, Manager, State, WebviewUrl,
@@ -193,7 +227,7 @@ use windows_sys::Win32::System::Registry::{RegGetValueW,HKEY_CURRENT_USER,HKEY_L
 use windows_sys::Win32::UI::Accessibility::{HIGHCONTRASTW,HCF_HIGHCONTRASTON};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics,GetWindowRect,IsIconic,SetWindowPos,SystemParametersInfoW,SM_REMOTESESSION,SPI_GETHIGHCONTRAST,
+    GetSystemMetrics,GetWindowRect,IsIconic,SetWindowPos,SystemParametersInfoW,SM_REMOTESESSION,SPI_GETCLIENTAREAANIMATION,SPI_GETHIGHCONTRAST,
     SWP_NOACTIVATE,SWP_NOOWNERZORDER,SWP_NOZORDER,
     MessageBoxW, IDYES, MB_ICONERROR,MB_ICONWARNING, MB_OK,MB_YESNO,SW_SHOWNORMAL,
 };
@@ -276,14 +310,47 @@ fn accent_probe(hwnd:HWND, mode:&str)->bool {
     let mut data=Attribute{key:19,data:(&mut policy as *mut Accent).cast(),size:std::mem::size_of::<Accent>()};
     unsafe{set(hwnd,&mut data)!=0}
 }
+// Preview policy checks the actual native hit region, without reading the
+// desktop or inspecting any other process/window. Region equality is not
+// evidence that the DWM material is visibly clipped: verify that on Windows.
+fn accent_with_native_clip(hwnd:HWND)->bool {
+    use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn,DeleteObject,EqualRgn,GetWindowRgn,SetWindowRgn,HRGN};
+    struct Region(HRGN);
+    impl Drop for Region {
+        fn drop(&mut self){if !self.0.is_null(){unsafe{DeleteObject(self.0);}}}
+    }
+    impl Region {
+        fn read(hwnd:HWND)->Option<Self>{
+            let native=Self(unsafe{CreateRectRgn(0,0,0,0)});
+            // ERROR=0; NULLREGION=1. A drawable native region must be nonempty.
+            if native.0.is_null()||unsafe{GetWindowRgn(hwnd,native.0)}<=1{return None;}
+            Some(native)
+        }
+        fn unchanged(&self,hwnd:HWND)->bool{
+            Self::read(hwnd).is_some_and(|after|unsafe{EqualRgn(self.0,after.0)}!=0)
+        }
+        fn restore(mut self,hwnd:HWND){
+            if unsafe{SetWindowRgn(hwnd,self.0,1)}!=0{
+                // HWND owns the shape after SetWindowRgn succeeds.
+                self.0=std::ptr::null_mut();
+            }
+        }
+    }
+    let Some(before)=Region::read(hwnd) else{return false;};
+    if accent_probe(hwnd,"accent")&&before.unchanged(hwnd){return true;}
+    let _=accent_probe(hwnd,"off");
+    if !before.unchanged(hwnd){before.restore(hwnd);}
+    false
+}
 fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
     let key=w(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");let setting=w("EnableTransparency");
     let mut enabled=1u32;let mut bytes=4;
     let mut contrast:HIGHCONTRASTW=unsafe{std::mem::zeroed()};
     contrast.cbSize=std::mem::size_of::<HIGHCONTRASTW>() as u32;
     let contrast_ok=unsafe{SystemParametersInfoW(SPI_GETHIGHCONTRAST,contrast.cbSize,(&mut contrast as *mut HIGHCONTRASTW).cast(),0)}!=0;
-    // Do not use legacy undocumented BlurBehind (lags badly on some Windows 10/11 builds).
-    let _=unsafe{RegGetValueW(HKEY_CURRENT_USER,key.as_ptr(),setting.as_ptr(),RRF_RT_REG_DWORD,std::ptr::null_mut(),(&mut enabled as *mut u32).cast(),&mut bytes)};
+    // Keep ordinary fallback behavior unchanged. For the private experiment,
+    // unavailable or malformed system transparency preference fails closed.
+    let setting_ok=unsafe{RegGetValueW(HKEY_CURRENT_USER,key.as_ptr(),setting.as_ptr(),RRF_RT_REG_DWORD,std::ptr::null_mut(),(&mut enabled as *mut u32).cast(),&mut bytes)}==0&&bytes==4;
     let Ok(handle)=window.hwnd() else{return false;};let handle=handle.0 as HWND;
     let radius=if custom_outline {1i32} else {2i32}; // native fallback only if Win32 clipping fails
     let no_system_border=0xFFFFFFFE_u32;
@@ -306,9 +373,9 @@ fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
         DwmSetWindowAttribute(handle,34,(&no_system_border as *const u32).cast(),4);
         let result=DwmSetWindowAttribute(handle,38,(&mode as *const i32).cast(),4);
         if preview {
-            // The round region remains in place. Unsupported/remote/accessibility
-            // sessions, or a disabled system transparency preference, stay opaque.
-            if custom_outline&&effects_allowed&&result>=0&&accent_probe(handle,"accent") {
+            // Require the modern DWM response, explicit Windows transparency,
+            // and a preserved native hit region. Do not infer visual success.
+            if custom_outline&&effects_allowed&&setting_ok&&result>=0&&accent_with_native_clip(handle) {
                 return true;
             }
             let _=accent_probe(handle,"off");
@@ -326,7 +393,14 @@ fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
 }
 const FIT_STEP:Duration=Duration::from_millis(16);
 #[derive(Clone,Copy)]
-struct FitMotion { last:FitRect,width:Option<FitAxis>,height:Option<FitAxis> }
+struct FitMotion { last:FitRect,size:FitSize }
+
+fn native_motion_allowed()->bool {
+    let mut enabled=1i32;
+    let found=unsafe{SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,(&mut enabled as *mut i32).cast(),0)};
+    // If Windows cannot report the setting, the WebView preference still applies.
+    found==0||enabled!=0
+}
 
 fn fit_rect(rect:RECT)->FitRect {
     FitRect{x:rect.left,y:rect.top,w:rect.right.saturating_sub(rect.left),h:rect.bottom.saturating_sub(rect.top)}
@@ -410,17 +484,17 @@ fn fit_frame(app:&AppHandle,window:&WebviewWindow,ticket:u64,prior:Option<FitMot
     let target=place.target(wanted);
     let snap=snap||wanted.reduce_motion||previous_place.is_some_and(|p|p.work!=work);
     let continued=prior.filter(|p|p.last==at);
+    let current=(at.w,at.h);
+    let end=(target.w,target.h);
     let mut active=None;
-    let next=if !snap&&(at.w!=target.w||continued.is_some()) {
+    let next=if !snap&&current!=end&&native_motion_allowed() {
         let now=Instant::now();
-        // Each axis can retarget from the last actual HWND frame without
-        // restarting the other axis on a same-mode DOM height update.
-        let width=FitAxis::retarget(continued.and_then(|p|p.width),at.w,target.w,now);
-        let height=FitAxis::retarget(continued.and_then(|p|p.height),at.h,target.h,now);
-        let (w,width)=width.map_or((target.w,None),|m|m.sample(now));
-        let (h,height)=height.map_or((target.h,None),|m|m.sample(now));
+        // Retarget the pair from the last actual HWND frame, not the old
+        // logical endpoint. Repeated identical target reports keep the clock.
+        let size=FitSize::retarget(continued.map(|p|p.size),current,end,now);
+        let ((w,h),size)=size.map_or((end,None),|m|m.sample(now));
         let frame=place.frame(w,h);
-        if width.is_some()||height.is_some(){active=Some(FitMotion{last:frame,width,height});}
+        active=size.map(|size|FitMotion{last:frame,size});
         frame
     }else{target};
     // SetWindowPos and SetWindowRgn can reenter resize/DPI handlers; hold

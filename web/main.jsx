@@ -212,7 +212,7 @@ function App(){
   const flashTimer=useRef(),lastRevision=useRef(-1),settingsFocus=useRef(null),modal=useRef(null);
   const aboutButton=useRef(null),aboutSequence=useRef(0),connectionRevision=useRef(0),connectionRunning=useRef(false);
   const [connection,setConnection]=useState(null),[connectionBusy,setConnectionBusy]=useState(false);
-  const homeFlow=useRef(null),fitState=useRef({wanted:null,sent:null,pending:false});
+  const homeFlow=useRef(null),fitMain=useRef(null),fitState=useRef({wanted:null,sent:null,pending:false});
   const [recentExpanded,setRecentExpanded]=useState(false),recentDrawerId=useId();
   const [transferOpen,setTransferOpen]=useState(false),transferPanelId=useId();
   const transferButton=useRef(null);
@@ -392,35 +392,49 @@ function App(){
       invoke('fit_window',f.sent).catch(()=>{}).finally(()=>{f.pending=false;flush();});
     }
     function request(settings,homeHeight){f.wanted={settings,homeHeight,expanded:settings||drawerOpen,reduceMotion:matchMedia("(prefers-reduced-motion: reduce)").matches};flush();}
-    if(settingsSized){request(true,165);return;}
     const flow=homeFlow.current;
-    if(!flow)return;
-    const main=flow.parentElement, shell=main.parentElement, header=main.previousElementSibling;
-    main.scrollTop=0;
+    const main=fitMain.current;
+    if(!main||!settingsSized&&!flow)return;
+    const shell=main.parentElement, header=main.previousElementSibling;
+    if(!settingsSized)main.scrollTop=0;
+    const roots=settingsSized?[...main.children]:[flow];
     let frame=0;
     const schedule=()=>{
       if(frame)return;
       frame=requestAnimationFrame(()=>{
         frame=0;
-        const bottom=flow.getBoundingClientRect().bottom;
-        const start=shell.getBoundingClientRect().top;
-        if(!flow.getClientRects().length)return;
-        // Fit to the drawer's final layout, not each intermediate animated height.
-        // A scrolled Home likewise retains the same intrinsic target.
-        const drawerCorrection=[...flow.querySelectorAll('[data-home-motion]')].reduce((delta,item)=>{
-          const final=item.dataset.open==='true'?item.querySelector('[data-home-natural]').getBoundingClientRect().height:0;
-          return delta+final-item.getBoundingClientRect().height;
-        },0);
-        const measured=bottom-start+drawerCorrection+main.scrollTop+parseFloat(getComputedStyle(main).paddingBottom)+parseFloat(getComputedStyle(shell).borderBottomWidth);
-        request(false,Math.ceil(measured+5));
+        if(!main.getClientRects().length)return;
+        // Lay out the final drawer at the final width, independently of the
+        // visible in-between viewport. Neither wrapping nor growing a track
+        // half a frame later may send a width-first resize to Windows.
+        const probe=document.createElement('div');
+        probe.className='window-size-probe';
+        probe.style.inlineSize=`calc(${settingsSized||drawerOpen?'430px':'232px'} - 2px - 2 * var(--window-gutter))`;
+        probe.inert=true;
+        probe.setAttribute('aria-hidden','true');
+        for(const root of roots)probe.append(root.cloneNode(true));
+        // Input values don't change row height; never mirror saved secrets.
+        for(const input of probe.querySelectorAll('input')){
+          input.removeAttribute('value');input.value='';
+        }
+        for(const node of probe.querySelectorAll('[id]'))node.removeAttribute('id');
+        main.append(probe);
+        const mainStyle=getComputedStyle(main), shellStyle=getComputedStyle(shell);
+        const measured=probe.getBoundingClientRect().height+header.getBoundingClientRect().height+
+          parseFloat(mainStyle.paddingTop)+parseFloat(mainStyle.paddingBottom)+
+          parseFloat(shellStyle.borderTopWidth)+parseFloat(shellStyle.borderBottomWidth);
+        probe.remove();
+        request(settingsSized,Math.ceil(measured+5));
       });
     };
-    const observer=new ResizeObserver(schedule);
-    observer.observe(flow);
-    if(header)observer.observe(header);
+    // React updates real content; native viewport interpolation does not.
+    // Observe only intrinsic content mutations, never the visible element's
+    // changing width/height (which would feed the animation back into itself).
+    const observer=new MutationObserver(schedule);
+    for(const root of roots)observer.observe(root,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','data-open']});
     schedule();
     return()=>{observer.disconnect();cancelAnimationFrame(frame);};
-  },[ready,settingsSized,drawerOpen]);
+  },[ready,settingsSized,page,historyOpen,drawerOpen,settingsSized&&Boolean(error)]);
   useEffect(()=>{if(!recent.length)setRecentExpanded(false);},[recent.length]);
 
   function changeInput(e){
@@ -493,14 +507,21 @@ function App(){
   return <section className="shell" data-home={!settingsSized} aria-label="MinioDropLink" onDragOver={e=>e.preventDefault()} onDrop={e=>e.preventDefault()}>
    <header className="titlebar" inert={dialogKind?true:undefined} data-tauri-drag-region>
     <span className="brand" data-tauri-drag-region><img alt="" draggable="false" src={brand}/></span><strong data-tauri-drag-region>MinioDropLink</strong><span className="space" data-tauri-drag-region/>
-    {!page&&!historyOpen&&target&&<Choice compact icon="template" value={target.name} label={"上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} title={"当前上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} options={prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket+(t.prefix?'/'+t.prefix:'')}))} disabled={!ready||jobs.running} change={value=>execute('select_template',apply,{value})}/>}
-    {!settingsSized&&!target&&<span className="home-template-slot" aria-hidden="true"/>}
-    {!settingsSized&&<IconButton ref={transferButton} className={'tool transfer-trigger'+(transferOpen?' on':'')} icon="activity" label={transferOpen?'收起上传进度':'查看上传进度'}
-      aria-expanded={transferOpen} aria-controls={transferPanelId} data-running={jobs.running} onClick={()=>setTransferOpen(v=>!v)}/>}
-    <IconButton className={'tool pin '+(prefs.alwaysOnTop?'on':'')} label="窗口置顶" title={prefs.alwaysOnTop?'取消置顶':'窗口置顶'} aria-pressed={Boolean(prefs.alwaysOnTop)} icon="pin" disabled={!ready} onClick={togglePin}/>
-    <IconButton className={'tool '+(page?'on':'')} label="设置" icon="settings" onClick={()=>{setHistoryOpen(false);page?setPage(false):openPrefs();}}/><IconButton className="tool" label="最小化" icon="minus" onClick={()=>execute('minimize_window')}/><IconButton className="tool close" label="关闭" icon="close" onClick={()=>execute('request_close')}/>
+    <div className="title-actions">
+     {!settingsSized&&<div className="title-action-group">
+      {target&&<Choice compact icon="template" value={target.name} label={"上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} title={"当前上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} options={prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket+(t.prefix?'/'+t.prefix:'')}))} disabled={!ready||jobs.running} change={value=>execute('select_template',apply,{value})}/>}
+      <IconButton ref={transferButton} className={'tool transfer-trigger'+(transferOpen?' on':'')} icon="activity" label={transferOpen?'收起上传进度':'查看上传进度'}
+        aria-expanded={transferOpen} aria-controls={transferPanelId} data-running={jobs.running} onClick={()=>setTransferOpen(v=>!v)}/>
+     </div>}
+     <div className="title-action-group">
+      <IconButton className={'tool pin '+(prefs.alwaysOnTop?'on':'')} label="窗口置顶" title={prefs.alwaysOnTop?'取消置顶':'窗口置顶'} aria-pressed={Boolean(prefs.alwaysOnTop)} icon="pin" disabled={!ready} onClick={togglePin}/>
+      <IconButton className={'tool '+(page?'on':'')} label="设置" icon="settings" aria-pressed={Boolean(page)} onClick={()=>{setHistoryOpen(false);page?setPage(false):openPrefs();}}/>
+      <IconButton className="tool" label="最小化" icon="minus" onClick={()=>execute('minimize_window')}/>
+      <IconButton className="tool close" label="关闭" icon="close" onClick={()=>execute('request_close')}/>
+     </div>
+    </div>
    </header>
-   <main className={page?'content settings':historyOpen?'content history':drawerOpen?'content recent-wide':'content'} inert={dialogKind?true:undefined}>
+   <main ref={fitMain} className={page?'content settings':historyOpen?'content history':drawerOpen?'content recent-wide':'content'} inert={dialogKind?true:undefined}>
    {page&&<div className="section settings-fixed-heading">
      <IconButton className="tool" label={page==='templates'?'返回设置':'返回'} icon="back" onClick={backSettings}/>
      <h1 ref={settingsFocus} tabIndex={-1}>{page==='general'?'通用':page==='templates'?'模板管理':page==='template'?(edit.templateId?'编辑模板':'新增模板'):'设置'}</h1>

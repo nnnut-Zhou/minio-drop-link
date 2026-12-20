@@ -6,7 +6,7 @@ param(
     [switch]$HistoryFixture,
     [switch]$HistoryOnly,
     [switch]$GlassProbe,
-    [ValidateSet('off','accent','blur')][string]$GlassMode = 'off'
+    [ValidateSet('off','accent','blur','preview')][string]$GlassMode = 'off'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -438,6 +438,11 @@ function Verify-NativeQA {
     $prefixField = Wait-NativeUI { Find-NativeUI $prefixLabel ([Windows.Automation.ControlType]::Edit) } 'final template field for Save alignment'
     $fieldBounds = $prefixField.Current.BoundingRectangle
     $dpiScale = $settingsProof.Dpi / 96.0
+    $templateWindow = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+    $saveGap = ($templateWindow.Bottom - $saveBounds.Bottom) / $dpiScale
+    if ($saveGap -lt 3 -or $saveGap -gt 74) {
+        throw "The native form clipped Save or kept excessive blank space under it ($saveGap DIP)."
+    }
     if (!(Is-NativeVisibleRect $prefixField) -or
         [Math]::Abs($saveBounds.Width / $dpiScale - 104) -gt 2 -or
         [Math]::Abs($saveBounds.Height / $dpiScale - 40) -gt 2 -or
@@ -465,6 +470,7 @@ function Verify-NativeQA {
     Click-ExactNativeControl $return 'manager back to settings'
     $null = Wait-NativeUI { (Find-NativeUI $labelTemplates ([Windows.Automation.ControlType]::Button)) -and (Current-AboutButton) } 'settings category landing'
     $null = Wait-NativeUI { Native-WidthMatches 430 } 'settings landing stays within its 430-DIP Windows layout'
+    $null = Wait-NativeUI { ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -lt 240*$dpiScale } 'short Settings landing settles without a large blank area'
     Native-Frame '06-settings-categories-native'
     $general = Wait-NativeUI { Find-NativeUI $labelGeneral ([Windows.Automation.ControlType]::Button) } 'General settings category'
     Click-ExactNativeControl $general 'General settings category'
@@ -477,6 +483,7 @@ function Verify-NativeQA {
     }
 
     $null = Wait-NativeUI { Native-WidthMatches 430 } 'General stays within its 430-DIP Windows layout'
+    $null = Wait-NativeUI { ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -lt 270*$dpiScale } 'General settles at its natural compact height'
     $picker = Open-NativeThemePicker
     Send-NativeKey '{HOME}'
     Send-NativeKey '{DOWN}'
@@ -852,6 +859,7 @@ function Get-NativeHomeRailOffsets {
         settings=(Native-Label @(0x8bbe,0x7f6e))
         minimize=(Native-Label @(0x6700,0x5c0f,0x5316))
         close=(Native-Label @(0x5173,0x95ed))
+        activity=(Native-Label @(0x67e5,0x770b,0x4e0a,0x4f20,0x8fdb,0x5ea6))
         drop=(Native-Label @(0x62d6,0x5165,0x6587,0x4ef6,0x6216,0x70b9,0x51fb,0x9009,0x62e9))
     }
     foreach ($key in $names.Keys) {
@@ -860,7 +868,10 @@ function Get-NativeHomeRailOffsets {
             if (!(Is-NativeVisibleRect $item)) { continue }
             $bounds=$item.Current.BoundingRectangle
             if ($key -ne 'drop' -and ($bounds.Top-$area.Top)/$scale -gt 52) { continue }
-            $outcome[$key]=@((($bounds.Left-$area.Left)/$scale),(($bounds.Top-$area.Top)/$scale))
+            # The outer window still expands toward the right when it fits,
+            # but its chrome now follows the right content edge.
+            $horizontal=if ($key -eq 'drop') { ($bounds.Left-$area.Left)/$scale } else { ($area.Right-$bounds.Right)/$scale }
+            $outcome[$key]=@($horizontal,(($bounds.Top-$area.Top)/$scale))
         } catch {
             # The packaged WebView2 may not expose accessible controls on this
             # runner. Native HWND motion and pixel captures remain mandatory.
@@ -875,17 +886,69 @@ function Assert-NativeHomeRail([hashtable]$Folded,[hashtable]$Expanded) {
         $count++
         if ([Math]::Abs($Folded[$key][0]-$Expanded[$key][0]) -gt 2.5 -or
             [Math]::Abs($Folded[$key][1]-$Expanded[$key][1]) -gt 2.5) {
-            throw "Native Home rail control shifted relative to its upper-left edge: $key."
+            throw "Native Home $key shifted from its assigned edge (upload left; chrome right)."
         }
     }
-    if ($count) { Write-Output "Verified stable titlebar/upload-box rail offsets for $count available native controls." }
+    if ($count) { Write-Output "Verified stable native edge anchoring for $count available controls (upload left, chrome right)." }
     else { Write-Output 'LIMIT: no paired UI Automation controls available for separate rail offset checks; native HWND motion evidence remains required.' }
+}
+function Find-NativeMotionCrossing($Trace,[string]$Axis,[double]$Threshold) {
+    $prev=$null
+    foreach($point in $Trace){
+        $v=[double]$point.$Axis
+        if($null -ne $prev -and [double]$prev.$Axis -lt $Threshold -and $v -ge $Threshold){
+            $part=($Threshold-[double]$prev.$Axis)/($v-[double]$prev.$Axis)
+            return $prev.time + $part*($point.time-$prev.time)
+        }
+        $prev=$point
+    }
+    return $null
+}
+function Assert-NativeSynchronizedMotion([string]$Name,$Samples,$From,$To) {
+    $dw=$To.Width-$From.Width
+    $dh=$To.Height-$From.Height
+    if([Math]::Abs($dw) -lt 25 -or [Math]::Abs($dh) -lt 25){throw "Both HWND dimensions must change during $Name."}
+    $trace=@(foreach($s in $Samples){
+        [pscustomobject]@{time=[double]$s.milliseconds;w=([int]$s.width-$From.Width)/$dw;h=([int]$s.height-$From.Height)/$dh}
+    })
+    $worst=($trace|ForEach-Object{[Math]::Abs($_.w-$_.h)}|Measure-Object -Maximum).Maximum
+    if($worst -gt .19){throw ('Window width and height separated into distinct phases in {0} (normalized delta {1:F3}).' -f $Name,$worst)}
+    $paired=0
+    foreach($target in @(.14,.84)){
+        $w=Find-NativeMotionCrossing $trace 'w' $target
+        $h=Find-NativeMotionCrossing $trace 'h' $target
+        if($null -ne $w -and $null -ne $h){
+            if([Math]::Abs($w-$h) -gt 33){throw "The two HWND axes crossed a common progress marker too far apart in $Name."}
+            $paired++
+        }
+    }
+    $t20=Find-NativeMotionCrossing $trace 'w' .20
+    $t50=Find-NativeMotionCrossing $trace 'w' .50
+    $t80=Find-NativeMotionCrossing $trace 'w' .80
+    $distinct=@($trace|Where-Object {$_.w -gt .05 -and $_.w -lt .95}|Select-Object -ExpandProperty w -Unique).Count
+    if($paired -lt 2 -or $distinct -lt 4 -or $null -eq $t20 -or $null -eq $t50 -or $null -eq $t80){
+        Write-Output ("LIMIT: short native sample for $Name (crossings=$paired; intermediate sizes=$distinct); no ease-out timing claim.")
+        return
+    }
+    $early=$t50-$t20
+    $late=$t80-$t50
+    if($late -lt ($early-8)){throw ('Window motion sped up rather than gently slowing in {0}: early={1:F1}ms late={2:F1}ms.' -f $Name,$early,$late)}
+    if($late -lt $early+5){
+        Write-Output ('PASS: both HWND axes changed together in {0}. LIMIT: easing was not clearly distinguishable at this sample cadence (early={1:F1}ms; late={2:F1}ms).' -f $Name,$early,$late)
+    } else {
+        Write-Output ('PASS: both HWND axes changed together and motion decelerated in {0} (max axis delta={1:F3}, 20-50%={2:F1}ms, 50-80%={3:F1}ms).' -f $Name,$worst,$early,$late)
+    }
 }
 function Assert-NativeHomeMotionAnchor([string]$Name,$Folded,$Expanded,[double]$Scale) {
     $work=[Windows.Forms.Screen]::FromHandle($script:nativeQaWindow).WorkingArea
     $inset=[Math]::Round(7*$Scale)
     $samples=@(Import-Csv -LiteralPath (Join-Path $out $Name))
     if ($samples.Count -lt 3) { throw 'The native motion trace was unexpectedly empty.' }
+    if ($Name -match 'close[.]csv$') {
+        Assert-NativeSynchronizedMotion $Name $samples $Expanded $Folded
+    } else {
+        Assert-NativeSynchronizedMotion $Name $samples $Folded $Expanded
+    }
     $maxW=[Math]::Max($Expanded.Width,($samples | ForEach-Object { [int]$_.width } | Measure-Object -Maximum).Maximum)
     $maxH=[Math]::Max($Expanded.Height,($samples | ForEach-Object { [int]$_.height } | Measure-Object -Maximum).Maximum)
     if ($Folded.Left -lt ($work.Left+$inset) -or $Folded.Top -lt ($work.Top+$inset) -or
@@ -957,7 +1020,7 @@ function Verify-HistoryNativePointer {
     Assert-NativeHomeRail $foldedRail (Get-NativeHomeRailOffsets)
     Native-Frame '08-recent-five-native'
 
-    # Native pointer targets the persistent 210-DIP rail, not the far-right 46-DIP history cell.
+    # Native pointer hits well inside the broad collapse cell, not the 46-DIP history cell.
     $collapseX=[int]($expanded.Left+[Math]::Min($expanded.Width*.43,116*$scale))
     $collapseY=[int]($expanded.Bottom-33*$scale)
     $close=[MdlQaBackdrop]::EnterAndSampleSize($p,$pidTest,(Join-Path $out 'motion-home-native-close.csv'),(Join-Path $out '12-home-drawer-close'),$collapseX,$collapseY)
@@ -1039,14 +1102,13 @@ function Verify-NativeHistory {
     $scale = [Math]::Max(1,[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0)
     $centerDelta = [Math]::Abs(($nameBounds.Top+$nameBounds.Height/2)-($copyBounds.Top+$copyBounds.Height/2))/$scale
     $compactApp=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
-    $expectedRail=[Math]::Max(1,[Math]::Min(210,($compactApp.Width/$scale)-22))
-    $expectedToggle=[Math]::Min(172,$expectedRail)
-    $actualCenter=($toggleBounds.Left+$toggleBounds.Width/2-$compactApp.Left)/$scale
+    $leftGutter=($toggleBounds.Left-$compactApp.Left)/$scale
+    $rightGutter=($compactApp.Right-$toggleBounds.Right)/$scale
     if (!(Is-NativeVisibleRect $add) -or $nameBounds.Top -lt ($addBounds.Bottom-2) -or $centerDelta -gt 5 -or
-        [Math]::Abs($toggleBounds.Width/$scale-$expectedToggle) -gt 3 -or
-        [Math]::Abs($actualCenter-(11+$expectedRail/2)) -gt 3 -or
+        [Math]::Abs($leftGutter-$rightGutter) -gt 2 -or $leftGutter -lt 7 -or $leftGutter -gt 18 -or
+        $toggleBounds.Width/$scale -lt ($compactApp.Width/$scale)-36 -or
         $toggleBounds.Top -lt ([Math]::Max($nameBounds.Bottom,$copyBounds.Bottom)-2)) {
-        throw 'Compact history needs filename/Copy on one row and a separate 172-DIP disclosure centered in the 210-DIP rail.'
+        throw 'Compact history needs filename/Copy on one row and the separate full inner-width disclosure below.'
     }
     if ((Find-NativeUI 'QA-link-9.txt' ([Windows.Automation.ControlType]::Button)) -or
         (Is-NativeVisibleRect (Find-NativeUI $unknown $null))) {
@@ -1330,6 +1392,156 @@ function Verify-NativeTemplateCredentials {
     # Intentionally no screenshot while the credentials are visible.
     Write-Output 'PASS: native UIA switched saved template A to B and reopened A; only the active saved editor displayed its enabled plaintext fields. The manager and settings did not expose these fixture values.'
 }
+function Get-QAHomeButton([string]$Label) {
+    return Wait-NativeUI {
+        $n=Find-NativeUI $Label ([Windows.Automation.ControlType]::Button)
+        if (Is-NativeVisibleRect $n) { $n }
+    } 'visible known control in the synthetic Home layout'
+}
+function Assert-NativeInk([string]$Frame,[string]$Kind,$Rect,$App,[double]$Scale,[switch]$Accent,[switch]$Dots) {
+    $ink=[MdlQaBackdrop]::ReadInk((Join-Path $out "$Frame.png"),$App,$Rect.Left,$Rect.Top,$Rect.Right,$Rect.Bottom,$Scale,[bool]$Accent)
+    if (!$ink -or $ink.Pixels -lt 4 -or $ink.Width/$Scale -lt 4 -or $ink.Width/$Scale -gt 27 -or
+        [Math]::Abs($ink.CenterX-($Rect.Left+$Rect.Width/2))/$Scale -gt 4 -or
+        [Math]::Abs($ink.CenterY-($Rect.Top+$Rect.Height/2))/$Scale -gt 6 -or ($Dots -and $ink.Groups -ne 3)) {
+        $counts=if ($ink) {"pixels=$($ink.Pixels); groups=$($ink.Groups); width=$([Math]::Round($ink.Width/$Scale,1)); dx=$([Math]::Round(($ink.CenterX-($Rect.Left+$Rect.Width/2))/$Scale,1))"} else {'no controlled pixel crop'}
+        throw "Native $Kind visible glyph was not centered/recognizable in $Frame ($counts)."
+    }
+    return [pscustomobject]@{kind=$Kind; pixels=$ink.Pixels; groups=$ink.Groups; widthDip=[Math]::Round($ink.Width/$Scale,2);
+        centerDeltaDip=[Math]::Round(($ink.CenterX-($Rect.Left+$Rect.Width/2))/$Scale,2)}
+}
+function Get-QARecentRowBounds {
+    $label=Native-Label @(0x6700,0x8fd1,0x5b8c,0x6210)
+    $root=[Windows.Automation.AutomationElement]::FromHandle($script:nativeQaWindow)
+    $cond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$label)
+    $nodes=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$cond)
+    for($i=0;$i -lt [Math]::Min(6,$nodes.Count);$i++){
+        $node=$nodes[$i]
+        if (!(Is-NativeVisibleRect $node) -or !(Find-NativeUI 'QA-link-9.txt' $null -within $node)) { continue }
+        $list=$node.Current.BoundingRectangle
+        if($list.Width -ge 100){return $list}
+    }
+    return $null
+}
+function Test-QAConfiguredHomeSnapshot([string]$Theme,[string]$Phase,[string]$RouteLabel) {
+    $expanded=$Phase -eq 'expanded'
+    $expectedWidth=if ($expanded) { 430 } else { 232 }
+    $null=Wait-NativeUI { Native-WidthMatches $expectedWidth } 'settled configured native Home dimensions' 65
+    $frame="13-home-$Theme-$Phase-native"
+    Native-Frame $frame | Out-Host
+    $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+    $scale=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0
+    $dropLabel=Native-Label @(0x62d6,0x5165,0x6587,0x4ef6,0x6216,0x70b9,0x51fb,0x9009,0x62e9)
+    $drop=(Get-QAHomeButton $dropLabel).Current.BoundingRectangle
+    $expandLabel=Native-Label @(0x5c55,0x5f00,0x6700,0x8fd1,0x8bb0,0x5f55)
+    $collapseLabel=Native-Label @(0x6536,0x8d77,0x6700,0x8fd1,0x8bb0,0x5f55)
+    $fullLabel=Native-Label @(0x67e5,0x770b,0x5168,0x90e8,0x5386,0x53f2,0x8bb0,0x5f55)
+    $foldLabel=if($expanded){$collapseLabel}else{$expandLabel}
+    $toggle=(Get-QAHomeButton $foldLabel).Current.BoundingRectangle
+    $footerRight=$toggle.Right
+    if($expanded){
+        $history=(Get-QAHomeButton $fullLabel).Current.BoundingRectangle
+        if([Math]::Abs($history.Width/$scale-46) -gt 2.5 -or ($history.Left-$toggle.Right)/$scale -lt 4 -or
+            [Math]::Abs(($history.Top+$history.Height/2)-($toggle.Top+$toggle.Height/2))/$scale -gt 3){
+            throw 'The independent 46-DIP history action and disclosure must share one footer row.'
+        }
+        $footerRight=$history.Right
+    } elseif(Is-NativeVisibleRect (Find-NativeUI $fullLabel ([Windows.Automation.ControlType]::Button))){
+        throw 'The independent history action was visible while the drawer was closed.'
+    }
+    if([Math]::Abs(($toggle.Left-$drop.Left)/$scale) -gt 2.5 -or [Math]::Abs(($footerRight-$drop.Right)/$scale) -gt 2.5){
+        throw "Native $Phase footer and drop zone do not share their inner edges."
+    }
+    $row=Get-QARecentRowBounds
+    if($row){
+        if([Math]::Abs(($row.Left-$drop.Left)/$scale) -gt 2.5 -or [Math]::Abs(($row.Right-$drop.Right)/$scale) -gt 2.5){
+            throw "Native $Phase history and drop zone do not share their inner edges."
+        }
+    } else {
+        Write-Host "LIMIT: $frame UIA did not expose the history list container. Its rendered rows are in the native screenshot; their exact edges were not automatically asserted."
+    }
+    $glyph=@((Assert-NativeInk $frame 'upload mark' $drop $app $scale -Accent),
+            (Assert-NativeInk $frame 'footer mark' $toggle $app $scale -Dots:(!$expanded)))
+    $actions=[ordered]@{
+        template=$RouteLabel
+        activity=(Native-Label @(0x67e5,0x770b,0x4e0a,0x4f20,0x8fdb,0x5ea6))
+        pin=(Native-Label @(0x7a97,0x53e3,0x7f6e,0x9876))
+        settings=(Native-Label @(0x8bbe,0x7f6e))
+        minimize=(Native-Label @(0x6700,0x5c0f,0x5316))
+        close=(Native-Label @(0x5173,0x95ed))
+    }
+    $byName=[ordered]@{}
+    $previous=$null
+    foreach($key in $actions.Keys){
+        $current=(Get-QAHomeButton $actions[$key]).Current.BoundingRectangle
+        if(($current.Top-$app.Top)/$scale -gt 43 -or $current.Bottom -gt $drop.Top -or
+            ($previous -and ($current.Left -lt $previous.Right-1 -or
+                [Math]::Abs(($current.Top+$current.Height/2)-($previous.Top+$previous.Height/2))/$scale -gt 2.5))){
+            throw "Native $Phase title action $key wraps, overlaps, or sits off the shared row."
+        }
+        $byName[$key]=[Math]::Round(($app.Right-$current.Right)/$scale,2)
+        $glyph+=Assert-NativeInk $frame "titlebar $key" $current $app $scale
+        $previous=$current
+    }
+    if($byName.close -lt 5 -or $byName.close -gt 16){
+        throw "Native $Phase close control is not in the right chrome gutter."
+    }
+    $luma=Header-Lightness $frame
+    if(($Theme -eq 'light' -and $luma -lt 140) -or ($Theme -eq 'dark' -and $luma -gt 125)){
+        throw "Native captured $Phase frame did not show the requested $Theme palette ($luma)."
+    }
+    $report=[pscustomobject]@{theme=$Theme;phase=$Phase;widthPx=$app.Width;heightPx=$app.Height;scale=$scale;
+        historyEdgesVerified=[bool]$row;rightActionOffsetsDip=$byName;glyphs=$glyph}
+    $report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $out "$frame.json") -Encoding UTF8
+    Write-Host "PASS: packaged native $Theme $Phase Home at $expectedWidth DIP, checked footer/drop alignment, actual centered marks, and six painted titlebar actions."
+    return $report
+}
+function Verify-QAConfiguredHomeLayouts([string]$Theme,[string]$RouteLabel) {
+    if(!$HistoryFixture){Write-Host 'LIMIT: no recent-record fixture supplied; configured Home drawer layouts not measured.';return}
+    Assert-QANativeNoCredentialsOutsideEditor
+    $fold=Test-QAConfiguredHomeSnapshot $Theme 'compact' $RouteLabel
+    $expandLabel=Native-Label @(0x5c55,0x5f00,0x6700,0x8fd1,0x8bb0,0x5f55)
+    $collapseLabel=Native-Label @(0x6536,0x8d77,0x6700,0x8fd1,0x8bb0,0x5f55)
+    Click-ExactNativeControl (Get-QAHomeButton $expandLabel) 'configured footer opens recent history'
+    $wide=Test-QAConfiguredHomeSnapshot $Theme 'expanded' $RouteLabel
+    Click-ExactNativeControl (Get-QAHomeButton $collapseLabel) 'configured footer closes recent history'
+    $closed=Test-QAConfiguredHomeSnapshot $Theme 'reclosed' $RouteLabel
+    foreach($key in $fold.rightActionOffsetsDip.Keys){
+        if([Math]::Abs($fold.rightActionOffsetsDip[$key]-$wide.rightActionOffsetsDip[$key]) -gt 2.5 -or
+            [Math]::Abs($fold.rightActionOffsetsDip[$key]-$closed.rightActionOffsetsDip[$key]) -gt 2.5){
+            throw "Native $Theme titlebar $key does not keep its right-edge anchor through expansion and closing."
+        }
+    }
+    if([Math]::Abs($fold.heightPx-$closed.heightPx) -gt 3){throw 'Configured Home did not recover its prior height.'}
+}
+function Set-QAHomeLightTheme {
+    $settingsLabel=Native-Label @(0x8bbe,0x7f6e)
+    $generalLabel=Native-Label @(0x901a,0x7528)
+    $labelBack=Native-Label @(0x8fd4,0x56de)
+    $labelTheme=Native-Label @(0x5916,0x89c2)
+    $labelSystem=Native-Label @(0x8ddf,0x968f,0x7cfb,0x7edf)
+    $labelLight=Native-Label @(0x6d45,0x8272)
+    $labelDark=Native-Label @(0x6697,0x8272)
+    $labelAbout=Native-Label @(0x5173,0x4e8e)
+    Click-ExactNativeControl (Get-QAHomeButton $settingsLabel) 'settings to switch the synthetic Home palette'
+    Click-ExactNativeControl (Get-QAHomeButton $generalLabel) 'General to switch the synthetic Home palette'
+    $null=Open-NativeThemePicker
+    Send-NativeKey '{HOME}'
+    Send-NativeKey '{DOWN}'
+    Send-NativeKey '{ENTER}'
+    $null=Wait-NativeUI { Native-ClosedPicker } 'light theme selection returns focus in General'
+    Click-ExactNativeControl (Get-QAHomeButton $labelBack) 'General back after light theme'
+    $null=Wait-NativeUI { Current-AboutButton } 'settings landing after applying light theme'
+    Click-ExactNativeControl (Get-QAHomeButton $labelBack) 'Home after light theme'
+}
+function Verify-QAIdleTransfer([string]$Theme) {
+    $openLabel=Native-Label @(0x67e5,0x770b,0x4e0a,0x4f20,0x8fdb,0x5ea6)
+    $closeLabel=Native-Label @(0x6536,0x8d77,0x4e0a,0x4f20,0x8fdb,0x5ea6)
+    $idleLabel=Native-Label @(0x6682,0x65e0,0x4e0a,0x4f20)
+    Click-ExactNativeControl (Get-QAHomeButton $openLabel) 'native idle transfer surface'
+    $null=Wait-NativeUI { $n=Find-NativeUI $idleLabel $null; if(Is-NativeVisibleRect $n){$n} } 'configured idle transfer shows no uploads'
+    Native-Frame "13-home-$Theme-idle-transfer-native"
+    Click-ExactNativeControl (Get-QAHomeButton $closeLabel) 'close the idle transfer surface'
+}
 function Verify-NativeTemplateManager {
     # Run after the no-default Explorer QA, which must see an untouched empty
     # profile. No template below can reach a network: endpoints are .invalid
@@ -1391,7 +1603,14 @@ function Verify-NativeTemplateManager {
     } 'valid template popup in configured compact native surface'
     Native-Frame '11-configured-compact-template-menu-native'
     Send-NativeKey '{ESC}'
+    $null=Wait-NativeUI { !(Find-NativeUI $uploadRouteLabel ([Windows.Automation.ControlType]::List)) } 'configured Home dismissed its template listbox'
     Write-Output 'PASS: configured compact Home keeps the template icon completely above the upload box; the genuine Windows WebView2 opens its listbox inside the native outer bounds.'
+    Verify-QAConfiguredHomeLayouts 'dark' $uploadRouteLabel
+    Verify-QAIdleTransfer 'dark'
+    Set-QAHomeLightTheme
+    Verify-QAConfiguredHomeLayouts 'light' $uploadRouteLabel
+    Verify-QAIdleTransfer 'light'
+    Write-Output 'LIMIT: these native screenshots exercise configured idle and drawer states; this fixture never starts an active upload, and this is not mixed-monitor or actual desktop Acrylic validation.'
 }
 
 if ($Desktop) {
@@ -1745,6 +1964,41 @@ public sealed class MdlQaBackdrop : Form {
     private static bool OwnedCrop(Rectangle area,IntPtr app,IntPtr backdrop) {
         return CropOwnershipFailure(area,app,backdrop)==null;
     }
+    public sealed class Ink {
+        public double CenterX, CenterY;
+        public int Pixels, Width, Groups;
+    }
+    private static int Luma(Color c) { return (54*c.R+183*c.G+19*c.B)/256; }
+    public static Ink ReadInk(string png, Rectangle app,double l,double t,double r,double b,double scale,bool accent) {
+        // The screenshots use an exact six physical pixel margin. Do not
+        // silently inspect unrelated pixels or a frame from another window size.
+        using(var image=new Bitmap(png)) {
+            if(image.Width!=app.Width+12||image.Height!=app.Height+12||scale<=0)return null;
+            int x0=(int)Math.Ceiling(l-app.Left+6+Math.Min(accent?12:5,(r-l)/scale*.23)*scale);
+            int x1=(int)Math.Floor(r-app.Left+6-Math.Min(accent?12:5,(r-l)/scale*.23)*scale);
+            int y0=(int)Math.Ceiling(t-app.Top+6+Math.Min(accent?10:5,(b-t)/scale*.23)*scale);
+            int y1=(int)Math.Floor(b-app.Top+6-Math.Min(accent?10:5,(b-t)/scale*.23)*scale);
+            if(x0<6||y0<6||x1>image.Width-6||y1>image.Height-6||x1<=x0||y1<=y0)return null;
+            var levels=new int[256];
+            for(int y=y0;y<y1;y++) for(int x=x0;x<x1;x++) levels[Luma(image.GetPixel(x,y))]++;
+            int sky=0,n=0,half=(x1-x0)*(y1-y0)/2;
+            for(;sky<255;sky++){n+=levels[sky];if(n>half)break;}
+            int loX=x1,hiX=x0,loY=y1,hiY=y0,pixels=0;
+            bool[] columns=new bool[x1-x0];
+            for(int y=y0;y<y1;y++) for(int x=x0;x<x1;x++) {
+                var c=image.GetPixel(x,y);
+                bool include=accent?(c.B-c.G>=29&&c.B-c.R>=17&&Math.Abs(Luma(c)-sky)>=22):Math.Abs(Luma(c)-sky)>=35;
+                if(!include)continue;
+                pixels++;columns[x-x0]=true;
+                loX=Math.Min(loX,x);hiX=Math.Max(hiX,x);loY=Math.Min(loY,y);hiY=Math.Max(hiY,y);
+            }
+            if(pixels==0)return new Ink();
+            int groups=0;bool prev=false;
+            foreach(bool column in columns){if(column&&!prev)groups++;prev=column;}
+            return new Ink { CenterX=(loX+hiX+1)/2.0+app.Left-6, CenterY=(loY+hiY+1)/2.0+app.Top-6,
+                Pixels=pixels,Width=hiX-loX+1,Groups=groups };
+        }
+    }
     public static bool WriteWindow(IntPtr handle,int expectedProcess,string file) {
         captureFailure="synthetic-backdrop-unavailable";
         if(instance==null || !Ready.WaitOne(0) || instance.IsDisposed) return false;
@@ -1846,7 +2100,9 @@ try {
     foreach ($key in @('WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER','WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER','MINIODROPLINK_UPGRADE_QA')) {
         $launch.EnvironmentVariables.Remove($key)
     }
-    if ($GlassProbe) {
+    if ($GlassProbe -and $GlassMode -eq 'preview') {
+        $launch.Arguments = '--test-window-glass'
+    } elseif ($GlassProbe) {
         $launch.EnvironmentVariables['MINIODROPLINK_UPGRADE_QA'] = '1'
         $launch.EnvironmentVariables['MINIODROPLINK_GLASS_PROBE'] = $GlassMode
     }
