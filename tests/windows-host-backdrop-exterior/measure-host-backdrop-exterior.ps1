@@ -69,6 +69,7 @@ public static class NativeHostGlassQA {
   [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd,uint kind);
   [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(P p);
+  [DllImport("user32.dll")] private static extern IntPtr WindowFromPhysicalPoint(P p);
   [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int w,int h,uint flags);
   [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr mode);
   [DllImport("user32.dll",SetLastError=true)] private static extern IntPtr SendMessageTimeout(IntPtr hwnd,uint msg,UIntPtr w,IntPtr l,uint flags,uint millis,out UIntPtr result);
@@ -98,20 +99,66 @@ public static class NativeHostGlassQA {
       throw new InvalidOperationException("Standalone native probe did not accept the synthetic mode/phase command.");
   }
   private const int Margin=6;
-  private static void Verify(IntPtr app,IntPtr bg,int pid,Rectangle bounds,Rectangle area,bool visible) {
-    if(!OwnHandle(app,pid)||!Own(bg,pid)||IsWindowVisible(app)!=visible||Bounds(app)!=bounds||!Bounds(bg).Contains(area))
-      throw new InvalidOperationException("Synthetic HWND ownership, position or visibility changed.");
-    if(visible && GetAncestor(GetForegroundWindow(),2)!=app)
-      throw new InvalidOperationException("Overlay is not the exact foreground fixture.");
-    if(Hit(bounds.Left+bounds.Width/2,bounds.Top+bounds.Height/2)!=(visible?app:bg))
-      throw new InvalidOperationException("Expected synthetic window does not own the center hit.");
+  private static string Category(IntPtr hit,IntPtr pane,IntPtr bg) {
+    return hit==IntPtr.Zero?"none":hit==pane?"fixture-overlay":hit==bg?"fixture-bg":"foreign";
+  }
+  private static string Layout(IntPtr pane,IntPtr bg,Rectangle bounds,Rectangle area,bool visible) {
+    var center=new P{x=bounds.Left+bounds.Width/2,y=bounds.Top+bounds.Height/2};
+    var logical=GetAncestor(WindowFromPoint(center),2);
+    var physical=GetAncestor(WindowFromPhysicalPoint(center),2);
+    return "expected="+(visible?"fixture-overlay":"fixture-bg")+", center="+Category(logical,pane,bg)+
+      ", centerPhysical="+Category(physical,pane,bg)+", foreground="+Category(GetAncestor(GetForegroundWindow(),2),pane,bg)+
+      ", margin="+Category(Hit(area.Left+1,area.Top+1),pane,bg)+"/"+Category(Hit(area.Right-2,area.Bottom-2),pane,bg)+
+      ", overlayVisible="+IsWindowVisible(pane)+", bgVisible="+IsWindowVisible(bg)+
+      ", dpi="+GetDpiForWindow(pane)+"/"+GetDpiForWindow(bg);
+  }
+  private static void BringOwnLayer(IntPtr h,int pid) {
+    // HWND_TOP only, never topmost. No move, resize, activation of a foreign
+    // window, or persistent desktop settings. Do not reorder any unowned HWND.
+    if(!Own(h,pid)||!SetWindowPos(h,IntPtr.Zero,0,0,0,0,0x0013))
+      throw new InvalidOperationException("Could not place the exact synthetic layer above the previous desktop stack.");
+  }
+  private static bool FixtureStationary(IntPtr pane,IntPtr bg,int pid,Rectangle bounds,Rectangle area,bool visible) {
+    return OwnHandle(pane,pid)&&Own(bg,pid)&&IsWindowVisible(pane)==visible&&Bounds(pane)==bounds&&Bounds(bg).Contains(area);
+  }
+  private static bool ExpectedHits(IntPtr pane,IntPtr bg,Rectangle bounds,Rectangle area,bool visible) {
+    var expected=visible?pane:bg;
+    return (!visible||GetAncestor(GetForegroundWindow(),2)==pane)&&
+      Hit(bounds.Left+bounds.Width/2,bounds.Top+bounds.Height/2)==expected&&
+      Hit(area.Left+1,area.Top+1)==bg&&Hit(area.Right-2,area.Bottom-2)==bg;
+  }
+  private static void WaitForOwnedStack(IntPtr pane,IntPtr bg,int pid,Rectangle bounds,Rectangle area,bool visible,string stage) {
+    for(int attempt=0;attempt<=6;attempt++) {
+      if(!FixtureStationary(pane,bg,pid,bounds,area,visible))
+        throw new InvalidOperationException(stage+": synthetic fixture position, ownership or visibility changed; image withheld.");
+      if(ExpectedHits(pane,bg,bounds,area,visible)){
+        if(attempt>0)Console.WriteLine(stage+": owned stack recovered after "+attempt+" bounded reorder attempt(s).");
+        return;
+      }
+      if(attempt==0)Console.WriteLine(stage+": initial stack "+Layout(pane,bg,bounds,area,visible));
+      if(attempt==6)break;
+      BringOwnLayer(bg,pid);
+      if(visible) {
+        BringOwnLayer(pane,pid);
+        SetForegroundWindow(pane);
+      } else {
+        SetForegroundWindow(bg);
+      }
+      if(DwmFlush()<0)throw new InvalidOperationException(stage+": DWM did not settle the fixture order.");
+      Thread.Sleep(110);
+    }
+    throw new InvalidOperationException(stage+": owned stack not established; image withheld. "+Layout(pane,bg,bounds,area,visible));
+  }
+  private static void Verify(IntPtr app,IntPtr bg,int pid,Rectangle bounds,Rectangle area,bool visible,string stage) {
+    if(!FixtureStationary(app,bg,pid,bounds,area,visible)||!ExpectedHits(app,bg,bounds,area,visible))
+      throw new InvalidOperationException(stage+": synthetic reference/exact-window ownership changed, image withheld. "+Layout(app,bg,bounds,area,visible));
     // Sweep every pixel, not only the exterior corners or an 8px grid. Any
     // unrelated window denies the crop. A visual overflow can still exist
     // where hit testing sees bg; the offline pixel comparison detects it.
     for(int y=area.Top; y<area.Bottom; y++)for(int x=area.Left;x<area.Right;x++) {
       var owner=Hit(x,y);
       if(owner!=bg&&(!visible||owner!=app))
-        throw new InvalidOperationException("A non-fixture window intersects the crop; image withheld.");
+        throw new InvalidOperationException(stage+": non-fixture pixel owner at local ("+(x-area.Left)+","+(y-area.Top)+"); image withheld.");
     }
   }
   private static byte[] ReadMask(IntPtr pane,Rectangle area) {
@@ -126,12 +173,15 @@ public static class NativeHostGlassQA {
     } finally { DeleteObject(rgn); }
   }
   private static void Capture(IntPtr pane,IntPtr bg,int pid,Rectangle bounds,Rectangle area,bool visible,string file) {
-    Verify(pane,bg,pid,bounds,area,visible);
-    if(DwmFlush()<0)throw new InvalidOperationException("DWM did not complete the synthetic frame.");
+    var stage=Path.GetFileNameWithoutExtension(file);
+    WaitForOwnedStack(pane,bg,pid,bounds,area,visible,stage);
+    Verify(pane,bg,pid,bounds,area,visible,stage+" pre-capture");
+    if(DwmFlush()<0)throw new InvalidOperationException(stage+": DWM did not complete the synthetic frame.");
     using(var frame=new Bitmap(area.Width,area.Height)) {
       using(var g=Graphics.FromImage(frame))g.CopyFromScreen(area.Location,Point.Empty,area.Size);
-      Verify(pane,bg,pid,bounds,area,visible);
+      Verify(pane,bg,pid,bounds,area,visible,stage+" post-capture");
       frame.Save(file,ImageFormat.Png);
+      Console.WriteLine(stage+": exact full-frame ownership verified and synthetic PNG saved.");
     }
   }
   private static void Reference(IntPtr pane,IntPtr bg,int pid,Rectangle bounds,Rectangle area,string file) {
@@ -141,7 +191,10 @@ public static class NativeHostGlassQA {
       Capture(pane,bg,pid,bounds,area,false,file);
     } finally {
       if(!OwnHandle(pane,pid))throw new InvalidOperationException("Stopped only because the exact overlay no longer exists.");
-      ShowWindow(pane,5);
+      // Bring the bare fixture up first, then show only its test overlay.
+      BringOwnLayer(bg,pid);
+      ShowWindow(pane,4);
+      BringOwnLayer(pane,pid);
       SetForegroundWindow(pane);
     }
   }
@@ -150,7 +203,7 @@ public static class NativeHostGlassQA {
     if(old==IntPtr.Zero)throw new InvalidOperationException("Per-monitor native coordinates unavailable.");
     try {
       if(!Own(pane,pid)||!Own(bg,pid))throw new InvalidOperationException("Owned native fixture HWNDs disappeared.");
-      SetWindowPos(pane,IntPtr.Zero,0,0,0,0,0x13); SetForegroundWindow(pane);
+      BringOwnLayer(bg,pid); BringOwnLayer(pane,pid); SetForegroundWindow(pane);
       var bounds=Bounds(pane); var area=Rectangle.Inflate(bounds,Margin,Margin);
       uint dpi=GetDpiForWindow(pane);
       if(bounds.Width<200||bounds.Width>1000||bounds.Height<90||bounds.Height>500||dpi<96||dpi>480)
