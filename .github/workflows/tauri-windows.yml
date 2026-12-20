@@ -1,60 +1,14 @@
-name: Windows notification native API diagnostic
+name: Compare per-user Windows notification identity registration
 on:
   push:
     branches: ['feature/windows-upload-notification']
 permissions:
   contents: read
+  actions: read
 jobs:
-  compile:
-    runs-on: windows-2025
-    timeout-minutes: 18
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Stage verified patch directly from Git blob
-        shell: pwsh
-        run: |
-          $patch=Join-Path $env:RUNNER_TEMP 'patch_notification_trace.py'
-          python -c "import pathlib,subprocess,sys; pathlib.Path(sys.argv[1]).write_bytes(subprocess.check_output(['git','show','HEAD:tests/controlled-native-notification/patch_notification_trace.py']))" $patch
-          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -Algorithm SHA256 $patch).Hash.ToLowerInvariant() -ne '4f264a16052ebeaf8dad21a306a166e8353712f1e6d74bf7f436636959d2a447') { throw 'Unexpected QA patch' }
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: 62e1dd5865c0a18e48d72e50be8e0a9faa262727
-          persist-credentials: false
-      - name: Compile isolated diagnostic and reverse changes in scratch
-        shell: pwsh
-        run: |
-          if ((git rev-parse HEAD).Trim() -ne '62e1dd5865c0a18e48d72e50be8e0a9faa262727') { throw 'Wrong original source' }
-          $patch=Join-Path $env:RUNNER_TEMP 'patch_notification_trace.py'
-          npm ci --no-audit --no-fund
-          if ($LASTEXITCODE) { throw 'Restore frontend failed' }
-          npm run build
-          if ($LASTEXITCODE) { throw 'Build frontend failed' }
-          python $patch --checkout "$PWD" --check
-          if ($LASTEXITCODE) { throw 'Patch is not reversible' }
-          python $patch --checkout "$PWD" --apply
-          if ($LASTEXITCODE) { throw 'Patch apply failed' }
-          try {
-            cargo build --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml
-            if ($LASTEXITCODE) { throw 'Build diagnostic failed' }
-            ./scripts/package-tauri.ps1 -Application (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path -OutputDirectory (Join-Path $env:RUNNER_TEMP 'qa-diagnostic')
-          } finally {
-            python $patch --checkout "$PWD" --restore
-            if ($LASTEXITCODE) { throw 'Patch restore failed' }
-          }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: diagnostic-installer-not-for-release
-          path: |
-            ${{ runner.temp }}/qa-diagnostic/MinioDropLink-v0.5.1-windows-x64-setup.exe
-            ${{ runner.temp }}/qa-diagnostic/MinioDropLink-v0.5.1-windows-x64-setup.exe.sha256
-          if-no-files-found: error
-          retention-days: 1
-  client:
-    needs: compile
+  compare:
     runs-on: windows-11-arm
-    timeout-minutes: 9
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -62,24 +16,46 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: diagnostic-installer-not-for-release
+          run-id: 50662814498
+          repository: nnnut-Zhou/minio-drop-link
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/notification-private
-      - name: Read exact native API result after real background uploads
+      - name: Compare same test installer with one temporary app-owned identity value
         shell: powershell
         run: |
+          $ErrorActionPreference='Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Requires hosted disposable Windows QA' }
           $installer=Join-Path $env:RUNNER_TEMP 'notification-private/MinioDropLink-v0.5.1-windows-x64-setup.exe'
           $sha=(Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
-          if ((Get-Content -Raw ($installer+'.sha256')).Trim() -cne ($sha+'  '+[IO.Path]::GetFileName($installer))) { throw 'Diagnostic installer checksum mismatch' }
+          if ($sha -cne 'a0369e609f33a83c78362df30bde7d0de7000f56217407d244edd328b7d0ec3d' -or (Get-Content -Raw ($installer+'.sha256')).Trim() -cne ($sha+'  '+[IO.Path]::GetFileName($installer))) { throw 'Not the exact prior diagnostic installer' }
           $out=Join-Path $env:RUNNER_TEMP 'mdl-native-toast-evidence'
           $env:MINIODROPLINK_NOTIFICATION_QA_TRACE=Join-Path $out 'notification-native-trace.jsonl'
-          python ./tests/controlled-native-notification/tauri_notification_s3.py --installer "$installer" --output "$out" --require-banner
-          $queueCode=$LASTEXITCODE
-          if (!(Test-Path -LiteralPath $env:MINIODROPLINK_NOTIFICATION_QA_TRACE)) { throw 'No native trace; diagnostic path could not open' }
-          Get-Content -LiteralPath $env:MINIODROPLINK_NOTIFICATION_QA_TRACE
-          if ($queueCode -ne 0) { throw 'Banner not established; native stage trace is separate' }
+          $appId='com.nnnut-zhou.minio-drop-link'
+          $key="HKCU:\Software\Classes\AppUserModelId\$appId"
+          if (Test-Path -LiteralPath $key) { throw 'QA must not change an existing application identity' }
+          $label='MinioDropLink'
+          $created=$false
+          try {
+            $null=New-Item -Path $key
+            $created=$true
+            $null=New-ItemProperty -LiteralPath $key -Name 'DisplayName' -Value $label -PropertyType String
+            python ./tests/controlled-native-notification/tauri_notification_s3.py --installer "$installer" --output "$out" --require-banner
+            $nativeExit=$LASTEXITCODE
+            if (!(Test-Path -LiteralPath $env:MINIODROPLINK_NOTIFICATION_QA_TRACE)) { throw 'Native trace did not open' }
+            Get-Content -LiteralPath $env:MINIODROPLINK_NOTIFICATION_QA_TRACE
+            if ($nativeExit -ne 0) { throw 'Banner not established; review whether app registry identity changed the native API result' }
+          } finally {
+            if ($created -and (Test-Path -LiteralPath $key)) {
+              $item=Get-Item -LiteralPath $key
+              if ($item.SubKeyCount -eq 0 -and $item.ValueCount -eq 1 -and $item.GetValue('DisplayName') -ceq $label) {
+                Remove-Item -LiteralPath $key
+              }
+            }
+          }
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: native-notification-api-diagnostic
+          name: notification-app-identity-comparison
           path: |
             ${{ runner.temp }}/mdl-native-toast-evidence/*.json
             ${{ runner.temp }}/mdl-native-toast-evidence/notification-native-trace.jsonl
