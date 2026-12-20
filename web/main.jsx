@@ -463,7 +463,7 @@ function App(){
   return <section className="shell" aria-label="MinioDropLink" onDragOver={e=>e.preventDefault()} onDrop={e=>e.preventDefault()}>
    <header className="titlebar" inert={dialogKind?true:undefined} data-tauri-drag-region>
     <span className="brand" data-tauri-drag-region><img alt="" draggable="false" src={brand}/></span><strong data-tauri-drag-region>MinioDropLink</strong><span className="space" data-tauri-drag-region/>
-    {(!!recent.length||historyIssue)&&!page&&<IconButton ref={historyButton} className={'tool '+(historyOpen?'on':'')} label="历史记录" icon="history" onClick={()=>historyOpen?closeHistory():showHistory()}/>}
+    {!page&&!historyOpen&&target&&<Choice compact icon="template" value={target.name} label={"上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} title={"当前上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} options={prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket+(t.prefix?'/'+t.prefix:'')}))} disabled={!ready||jobs.running} change={value=>execute('select_template',apply,{value})}/>}
     <IconButton className={'tool pin '+(prefs.alwaysOnTop?'on':'')} label="窗口置顶" title={prefs.alwaysOnTop?'取消置顶':'窗口置顶'} aria-pressed={Boolean(prefs.alwaysOnTop)} icon="pin" disabled={!ready} onClick={togglePin}/>
     <IconButton className={'tool '+(page?'on':'')} label="设置" icon="settings" onClick={()=>{setHistoryOpen(false);page?setPage(false):openPrefs();}}/><IconButton className="tool" label="最小化" icon="minus" onClick={()=>execute('minimize_window')}/><IconButton className="tool close" label="关闭" icon="close" onClick={()=>execute('request_close')}/>
    </header>
@@ -512,19 +512,16 @@ function App(){
       options={[{value:'',label:'选择上传模板'},...prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket}))]}
       change={value=>{if(value)execute('select_template',apply,{value});}}/>
       :<div className="empty"><button className="primary" onClick={()=>openTemplate(null)}>添加上传模板</button></div>):<>
-      <div className="drop-zone"><Choice compact icon="template" value={target.name} label={"上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} title={"当前上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} options={prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket+(t.prefix?'/'+t.prefix:'')}))} disabled={jobs.running} change={value=>execute('select_template',apply,{value})}/>
+      <div className="drop-zone">
       <button className={'drop '+(drag?'over':'')} type="button" onClick={()=>{setError('');execute('pick_files',receive);}} title="拖入文件或点击选择" aria-label="拖入文件或点击选择"><span><Icon name="upload"/></span></button></div></>)}
-    {!!recent.length&&<HistoryRows IconButton={IconButton} rows={recent.slice(0,1)} flash={flash} onRefresh={refreshHistory} compact onDetail={()=>setRecentExpanded(v=>!v)} detailOpen={drawerOpen}/>}
+    {!!recent.length&&<HistoryRows IconButton={IconButton} rows={recent.slice(0,1)} flash={flash} onRefresh={refreshHistory} compact onDetail={()=>setRecentExpanded(v=>!v)} detailOpen={drawerOpen} detailControls={drawerOpen?recentDrawerId:undefined}/>}
     {!!visibleJobs.length&&<ul className="queue" aria-label="传输队列">{visibleJobs.map(j=><li key={j.id}><div><strong title={j.name}>{j.name}</strong><span>{j.detail||rails[j.phase]||j.phase}</span></div>{j.action==='copy'&&<IconButton className="tool" icon="copy" label="复制链接" onClick={()=>execute('copy_link',()=>flash('已复制'),{id:j.id})}/>}
        {j.action==='retry'&&<IconButton className="tool" icon="retry" label="重新签名" onClick={()=>execute('retry_sign',null,{id:j.id})}/>}</li>)}</ul>}
     {jobs.running&&<div className="meter"><div><span>{active?.phase==='signing'?'正在生成链接':(active?.progress?.counters||'正在上传')+(active?.progress?.speed?' · '+active.progress.speed:'')+(active?.progress?.eta?' · '+active.progress.eta:'')}</span><progress max="100" value={active?.progress?.percent??undefined}/></div><IconButton className="tool" icon="stop" label="取消当前批次" onClick={()=>execute('stop_queue')}/></div>}
     {error&&<p className="error" role="alert">{error}</p>}
-    {recent.length>1&&<section className="recent-drawer">
-      <button className="recent-toggle quiet" type="button" aria-controls={recentDrawerId} aria-expanded={drawerOpen}
-        onClick={()=>setRecentExpanded(open=>!open)}>更多最近记录<Icon name="down"/></button>
-      <div id={recentDrawerId} className="recent-drawer-content" hidden={!drawerOpen}>
-        {drawerOpen&&<HistoryRows IconButton={IconButton} rows={recent.slice(1,5)} flash={flash} onRefresh={refreshHistory} compact/>}
-      </div>
+    {drawerOpen&&<section className="recent-drawer" id={recentDrawerId}>
+      <HistoryRows IconButton={IconButton} rows={recent.slice(1,5)} flash={flash} onRefresh={refreshHistory} compact/>
+      <div className="recent-full-action"><IconButton ref={historyButton} className="tool" label="查看全部历史记录" icon="history" onClick={showHistory}/></div>
     </section>}
    </div>)}{settingsSized&&error&&<p className="error" role="alert">{error}</p>}</main>
    {notice&&<div className="toast" role="status">{notice}</div>}

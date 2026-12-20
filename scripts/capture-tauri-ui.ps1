@@ -275,35 +275,60 @@ function Is-NativeVisibleRect($element) {
         $r.Left -ge ($w.Left-2) -and $r.Right -le ($w.Right+2) -and $r.Top -ge ($w.Top-2) -and $r.Bottom -le ($w.Bottom+2))
 }
 function Current-ThemePicker { return Find-NativeUI $labelTheme ([Windows.Automation.ControlType]::List) }
-function Current-ThemeTrigger { return Find-NativeUI $labelTheme $null -Focusable }
+function Current-ThemeTrigger { return Find-NativeUI $labelTheme ([Windows.Automation.ControlType]::Button) -Focusable }
 function Current-UpdateButton { return Find-NativeUI $labelUpdate ([Windows.Automation.ControlType]::Button) }
 function Current-AboutButton { return Find-NativeUI $labelAbout ([Windows.Automation.ControlType]::Button) }
-function Open-NativeThemePicker([switch]$Click,[switch]$Record,[string]$Prefix="motion-open") {
-    $trigger = Wait-NativeUI { Current-ThemeTrigger } 'appearance button'
-    Optional-ScrollNative $trigger
-    $trigger.SetFocus()
-    $null = Wait-NativeUI { Is-NativeFocus (Current-ThemeTrigger) } 'focus on appearance button'
-    if (!(Is-NativeVisibleRect $trigger)) { throw 'Appearance button lies outside the native viewport after focusing.' }
-    if ($Click) {
-        $r = $trigger.Current.BoundingRectangle
-        $x = [int][Math]::Floor($r.Left + $r.Width / 2)
-        $y = [int][Math]::Floor($r.Top + $r.Height / 2)
-        if ($process.HasExited) { throw 'The controlled app exited before the appearance click.' }
-        $activated = if ($Record) {
-            [MdlQaBackdrop]::RecordExact($script:nativeQaWindow,$process.Id,$x,$y,(Join-Path $out $Prefix),$false)
-        } else { [MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,$x,$y) }
-        if (!$activated) { throw 'Refusing the appearance click without an exact foreground and pointer hit on the test window.' }
-    } else {
-        Send-NativeKey '{DOWN}'
+function Open-NativeThemePicker([switch]$Record,[string]$Prefix="motion-open") {
+    # After choosing General the heading takes focus. Open from the exact
+    # visible button with native pointer input; exercise navigation inside the
+    # real listbox separately via Home, arrows, Enter and Escape.
+    try {
+        if (!$Record) {
+            $trigger = Wait-NativeUI {
+                $control = Current-ThemeTrigger
+                if (Is-NativeVisibleRect $control) { $control }
+            } 'visible appearance button'
+            Click-ExactNativeControl $trigger 'appearance button'
+        } else {
+            if ($process.HasExited -or ![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
+                throw 'Could not foreground the owned test window for appearance motion.'
+            }
+            $trigger = Wait-NativeUI {
+                $control = Current-ThemeTrigger
+                if (Is-NativeVisibleRect $control) { $control }
+            } 'visible appearance button for recording'
+            $r = $trigger.Current.BoundingRectangle
+            $x = [int][Math]::Floor($r.Left + $r.Width / 2)
+            $y = [int][Math]::Floor($r.Top + $r.Height / 2)
+            if (![MdlQaBackdrop]::RecordExact($script:nativeQaWindow,$process.Id,$x,$y,(Join-Path $out $Prefix),$false)) {
+                throw 'Could not record appearance motion in the owned test window.'
+            }
+        }
+        $menu = Wait-NativeUI { Current-ThemePicker } 'appearance listbox after verified pointer activation'
+        $null = Wait-NativeUI {
+            $observed = Current-ThemePicker
+            if ($observed) {
+                (Is-NativeFocus $observed) -or
+                (Is-NativeFocus (Find-NativeUI $labelSystem $null -within $observed)) -or
+                (Is-NativeFocus (Find-NativeUI $labelLight $null -within $observed)) -or
+                (Is-NativeFocus (Find-NativeUI $labelDark $null -within $observed))
+            }
+        } 'native focus on the listbox or its active descendant'
+        return (Current-ThemePicker)
+    } catch {
+        $failure = $_
+        try { Capture-VerifiedDesktop "06-$Prefix-appearance-diagnostic" } catch {}
+        throw $failure
     }
-    $menu = Wait-NativeUI { Current-ThemePicker } 'appearance listbox'
-    $null = Wait-NativeUI {
-        (Is-NativeFocus $menu) -or
-        (Is-NativeFocus (Find-NativeUI $labelSystem $null -within $menu)) -or
-        (Is-NativeFocus (Find-NativeUI $labelLight $null -within $menu)) -or
-        (Is-NativeFocus (Find-NativeUI $labelDark $null -within $menu))
-    } 'native focus on the listbox or its active descendant'
-    return $menu
+}
+function Native-WidthMatches([int]$expectedDip) {
+    $area = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+    $dpi = [MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)
+    if ($area.IsEmpty -or $dpi -le 0) { return $false }
+    $scale = $dpi / 96.0
+    $work = [Windows.Forms.Screen]::FromHandle($script:nativeQaWindow).WorkingArea
+    $targetPx = [Math]::Min([Math]::Round($expectedDip*$scale),$work.Width - 2*[Math]::Round(7*$scale))
+    return ([Math]::Abs($area.Width-$targetPx) -le 2 -and $work.Contains($area))
 }
 function Native-ClosedPicker {
     $closePreference = Native-Label @(0x5173,0x95ed,0x754c,0x9762,0x65f6)
@@ -359,6 +384,7 @@ function Verify-NativeQA {
         Write-Output "Glass $GlassMode diagnostic: sampled actual Windows compositor against a moved synthetic split."
         return
     }
+    $null = Wait-NativeUI { Native-WidthMatches 232 } 'first-run window settles at 232 DIP and fits its work area' 60
     Native-Frame '01-first-run-native'
     $homeProof = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'first-run'
     if ([Math]::Abs($homeProof.Width / ($homeProof.Dpi/96.0) - 232) -gt 9) {
@@ -391,8 +417,9 @@ function Verify-NativeQA {
         (Current-ThemeTrigger) -or (Current-AboutButton)) {
         throw 'First-run add must directly open only the new template editor.'
     }
-    $null = Wait-NativeUI { ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt ($homeProof.Height+80) } 'real native window resized for template editor'
-    Start-Sleep -Milliseconds 180
+    $null = Wait-NativeUI {
+        (Native-WidthMatches 430) -and ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt ($homeProof.Height+80)
+    } 'template editor expanded to the 430-DIP Windows layout' 60
     $settingsProof = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'settings'
     if ($settingsProof.Width -le $homeProof.Width + 100 -or [Math]::Abs($settingsProof.Width / ($settingsProof.Dpi/96.0) - 430) -gt 9) {
         throw 'Settings did not expand the native HWND to the expected working width.'
@@ -435,6 +462,7 @@ function Verify-NativeQA {
     Native-Frame '06-template-manager-empty-native'
     Click-ExactNativeControl $return 'manager back to settings'
     $null = Wait-NativeUI { (Find-NativeUI $labelTemplates ([Windows.Automation.ControlType]::Button)) -and (Current-AboutButton) } 'settings category landing'
+    $null = Wait-NativeUI { Native-WidthMatches 430 } 'settings landing stays within its 430-DIP Windows layout'
     Native-Frame '06-settings-categories-native'
     $general = Wait-NativeUI { Find-NativeUI $labelGeneral ([Windows.Automation.ControlType]::Button) } 'General settings category'
     Click-ExactNativeControl $general 'General settings category'
@@ -446,13 +474,14 @@ function Verify-NativeQA {
         throw 'General unexpectedly exposes template fields or the About entry.'
     }
 
+    $null = Wait-NativeUI { Native-WidthMatches 430 } 'General stays within its 430-DIP Windows layout'
     $picker = Open-NativeThemePicker
     Send-NativeKey '{HOME}'
     Send-NativeKey '{DOWN}'
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies light and returns focus'
     Native-Frame '02-settings-light-native'
-    $picker = Open-NativeThemePicker -Click -Record
+    $picker = Open-NativeThemePicker -Record
     Check-NativePickerGeometry $picker 'light'
     Native-Frame '03-theme-picker-light-native'
     if (![MdlQaBackdrop]::RecordExact($script:nativeQaWindow,$process.Id,0,0,(Join-Path $out 'motion-close'),$true)) {
@@ -460,12 +489,12 @@ function Verify-NativeQA {
     }
     $null = Wait-NativeUI { Native-ClosedPicker } 'Escape dismisses only the listbox, keeps settings and restores focus'
 
-    $picker = Open-NativeThemePicker -Click
+    $picker = Open-NativeThemePicker
     Send-NativeKey '{END}'
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI { Native-ClosedPicker } 'Enter applies dark and returns focus'
     Native-Frame '04-settings-dark-native'
-    $picker = Open-NativeThemePicker -Click -Record -Prefix 'motion-dark-open'
+    $picker = Open-NativeThemePicker -Record -Prefix 'motion-dark-open'
     Check-NativePickerGeometry $picker 'dark'
     Native-Frame '05-theme-picker-dark-native'
     if (![MdlQaBackdrop]::RecordExact($script:nativeQaWindow,$process.Id,0,0,(Join-Path $out 'motion-dark-close'),$true)) {
@@ -736,32 +765,37 @@ function Verify-NativeHistory {
     $backText = Native-Label @(0x8fd4,0x56de)
     $back = Wait-NativeUI { Find-NativeUI $backText ([Windows.Automation.ControlType]::Button) } 'Settings Back control'
     Click-ExactNativeControl $back 'Settings Back control'
-    $label = Native-Label @(0x5386,0x53f2,0x8bb0,0x5f55)
-    $recentToggle = Native-Label @(0x66f4,0x591a,0x6700,0x8fd1,0x8bb0,0x5f55)
+    $label = Native-Label @(0x67e5,0x770b,0x5168,0x90e8,0x5386,0x53f2,0x8bb0,0x5f55)
+    $oldHeader = Native-Label @(0x5386,0x53f2,0x8bb0,0x5f55)
+    $oldToggle = Native-Label @(0x66f4,0x591a,0x6700,0x8fd1,0x8bb0,0x5f55)
+    $recentToggle = (Native-Label @(0x6700,0x65b0,0x8bb0,0x5f55,0x8be6,0x60c5,0xff1a)) + 'QA-link-9.txt'
     $unknown = Native-Label @(0x5230,0x671f,0x65f6,0x95f4,0x672a,0x77e5)
     $labelAdd = Native-Label @(0x6dfb,0x52a0,0x4e0a,0x4f20,0x6a21,0x677f)
     try {
         # The second instance owns its own fresh WebView2 profile. The mere
         # existence of an HWND does not mean the React document has booted.
         $add = Wait-NativeUI { Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button) } 'restarted WebView document and first-run action' 125
-        $button = Wait-NativeUI { Find-NativeUI $label ([Windows.Automation.ControlType]::Button) } 'history entry despite no saved templates' 90
+        if ((Find-NativeUI $oldHeader ([Windows.Automation.ControlType]::Button)) -or
+            (Find-NativeUI $oldToggle ([Windows.Automation.ControlType]::Button))) {
+            throw 'The compact Home must not show duplicate history actions.'
+        }
     } catch {
         Capture-VerifiedDesktop '08-history-fixture-diagnostic'
         throw
     }
-    $newest = Wait-NativeUI { $row=Find-NativeUI 'QA-link-9.txt' $null; if (Is-NativeVisibleRect $row) { $row } } 'newest recent row remains visible'
-    $toggle = Wait-NativeUI { $control=Find-NativeUI $recentToggle ([Windows.Automation.ControlType]::Button) -Focusable; if (Is-NativeVisibleRect $control) { $control } } 'more-recent-records keyboard toggle'
-    $newestBounds = $newest.Current.BoundingRectangle
+    $toggle = Wait-NativeUI { $control=Find-NativeUI $recentToggle ([Windows.Automation.ControlType]::Button) -Focusable; if (Is-NativeVisibleRect $control) { $control } } 'visible latest-record disclosure'
     $addBounds = $add.Current.BoundingRectangle
     $toggleBounds = $toggle.Current.BoundingRectangle
-    if (!(Is-NativeVisibleRect $add) -or $newestBounds.Top -lt $addBounds.Bottom -or $toggleBounds.Top -lt $newestBounds.Bottom) {
-        throw 'The action and newest history row must appear above the recent drawer trigger.'
+    if (!(Is-NativeVisibleRect $add) -or $toggleBounds.Top -lt $addBounds.Bottom) {
+        throw 'The newest history disclosure must appear below the upload action.'
     }
     for ($i=1;$i -le 8;$i++) {
         if (Is-NativeVisibleRect (Find-NativeUI "QA-link-$i.txt" $null)) { throw 'Old recent rows must default to collapsed.' }
     }
-    $observedUnknown = Wait-NativeUI { Find-NativeUI $unknown $null } 'unknown expiry within the visible recent synthetic records'
-    if (!(Is-NativeVisibleRect $observedUnknown)) { throw 'Unknown expiry exists but is not visible in the recent list.' }
+    # A button with an explicit accessibility name may flatten its inline
+    # text in WebView2 UIA. The full-history check remains independently available.
+    $observedUnknown = Find-NativeUI $unknown $null
+    $null = Wait-NativeUI { Native-WidthMatches 232 } 'collapsed recent home returns to the 232-DIP Windows layout' 60
     $folded = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     Native-Frame '08-recent-five-collapsed-native'
 
@@ -772,25 +806,25 @@ function Verify-NativeHistory {
     $null = Wait-NativeUI {
         (Is-NativeVisibleRect (Find-NativeUI 'QA-link-5.txt' $null)) -and
         ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt $folded.Height + 25 -and
-        ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Width -ge $folded.Width + 120
+        (Native-WidthMatches 430)
     } 'four earlier recent rows appear and real native window grows wider and taller' 60
     $expanded = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     if (![Windows.Forms.Screen]::FromHandle($script:nativeQaWindow).WorkingArea.Contains($expanded)) {
         throw 'Expanded home window crossed the monitor work area.'
     }
-    for ($i=5;$i -le 9;$i++) {
+    for ($i=5;$i -le 8;$i++) {
         if (!(Is-NativeVisibleRect (Find-NativeUI "QA-link-$i.txt" $null))) { throw 'All five recent rows should fit in the expanded desktop fixture.' }
     }
     for ($i=1;$i -le 4;$i++) {
         if (Is-NativeVisibleRect (Find-NativeUI "QA-link-$i.txt" $null)) { throw 'The recent drawer exceeded its five-row limit.' }
     }
-    $first = (Find-NativeUI 'QA-link-9.txt' $null).Current.BoundingRectangle
+    $first = (Find-NativeUI $recentToggle ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
     $last = (Find-NativeUI 'QA-link-5.txt' $null).Current.BoundingRectangle
     if (![MdlQaBackdrop]::WheelExact($script:nativeQaWindow,$process.Id,[int]($last.Left+$last.Width/2),[int]($last.Top+$last.Height/2))) {
         throw 'Refusing a scroll wheel event outside the exact packaged test window.'
     }
     Start-Sleep -Milliseconds 240
-    $afterWheel = (Find-NativeUI 'QA-link-9.txt' $null).Current.BoundingRectangle
+    $afterWheel = (Find-NativeUI $recentToggle ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
     if ([Math]::Abs($first.Top-$afterWheel.Top) -gt 1 -or !(Is-NativeVisibleRect (Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button)))) {
         throw 'The fully fitting home surface scrolled when all five rows already fit.'
     }
@@ -801,15 +835,19 @@ function Verify-NativeHistory {
     Send-NativeKey '{ENTER}'
     $null = Wait-NativeUI {
         !(Is-NativeVisibleRect (Find-NativeUI 'QA-link-8.txt' $null)) -and
-        (Is-NativeVisibleRect (Find-NativeUI 'QA-link-9.txt' $null)) -and
+        (Is-NativeVisibleRect (Find-NativeUI $recentToggle ([Windows.Automation.ControlType]::Button))) -and
         [Math]::Abs(([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height-$folded.Height) -le 3 -and
         [Math]::Abs(([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Width-$folded.Width) -le 3
     } 'drawer collapses back to one visible record and original HWND height' 60
 
-    Click-ExactNativeControl $button 'history trigger'
+    $toggle = Wait-NativeUI { Find-NativeUI $recentToggle ([Windows.Automation.ControlType]::Button) -Focusable } 'latest disclosure after re-collapse'
+    Click-ExactNativeControl $toggle 'expand latest disclosure again'
+    $button = Wait-NativeUI { Find-NativeUI $label ([Windows.Automation.ControlType]::Button) -Focusable } 'full history action on expanded Home'
+    Optional-ScrollNative $button
+    Click-ExactNativeControl $button 'full history action on expanded Home'
     $null = Wait-NativeUI { Find-NativeUI 'QA-link-1.txt' $null } 'older entry from the encrypted history after a new app process'
     Native-Frame '09-history-after-restart-native'
-    Write-Host "PASS: packaged native home keeps only the newest record visible by default; keyboard expands four older recent rows (HWND $($folded.Width)x$($folded.Height) -> $($expanded.Width)x$($expanded.Height); $motion sampled widths) with no outer scrolling while everything fits, then restores the original height. Full history still opens earlier encrypted records; the newest keeps its unknown-expiry note."
+    Write-Host "PASS: packaged native home keeps only the newest record visible by default; keyboard expands four older recent rows (HWND $($folded.Width)x$($folded.Height) -> $($expanded.Width)x$($expanded.Height); $motion sampled widths) with no outer scrolling while everything fits, then restores the original height. Full history still opens earlier encrypted records; the newest remains a single accessible disclosure."
     Verify-NativeHistorySource
 }
 
@@ -1010,6 +1048,30 @@ function Verify-NativeTemplateManager {
     } 'moving the first row down persists the new first template as default'
     Write-Output 'PASS: native editor saved two disposable templates back to their manager; no implicit default on save, explicit default, promotion and move-down preserve rendered order and the DPAPI default identity.'
     Verify-NativeTemplateCredentials
+
+    # The actual configured compact screen exposes the template in the
+    # titlebar, never in the drop target. No synthetic upload is invoked.
+    $managerBack = Wait-NativeUI { Find-NativeUI $managerBackLabel ([Windows.Automation.ControlType]::Button) } 'manager back before configured Home'
+    Click-ExactNativeControl $managerBack 'return to settings after fixture setup'
+    $goHomeLabel = Native-Label @(0x8fd4,0x56de)
+    $goHome = Wait-NativeUI { Find-NativeUI $goHomeLabel ([Windows.Automation.ControlType]::Button) } 'settings back before configured Home'
+    Click-ExactNativeControl $goHome 'return to configured compact Home'
+    $uploadRouteLabel=(Native-Label @(0x4e0a,0x4f20,0x6a21,0x677f,0xff1a)) + 'CI Alpha ' + [char]0x00b7 + ' qa-bucket-a'
+    $dropLabel=Native-Label @(0x62d6,0x5165,0x6587,0x4ef6,0x6216,0x70b9,0x51fb,0x9009,0x62e9)
+    $route = Wait-NativeUI { $el=Find-NativeUI $uploadRouteLabel ([Windows.Automation.ControlType]::Button) -Focusable; if (Is-NativeVisibleRect $el) { $el } } 'template icon in configured compact titlebar'
+    $drop = Wait-NativeUI { $el=Find-NativeUI $dropLabel ([Windows.Automation.ControlType]::Button); if (Is-NativeVisibleRect $el) { $el } } 'configured upload target'
+    if ($route.Current.BoundingRectangle.Bottom -gt $drop.Current.BoundingRectangle.Top) {
+        throw 'The template selector overlaps the compact upload box.'
+    }
+    Native-Frame '11-configured-compact-home-native'
+    Click-ExactNativeControl $route 'titlebar template selector'
+    $null = Wait-NativeUI {
+        $picker=Find-NativeUI $uploadRouteLabel ([Windows.Automation.ControlType]::List)
+        if (Is-NativeVisibleRect $picker) { $picker }
+    } 'valid template popup in configured compact native surface'
+    Native-Frame '11-configured-compact-template-menu-native'
+    Send-NativeKey '{ESC}'
+    Write-Output 'PASS: configured compact Home keeps the template icon completely above the upload box; the genuine Windows WebView2 opens its listbox inside the native outer bounds.'
 }
 
 if ($Desktop) {
@@ -1416,7 +1478,7 @@ try {
     $appearance = "document.querySelector('.settings button[aria-label='+JSON.stringify(String.fromCodePoint(0x5916,0x89c2))+']')"
     $null = Evaluate "$appearance.focus(); true"
     Tap-Key 'ArrowDown' 'ArrowDown' 40
-    Await-UI "!!document.querySelector('[role=listbox] button:focus')" 'keyboard focus inside the listbox'
+    Await-UI "(()=>{const p=document.querySelector('[role=listbox][data-state=open][data-positioned=true]');return !!p&&document.activeElement===p&&p.querySelectorAll('[role=option]').length===3;})()" 'keyboard focus on the open appearance listbox'
     if (!(Evaluate "(()=>{let a=$appearance.getBoundingClientRect(),p=document.querySelector('[role=listbox]').getBoundingClientRect();return Math.abs(a.left-p.left)<=2&&Math.abs(a.width-p.width)<=2&&p.top>=0&&p.bottom<=innerHeight+1;})()")) { throw 'The theme popup did not align to its field or stay in the viewport.' }
     Capture-Web '03-theme-picker-light-webview'
     Tap-Key 'Escape' 'Escape' 27

@@ -54,7 +54,7 @@ function HistorySource({id}){
   </details>;
 }
 
-function HistoryRow({IconButton,item,compact,flash,refresh,onDetail,detailOpen}){
+function HistoryRow({IconButton,item,compact,flash,refresh,onDetail,detailOpen,detailControls}){
   const [checking,setChecking]=useState(false),[inline,setInline]=useState('');
   const expired=item.expired||Number.isFinite(item.expiresAt)&&item.expiresAt<=Date.now()/1000;
   const expiry=readableDate(item.expiresAt);
@@ -77,29 +77,35 @@ function HistoryRow({IconButton,item,compact,flash,refresh,onDetail,detailOpen})
     }catch(e){setInline(String(e));}
     finally{setChecking(false);}
   }
-  return <li className="history-row">
+  const justName=!!onDetail&&!detailOpen;
+  const name=<strong title={item.fileName}>{item.fileName}</strong>;
+  const summary=<>
+    {name}
+    <span title={(item.templateName||'未命名模板')+' · '+(readableDate(item.completedAt)||'')}>{item.templateName||'未命名模板'}<span aria-hidden="true"> · </span>{readableDate(item.completedAt)}</span>
+    {expiry?<span title={(expired?'已过期：':'预计最晚到期：')+expiry} className={expired?'expired':''}>{(expired?'已过期：':'预计最晚到期：')+expiry}</span>
+      :<span role="note" aria-label="到期时间未知">到期时间未知</span>}
+  </>;
+  return <li className={justName?'history-row latest-compact':'history-row'}>
     <div className="history-details">
-      {onDetail?<button type="button" className="recent-record-name" title={item.fileName}
-        aria-label={'最新记录详情：'+item.fileName} aria-expanded={detailOpen} onClick={onDetail}><strong>{item.fileName}</strong></button>
-        :<strong title={item.fileName}>{item.fileName}</strong>}
-      <span title={(item.templateName||'未命名模板')+' · '+(readableDate(item.completedAt)||'')}>{item.templateName||'未命名模板'}<span aria-hidden="true"> · </span>{readableDate(item.completedAt)}</span>
-      {expiry?<span title={(expired?'已过期：':'预计最晚到期：')+expiry} className={expired?'expired':''}>{(expired?'已过期：':'预计最晚到期：')+expiry}</span>
-        :<span role="note" aria-label="到期时间未知">到期时间未知</span>}
+      {onDetail?<button type="button" className={justName?'recent-record-name is-compact':'recent-record-name'} title={item.fileName}
+        aria-label={'最新记录详情：'+item.fileName} aria-expanded={detailOpen} aria-controls={detailControls} onClick={onDetail}>
+        {justName?name:summary}<span className="recent-ellipsis" aria-hidden="true">...</span>
+      </button>:summary}
       {!compact&&check&&<span>{checkLabels[check.status]||checkLabels.unknown} · {readableDate(check.checkedAt)}</span>}
       {!compact&&<HistorySource id={item.id}/>}
-      {inline&&<span className="history-feedback" role="status">{inline}</span>}
+      {!justName&&inline&&<span className="history-feedback" role="status">{inline}</span>}
     </div>
-    <div className="history-tools">
+    {!justName&&<div className="history-tools">
       {!compact&&<IconButton className="tool" icon="verify" label="验证这条链接" disabled={checking} onClick={inspect}/>}
       <IconButton className="tool" icon="copy" label={expired?'签名已过期':'复制这条链接'} disabled={expired} onClick={copy}/>
-    </div>
+    </div>}
   </li>;
 }
 
-export function HistoryRows({IconButton,rows,flash,onRefresh,compact=false,onDetail,detailOpen}){
+export function HistoryRows({IconButton,rows,flash,onRefresh,compact=false,onDetail,detailOpen,detailControls}){
   if(!rows.length)return null;
   return <ul className={'history-list'+(compact?' recent':'')} aria-label={compact?'最近完成':'已生成链接记录'}>
-    {rows.map(item=><HistoryRow key={item.id} IconButton={IconButton} item={item} compact={compact} flash={flash} refresh={onRefresh} onDetail={onDetail} detailOpen={detailOpen}/>)}
+    {rows.map(item=><HistoryRow key={item.id} IconButton={IconButton} item={item} compact={compact} flash={flash} refresh={onRefresh} onDetail={onDetail} detailOpen={detailOpen} detailControls={detailControls}/>)}
   </ul>;
 }
 
