@@ -235,6 +235,37 @@ struct State {
 }
 impl State {
     fn tick(&mut self) { self.revision = self.revision.wrapping_add(1); }
+    // Compact only with no in-flight numerical job index (at idle, or at the
+    // worker's job boundary). Appenders must never shift indices mid-transfer.
+    fn trim_history(&mut self,limit:usize) {
+        let mut excess=self.jobs.len().saturating_sub(limit);
+        if excess==0{return;}
+        let mut removed=std::collections::HashSet::new();
+        self.jobs.retain(|job| {
+            if excess>0&&!matches!(job.view.phase,Phase::Queued|Phase::Uploading|Phase::Signing) {
+                excess-=1;
+                removed.insert(job.view.id.clone());
+                false
+            }else{true}
+        });
+        if !removed.is_empty(){
+            self.recent_batch.retain(|id|!removed.contains(id));
+            self.tick();
+        }
+    }
+    fn finish_run(&mut self,notice:Option<&'static str>,skip_queued:bool) {
+        if skip_queued {
+            for i in 0..self.jobs.len(){
+                if self.jobs[i].view.phase==Phase::Queued {
+                    self.set(i,Phase::Skipped,Some("未上传。需要时重新拖入该文件。"));
+                }
+            }
+        }
+        if notice.is_some(){self.notice=notice;}
+        self.run=None;
+        self.trim_history(MAX_HISTORY);
+        self.tick();
+    }
     fn set(&mut self, index: usize, phase: Phase, detail: Option<&'static str>) {
         let j = &mut self.jobs[index];
         j.view.phase = phase;
@@ -463,32 +494,38 @@ impl Engine {
         transfer_counts(self.state().jobs.iter().map(|job|job.view.phase))
     }
     pub fn enqueue(&self, paths: Vec<PathBuf>, profile: Profile) -> Result<usize, String> {
-        // The explicit saved scheme is authoritative. There is no HTTP fallback
-        // when HTTPS fails, nor a separate confirmation for a configured HTTP URL.
+        // Use the submitted destination for every new file, even if another
+        // template was selected for the current upload. Never switch scheme.
         let destination = Arc::new(Destination::validate(profile)?);
-        let mut s = self.state();
-        if s.run.is_some() { return Err("当前批次仍在运行。".into()); }
-        let mut added = Vec::new();
-        let mut rejected = false;
-        for path in paths {
-            if added.len() == MAX_PENDING { rejected = true; break; }
-            if let Ok(j) = prepare_job(path, destination.clone()) { added.push(j); }
-            else { rejected = true; }
+        if paths.is_empty(){return Err("没有可加入的文件。".into());}
+        if paths.len()>MAX_PENDING{return Err("一次最多可加入 250 个文件，本次没有加入。".into());}
+        // Validate the whole submission outside the shared lock; an invalid
+        // path or capacity error never silently drops individual files.
+        let added=paths.into_iter().map(|path|prepare_job(path,destination.clone()))
+            .collect::<Result<Vec<_>,_>>().map_err(|why|format!("本次未加入任何文件：{why}"))?;
+        let mut s=self.state();
+        if s.run.as_ref().is_some_and(|run|cancelled(run)) {
+            return Err("正在停止上传，请稍后重试。".into());
         }
-        if added.is_empty() { return Err("没有可加入的文件。队列最多 250 个待处理任务。".into()); }
-        let count = added.len();
-        if s.jobs.len() + count > MAX_HISTORY {
-            let excess = s.jobs.len() + count - MAX_HISTORY;
-            s.jobs.drain(..excess);
+        let waiting=s.jobs.iter().filter(|j|j.view.phase==Phase::Queued).count();
+        let room=MAX_PENDING.saturating_sub(waiting);
+        let count=added.len();
+        if count>room {
+            return Err(if room==0{"待上传队列已满，本次没有加入。".into()}
+                else{format!("待上传队列只剩 {room} 个空位，本次没有加入。")});
         }
+        if s.run.is_none(){s.trim_history(MAX_HISTORY.saturating_sub(count));}
         s.jobs.extend(added);
-        s.notice = if rejected { Some("部分文件未加入。") } else { None };
-        s.recent_batch.clear();
-        let token = Arc::new(AtomicBool::new(false));
-        s.run = Some(token.clone());
+        s.notice=None;
         s.tick();
+        if s.run.is_some(){return Ok(count);}
+        // Preserve the previous idle/start clipboard behavior. Only appends
+        // to the same continuous run keep that run's newly completed IDs.
+        s.recent_batch.clear();
+        let token=Arc::new(AtomicBool::new(false));
+        s.run=Some(token.clone());
         drop(s);
-        self.launch(token, None)?;
+        self.launch(token,None)?;
         Ok(count)
     }
     pub fn stop(&self) {
@@ -526,87 +563,77 @@ impl Engine {
         job.link.as_ref().and_then(|(s, expiry)| (*expiry > Instant::now()).then_some(s.as_str()))
     }
     fn launch(&self, cancel: Arc<AtomicBool>, retry: Option<usize>) -> Result<(), String> {
-        let worker = self.clone();
-        if thread::Builder::new().name("miniodroplink-mc".into()).spawn(move || {
-            worker.process(&cancel, retry);
-        }).is_err() {
-            self.finish(Some("不能启动上传工作线程。"), retry.is_none());
+        let worker=self.clone();
+        if thread::Builder::new().name("miniodroplink-mc".into()).spawn(move||worker.process(&cancel,retry)).is_err(){
+            self.state().finish_run(Some("不能启动上传工作线程。"),true);
             return Err("不能启动上传工作线程。".into());
         }
         Ok(())
     }
-    fn finish(&self, notice: Option<&'static str>, skip_pending: bool) {
-        let mut s = self.state();
-        if skip_pending {
-            for i in 0..s.jobs.len() {
-                if s.jobs[i].view.phase == Phase::Queued {
-                    s.set(i, Phase::Skipped, Some("未上传。需要时重新拖入该文件。"));
-                }
-            }
-        }
-        if notice.is_some() { s.notice = notice; }
-        s.run = None;
-        s.tick();
-    }
     fn process(&self, cancel: &AtomicBool, retry: Option<usize>) {
-        let _pinned_file = match verify_mc(&self.inner.executable) {
-            Ok(file) => file,
-            Err(_) => {
-                self.finish(Some("随包的 mc.exe 丢失或校验不一致，请重新解压或安装完整软件。"), retry.is_none());
+        let _pinned_file=match verify_mc(&self.inner.executable) {
+            Ok(file)=>file,
+            Err(_)=>{
+                self.state().finish_run(Some("随包的 mc.exe 丢失或校验不一致，请重新解压或安装完整软件。"),true);
                 return;
             }
         };
-        if let Some(i) = retry {
-            if !cancelled(cancel) { self.sign_at(i, cancel); }
-            self.finish(None, false);
-            return;
+        if let Some(i)=retry {
+            if !cancelled(cancel){self.sign_at(i,cancel);}
+            // New uploads may have joined while this single retry was signing.
         }
-        while !cancelled(cancel) {
-            let pending = self.state().jobs.iter().position(|j| j.view.phase == Phase::Queued);
-            let Some(i) = pending else { break; };
-            let (path, key, p) = {
-                let s = self.state();
-                let j = &s.jobs[i];
-                (j.path.clone(), j.key.clone(), j.destination.as_ref().unwrap().clone())
+        loop {
+            let (i,path,key,p)={
+                let mut s=self.state();
+                if cancelled(cancel){s.finish_run(None,true);return;}
+                s.trim_history(MAX_HISTORY);
+                let Some(i)=s.jobs.iter().position(|j|j.view.phase==Phase::Queued) else {
+                    // Check for work and relinquish ownership under the same
+                    // lock appenders use. No queued job can be stranded here.
+                    s.finish_run(None,false);
+                    return;
+                };
+                let job=&s.jobs[i];
+                (i,job.path.clone(),job.key.clone(),job.destination.as_ref().unwrap().clone())
             };
-            let source_lock = stable_file(&path).and_then(|f| {
-                let meta = FileIdentity::new(f.metadata()?)?;
-                if self.state().jobs[i].original != meta {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "changed"));
+            let source_lock=stable_file(&path).and_then(|file|{
+                let meta=FileIdentity::new(file.metadata()?)?;
+                if self.state().jobs[i].original!=meta {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData,"changed"));
                 }
-                Ok(f)
+                Ok(file)
             });
-            let _source_lock = match source_lock {
-                Ok(file) => file,
-                Err(_) => {
-                    self.state().set(i, Phase::SourceChanged, Some("原文件有变动或无法读取。可重新拖入。"));
+            let source_lock=match source_lock {
+                Ok(file)=>file,
+                Err(_)=>{
+                    self.state().set(i,Phase::SourceChanged,Some("原文件有变动或无法读取。可重新拖入。"));
                     continue;
                 }
             };
-            if cancelled(cancel) { break; }
-            self.state().set(i, Phase::Uploading, None);
-            let mut last_tick = None;
-            let result = self.run_mc(&p, &key, Some(&path), cancel, |progress| {
-                let now = Instant::now();
-                if progress.percent < 100.0 && last_tick.is_some_and(|last| now.duration_since(last) < Duration::from_millis(76)) {
-                    return;
-                }
-                last_tick = Some(now);
-                let mut s = self.state();
-                s.jobs[i].view.progress = Some(progress);
+            {
+                let mut s=self.state();
+                if cancelled(cancel){s.finish_run(None,true);return;}
+                s.set(i,Phase::Uploading,None);
+            }
+            let mut last_tick=None;
+            let result=self.run_mc(&p,&key,Some(&path),cancel,|progress|{
+                let now=Instant::now();
+                if progress.percent<100.0&&last_tick.is_some_and(|last|now.duration_since(last)<Duration::from_millis(76)){return;}
+                last_tick=Some(now);
+                let mut s=self.state();
+                s.jobs[i].view.progress=Some(progress);
                 s.tick();
             });
-            drop(_source_lock);
+            drop(source_lock);
             match result {
-                Ok(_) => {
-                    self.state().set(i, Phase::Uploaded, None);
-                    if !cancelled(cancel) { self.sign_at(i, cancel); }
+                Ok(_)=>{
+                    self.state().set(i,Phase::Uploaded,None);
+                    if !cancelled(cancel){self.sign_at(i,cancel);}
                 }
-                Err(RunError::Cancelled) => self.state().set(i, Phase::Uncertain, Some("上传已取消，远端结果未确认。")),
-                Err(_) => self.state().set(i, Phase::Uncertain, Some("上传未能确认成功，请检查上传地址、Bucket 和写入权限。")),
+                Err(RunError::Cancelled)=>self.state().set(i,Phase::Uncertain,Some("上传已取消，远端结果未确认。")),
+                Err(_)=>self.state().set(i,Phase::Uncertain,Some("上传未能确认成功，请检查上传地址、Bucket 和写入权限。")),
             }
         }
-        self.finish(None, true);
     }
     fn sign_at(&self, i: usize, cancel: &AtomicBool) {
         let (key, p) = {
@@ -1420,6 +1447,46 @@ mod tests {
     }
 
     #[test]
+    fn separate_submissions_append_and_cancellation_does_not_move_the_active_index() {
+        let root=std::env::temp_dir().join(format!("mdl-queue-test-{}",Uuid::new_v4().simple()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(root.clone());
+        let one=root.join("first.txt");let two=root.join("second.txt");
+        fs::write(&one,b"first").unwrap();fs::write(&two,b"second").unwrap();
+        let e=Engine::new(root.join("mc.exe"),root.join("sessions"));
+        let lock=Arc::new(AtomicBool::new(false));
+        e.state().run=Some(lock.clone()); // deterministic stand-in for the sole worker
+        assert_eq!(e.enqueue(vec![one],p()),Ok(1));
+        e.state().set(0,Phase::Uploading,None);
+        assert!(e.enqueue(vec![two.clone(),root.join("not-present.txt")],p()).is_err());
+        assert_eq!(e.state().jobs.len(),1);
+        let mut other=p();
+        other.bucket="other-fixture".into();other.template_name=Some("另一个模板".into());
+        assert_eq!(e.enqueue(vec![two.clone()],other),Ok(1));
+        {
+            let s=e.state();
+            assert!(Arc::ptr_eq(s.run.as_ref().unwrap(),&lock));
+            assert!(s.jobs[0].view.phase==Phase::Uploading&&s.jobs[1].view.phase==Phase::Queued);
+            assert_eq!(s.jobs[0].destination.as_ref().unwrap().profile.bucket,"footage-v1");
+            assert_eq!(s.jobs[1].destination.as_ref().unwrap().profile.bucket,"other-fixture");
+        }
+        let too_many=(0..MAX_PENDING).map(|_|two.clone()).collect();
+        let err=e.enqueue(too_many,p()).unwrap_err();
+        assert!(err.contains("只剩 249 个空位"));
+        assert_eq!(e.state().jobs.len(),2);
+        e.stop();
+        assert!(e.enqueue(vec![two],p()).is_err());
+        {
+            let mut s=e.state();
+            s.set(0,Phase::Uncertain,None);
+            s.finish_run(None,true);
+            assert!(s.jobs[1].view.phase==Phase::Skipped&&s.run.is_none());
+        }
+    }
+
+    #[test]
     fn queue_works_without_leaking_profile_or_starting_unverified_binary() {
         let root = std::env::temp_dir().join(format!("mdl-engine-test-{}", Uuid::new_v4().simple()));
         fs::create_dir(&root).unwrap();
@@ -1520,6 +1587,13 @@ mod tests {
             download: upload.clone(), upload, access: "fixture-key".into(),
             secret: "fixture-secret".into(), bucket: "test-bucket".into(), prefix: "fixture".into(), expiry: None, template_name: None,
         };
+        let second=root.join("另一份 源.bin");
+        fs::copy(&local,&second).unwrap();
+        let mut next_profile=profile.clone();
+        next_profile.bucket="second-fixture".into();
+        next_profile.prefix="other-prefix".into();
+        next_profile.template_name=Some("second destination".into());
+        let mut next=Some((second,next_profile));
         let engine = Engine::new(mc, root.join("sessions"));
         assert_eq!(engine.enqueue(vec![local], profile), Ok(1), "explicit HTTP entered the normal upload queue");
         let deadline = Instant::now() + Duration::from_secs(75);
@@ -1531,12 +1605,20 @@ mod tests {
             if revision!=Some(snap.revision) {
                 revision=Some(snap.revision);
                 if let Some(progress)=snap.jobs[0].progress.as_ref() {
-                    intermediate_speed |= progress.percent>0.0 && progress.percent<100.0 && !progress.speed.is_empty();
+                    let genuine=progress.percent>0.0&&progress.percent<100.0&&!progress.speed.is_empty();
+                    intermediate_speed|=genuine;
+                    if genuine&&progress.percent<95.0&&snap.jobs[0].phase==Phase::Uploading {
+                        if let Some((second,profile))=next.take(){
+                            assert_eq!(engine.enqueue(vec![second],profile),Ok(1),"second submit while uploading");
+                            assert_eq!(engine.transfer_counts(),(1,1),"the second file waits behind the active upload");
+                        }
+                    }
                     samples+=1;
                 }
             }
             if !snap.running {
-                assert!(snap.jobs[0].phase==Phase::Complete,"the pinned mc upload and sign did not both complete");
+                assert!(next.is_none()&&snap.jobs.len()==2&&snap.jobs.iter().all(|j|j.phase==Phase::Complete),
+                    "both separately submitted files must finish upload and signing");
                 break;
             }
             if Instant::now()>=deadline {
@@ -1546,9 +1628,14 @@ mod tests {
             thread::sleep(Duration::from_millis(24));
         }
         assert!(intermediate_speed, "no intermediate upload sample with real transfer speed");
-        let link=engine.batch_links().expect("the pinned mc did not sign the same queued object via configured HTTP loopback");
-        assert!(link.starts_with(&format!("{}/",u.origin().ascii_serialization())));
-        println!("PASS: normal engine queue used pinned Windows mc to upload and sign the same synthetic HTTP loopback object ({} observed progress samples)", samples);
+        let result=engine.batch_links().expect("the pinned mc did not sign both queued objects via configured HTTP loopback");
+        let links=result.lines().collect::<Vec<_>>();
+        assert_eq!(links.len(),2);
+        let origin=u.origin().ascii_serialization();
+        assert!(links[0].starts_with(&format!("{origin}/test-bucket/fixture/")));
+        assert!(links[1].starts_with(&format!("{origin}/second-fixture/other-prefix/")));
+        assert!(engine.batch_links().is_none(),"links are still consumed once after the queue drains");
+        println!("PASS: pinned Windows mc uploaded two separate submits serially, each to its original bucket ({} progress observations).",samples);
     }
 
     #[test]

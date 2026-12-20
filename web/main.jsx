@@ -206,16 +206,17 @@ function App(){
   const [prefs,setPrefs]=useState(initial),[jobs,setJobs]=useState({running:false,jobs:[],revision:0});
   const [page,setPageRaw]=useState(false),[edit,setEdit]=useState(empty),[fieldErrors,setFieldErrors]=useState({});
   const [error,setError]=useState(''),[notice,setNotice]=useState(''),[prompt,setPrompt]=useState('');
+  const [errorPaused,setErrorPaused]=useState(false);
   const [drag,setDrag]=useState(false),[ready,setReady]=useState(false),[about,setAbout]=useState(null);
   const [defaultIssue,setDefaultIssue]=useState(''),[deleteConfirm,setDeleteConfirm]=useState(false),[deleting,setDeleting]=useState(false);
   const pinChanging=useRef(false);
-  const flashTimer=useRef(),lastRevision=useRef(-1),settingsFocus=useRef(null),modal=useRef(null);
+  const flashTimer=useRef(),lastRevision=useRef(-1),lastQueueNotice=useRef(null),settingsFocus=useRef(null),modal=useRef(null);
   const aboutButton=useRef(null),aboutSequence=useRef(0),connectionRevision=useRef(0),connectionRunning=useRef(false);
   const [connection,setConnection]=useState(null),[connectionBusy,setConnectionBusy]=useState(false);
   const homeFlow=useRef(null),fitMain=useRef(null),fitState=useRef({wanted:null,sent:null,pending:false});
   const [recentExpanded,setRecentExpanded]=useState(false),recentDrawerId=useId();
   const [transferOpen,setTransferOpen]=useState(false),transferPanelId=useId();
-  const transferButton=useRef(null);
+  const transferButton=useRef(null),transferPanel=useRef(null);
   const [recent,setRecent]=useState([]),[historyIssue,setHistoryIssue]=useState(false),[historyOpen,setHistoryOpen]=useState(false),[historyEpoch,setHistoryEpoch]=useState(0);
   const historyButton=useRef(null),historyHeading=useRef(null);
   const credentialRequest=useRef(0);
@@ -241,7 +242,16 @@ function App(){
     try{await execute('set_always_on_top',alwaysOnTop=>setPrefs(current=>({...current,alwaysOnTop})),{value:!prefs.alwaysOnTop});}
     finally{pinChanging.current=false;}
   }
-  function receive(result){if(result==='setup')setPage('templates');}
+  function receive(result){
+    if(result==='setup'){setPage('templates');return;}
+    if(result==='queued'){setError('');flash('已加入队列');}
+  }
+  useEffect(()=>{
+    if(!error){setErrorPaused(false);return;}
+    if(errorPaused)return;
+    const timer=setTimeout(()=>setError(''),6400);
+    return()=>clearTimeout(timer);
+  },[error,errorPaused]);
   function dismissPrompt(){setPrompt('');}
   function openPrefs(){setError('');setPage('settings');}
   function openTemplate(t){
@@ -344,7 +354,14 @@ function App(){
     // Register before draining: a notice sent before the WebView boot is still in memory.
     explorer.then(()=>readExplorer()).catch(()=>{});
     let running=true;
-    async function poll(){if(!running||document.hidden)return;try{const next=await invoke('queue_state');if(!running||next.revision===lastRevision.current)return;lastRevision.current=next.revision;setJobs(next);}catch{}}
+    async function poll(){if(!running||document.hidden)return;try{
+      const next=await invoke('queue_state');
+      if(!running||next.revision===lastRevision.current)return;
+      lastRevision.current=next.revision;
+      if(next.notice&&next.notice!==lastQueueNotice.current)setError(next.notice);
+      lastQueueNotice.current=next.notice??null;
+      setJobs(next);
+    }catch{}}
     const h=setInterval(poll,240);document.addEventListener('visibilitychange',poll);poll();return()=>{running=false;loaded=false;clearInterval(h);document.removeEventListener('visibilitychange',poll);subscriptions.forEach(p=>p.then(stop=>stop()).catch(()=>{}));clearTimeout(flashTimer.current);};
   },[]);
   useEffect(()=>{if(page)settingsFocus.current?.focus();},[page]);
@@ -377,6 +394,14 @@ function App(){
     }
     window.addEventListener('keydown',shortcut);return()=>window.removeEventListener('keydown',shortcut);
   },[page,historyOpen,dialogKind,target,transferOpen]);
+  useEffect(()=>{
+    if(!transferOpen||page||historyOpen)return;
+    function dismissOutside(event){
+      if(!transferButton.current?.contains(event.target)&&!transferPanel.current?.contains(event.target))setTransferOpen(false);
+    }
+    document.addEventListener('pointerdown',dismissOutside,true);
+    return()=>document.removeEventListener('pointerdown',dismissOutside,true);
+  },[transferOpen,page,historyOpen]);
   const active=jobs.running?(jobs.jobs.find(j=>j.phase==='uploading'||j.phase==='signing')||jobs.jobs.find(j=>j.phase==='uploaded'||j.phase==='queued')):null;
   const queuedCount=jobs.jobs.filter(j=>j.phase==='queued').length;
   const visibleJobs=jobs.jobs.filter(j=>j.id!==active?.id&&(j.phase!=='complete'||!j.archived));
@@ -395,7 +420,7 @@ function App(){
     const flow=homeFlow.current;
     const main=fitMain.current;
     if(!main||!settingsSized&&!flow)return;
-    const shell=main.parentElement, header=main.previousElementSibling;
+    const shell=main.parentElement, header=shell.firstElementChild;
     if(!settingsSized)main.scrollTop=0;
     const roots=settingsSized?[...main.children]:[flow];
     let frame=0;
@@ -434,7 +459,7 @@ function App(){
     for(const root of roots)observer.observe(root,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','data-open']});
     schedule();
     return()=>{observer.disconnect();cancelAnimationFrame(frame);};
-  },[ready,settingsSized,page,historyOpen,drawerOpen,settingsSized&&Boolean(error)]);
+  },[ready,settingsSized,page,historyOpen,drawerOpen]);
   useEffect(()=>{if(!recent.length)setRecentExpanded(false);},[recent.length]);
 
   function changeInput(e){
@@ -509,7 +534,7 @@ function App(){
     <span className="brand" data-tauri-drag-region><img alt="" draggable="false" src={brand}/></span><strong data-tauri-drag-region>MinioDropLink</strong><span className="space" data-tauri-drag-region/>
     <div className="title-actions">
      {!settingsSized&&<div className="title-action-group">
-      {target&&<Choice compact icon="template" value={target.name} label={"上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} title={"当前上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} options={prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket+(t.prefix?'/'+t.prefix:'')}))} disabled={!ready||jobs.running} change={value=>execute('select_template',apply,{value})}/>}
+      {target&&<Choice compact icon="template" value={target.name} label={"上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} title={"当前上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} options={prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket+(t.prefix?'/'+t.prefix:'')}))} disabled={!ready} change={value=>execute('select_template',apply,{value})}/>}
       <IconButton ref={transferButton} className={'tool transfer-trigger'+(transferOpen?' on':'')} icon="activity" label={transferOpen?'收起上传进度':'查看上传进度'}
         aria-expanded={transferOpen} aria-controls={transferPanelId} data-running={jobs.running} onClick={()=>setTransferOpen(v=>!v)}/>
      </div>}
@@ -521,6 +546,14 @@ function App(){
      </div>
     </div>
    </header>
+   {!settingsSized&&<section ref={transferPanel} className="transfer-panel" id={transferPanelId} aria-label="上传进度"
+     data-open={transferOpen} aria-hidden={!transferOpen?true:undefined} inert={!transferOpen||dialogKind?true:undefined}>
+      <div className="transfer-heading"><h2>上传进度</h2><span className="transfer-queued" aria-live="polite">排队 {queuedCount}</span></div>
+      {!jobs.running&&!visibleJobs.length&&<p className="transfer-empty">暂无上传</p>}
+      {jobs.running&&<TransferLine job={active} onCancel={()=>execute('stop_queue')}/>}
+      {!!visibleJobs.length&&<ul className="queue" aria-label="传输队列">{visibleJobs.map(j=><li key={j.id}><div><strong title={j.name}>{j.name}</strong><span>{j.detail||rails[j.phase]||j.phase}</span></div>{j.action==='copy'&&<IconButton className="tool" icon="copy" label="复制链接" onClick={()=>execute('copy_link',()=>flash('已复制'),{id:j.id})}/>}
+       {j.action==='retry'&&<IconButton className="tool" icon="retry" label="重新签名" onClick={()=>execute('retry_sign',null,{id:j.id})}/>}</li>)}</ul>}
+   </section>}
    <main ref={fitMain} className={page?'content settings':historyOpen?'content history':drawerOpen?'content recent-wide':'content'} inert={dialogKind?true:undefined}>
    {page&&<div className="section settings-fixed-heading">
      <IconButton className="tool" label={page==='templates'?'返回设置':'返回'} icon="back" onClick={backSettings}/>
@@ -563,13 +596,6 @@ function App(){
      <div className="section settings-fixed-heading"><IconButton className="tool" label="返回" icon="back" onClick={closeHistory}/><h1 ref={historyHeading} tabIndex={-1}>历史记录</h1></div>
      <div className="settings-scroll"><HistoryPage Choice={Choice} IconButton={IconButton} epoch={historyEpoch} onRefresh={refreshHistory} flash={flash}/></div>
    </>:<div className="home-flow" ref={homeFlow}>
-    {<section className="transfer-panel" id={transferPanelId} aria-label="上传进度" hidden={!transferOpen}>
-      <div className="transfer-heading"><h2>上传进度</h2><span className="transfer-queued">排队 {queuedCount}</span></div>
-      {!jobs.running&&!visibleJobs.length&&<p className="transfer-empty">暂无上传</p>}
-      {jobs.running&&<TransferLine job={active} onCancel={()=>execute('stop_queue')}/>}
-      {!!visibleJobs.length&&<ul className="queue" aria-label="传输队列">{visibleJobs.map(j=><li key={j.id}><div><strong title={j.name}>{j.name}</strong><span>{j.detail||rails[j.phase]||j.phase}</span></div>{j.action==='copy'&&<IconButton className="tool" icon="copy" label="复制链接" onClick={()=>execute('copy_link',()=>flash('已复制'),{id:j.id})}/>}
-       {j.action==='retry'&&<IconButton className="tool" icon="retry" label="重新签名" onClick={()=>execute('retry_sign',null,{id:j.id})}/>}</li>)}</ul>}
-    </section>}
     {ready&&(!target?(prefs.templates.length>0?<Choice compact value="" label="选择上传模板"
       options={[{value:'',label:'选择上传模板'},...prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket}))]}
       change={value=>{if(value)execute('select_template',apply,{value});}}/>
@@ -598,9 +624,13 @@ function App(){
         </div>
       </div>}
     </section>}
-    {error&&<p className="error" role="alert">{error}</p>}
-   </div>)}{settingsSized&&error&&<p className="error" role="alert">{error}</p>}</main>
-   {notice&&<div className="toast" role="status">{notice}</div>}
+   </div>)}</main>
+   {error?<div className="toast error-toast" inert={dialogKind?true:undefined}
+     onPointerEnter={()=>setErrorPaused(true)} onPointerLeave={e=>{if(!e.currentTarget.contains(document.activeElement))setErrorPaused(false);}}
+     onFocus={()=>setErrorPaused(true)} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget)&&!e.currentTarget.matches(':hover'))setErrorPaused(false);}}>
+     <span role="alert">{error}</span><IconButton className="tool" icon="close" label="关闭提示"
+       onClick={()=>{setErrorPaused(false);setError('');}}/>
+   </div>:notice&&(!transferOpen||notice!=='已加入队列')&&<div className="toast" role="status">{notice}</div>}
    {!prompt&&about&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)closeAbout();}}>
      <div className="modal about" ref={modal} role="dialog" aria-modal="true" aria-label="关于 MinioDropLink">
        <IconButton className="tool about-close" label="关闭关于" icon="close" onClick={closeAbout}/>

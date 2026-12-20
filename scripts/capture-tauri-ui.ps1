@@ -1533,14 +1533,56 @@ function Set-QAHomeLightTheme {
     $null=Wait-NativeUI { Current-AboutButton } 'settings landing after applying light theme'
     Click-ExactNativeControl (Get-QAHomeButton $labelBack) 'Home after light theme'
 }
+function Assert-QATransferFrames([string]$Prefix,[int]$Count,$App,$IdleRect) {
+    # Compare only the real idle panel content, excluding the trigger/hover
+    # pixels. Native capture inputs were guarded by the same exact HWND/PID.
+    $x=[int][Math]::Floor($IdleRect.Left-$App.Left)
+    $y=[int][Math]::Floor($IdleRect.Top-$App.Top)
+    $w=[int][Math]::Ceiling($IdleRect.Width)
+    $h=[int][Math]::Ceiling($IdleRect.Height)
+    $metric=[MdlQaBackdrop]::TransitionMix($Prefix,$Count,$x,$y,$w,$h)
+    if(!$metric -or $metric.SignalPixels -lt 8){
+        Write-Host 'LIMIT: the idle panel did not supply enough changed pixels at its known screen bounds for transition measurement.'
+    } elseif($metric.DistinctSteps -lt 2) {
+        Write-Host ("LIMIT: sampled compositor endpoints differ but intermediate states could not be separated (samples={0}; peakGapMs={1}; signal pixels={2}); not proof of smooth motion." -f
+            $metric.DistinctSteps,$metric.PeakGap,$metric.SignalPixels)
+    } else {
+        Write-Host ("PASS: actual idle-panel compositor trace found {0} distinct intermediate paint levels (10–90% between stable endpoints; signal pixels={1}; peakGapMs={2})." -f
+            $metric.DistinctSteps,$metric.SignalPixels,$metric.PeakGap)
+    }
+}
 function Verify-QAIdleTransfer([string]$Theme) {
     $openLabel=Native-Label @(0x67e5,0x770b,0x4e0a,0x4f20,0x8fdb,0x5ea6)
     $closeLabel=Native-Label @(0x6536,0x8d77,0x4e0a,0x4f20,0x8fdb,0x5ea6)
     $idleLabel=Native-Label @(0x6682,0x65e0,0x4e0a,0x4f20)
-    Click-ExactNativeControl (Get-QAHomeButton $openLabel) 'native idle transfer surface'
-    $null=Wait-NativeUI { $n=Find-NativeUI $idleLabel $null; if(Is-NativeVisibleRect $n){$n} } 'configured idle transfer shows no uploads'
+    $null=Wait-NativeUI { Native-WidthMatches 232 } 'settled configured Home before opening idle progress'
+    Native-Frame "13-home-$Theme-idle-transfer-before-native"
+    $p=$script:nativeQaWindow
+    $before=[MdlQaBackdrop]::AppBounds($p)
+    $count=26
+    $openPrefix=Join-Path $out "14-transfer-$Theme-open"
+    $closePrefix=Join-Path $out "14-transfer-$Theme-close"
+    $trigger=Get-QAHomeButton $openLabel
+    $r=$trigger.Current.BoundingRectangle
+    if(![MdlQaBackdrop]::RecordExact($p,$process.Id,[int]($r.Left+$r.Width/2),[int]($r.Top+$r.Height/2),$openPrefix,$false,$count)){
+        throw 'Opening progress was not captured in the same foreground HWND at fixed position and size.'
+    }
+    $idle=Wait-NativeUI { $n=Find-NativeUI $idleLabel $null; if(Is-NativeVisibleRect $n){$n} } 'configured idle transfer shows no uploads'
+    $idleRect=$idle.Current.BoundingRectangle
     Native-Frame "13-home-$Theme-idle-transfer-native"
-    Click-ExactNativeControl (Get-QAHomeButton $closeLabel) 'close the idle transfer surface'
+    if([MdlQaBackdrop]::AppBounds($p) -ne $before){throw 'Opening progress resized or moved the Home HWND.'}
+    $null=Get-QAHomeButton $closeLabel
+    if(![MdlQaBackdrop]::RecordExact($p,$process.Id,0,0,$closePrefix,$true,$count)){
+        throw 'Dismissing progress with Escape was not captured in the same foreground HWND at fixed position and size.'
+    }
+    $null=Wait-NativeUI {
+        $trigger=Find-NativeUI $openLabel ([Windows.Automation.ControlType]::Button)
+        (Is-NativeVisibleRect $trigger) -and !(Is-NativeVisibleRect (Find-NativeUI $idleLabel $null))
+    } 'Escape closes the overlay without leaving Home'
+    Native-Frame "13-home-$Theme-idle-transfer-closed-native"
+    if([MdlQaBackdrop]::AppBounds($p) -ne $before){throw 'Closing progress resized or moved the Home HWND.'}
+    Assert-QATransferFrames $openPrefix $count $before $idleRect
+    Assert-QATransferFrames $closePrefix $count $before $idleRect
 }
 function Verify-NativeTemplateManager {
     # Run after the no-default Explorer QA, which must see an untouched empty
@@ -1821,7 +1863,10 @@ public sealed class MdlQaBackdrop : Form {
         return true;
     }
     public static bool RecordExact(IntPtr handle,int expectedProcess,int x,int y,string prefix,bool escape) {
-        if(!HasExactForeground(handle,expectedProcess))return false;
+        return RecordExact(handle,expectedProcess,x,y,prefix,escape,46);
+    }
+    public static bool RecordExact(IntPtr handle,int expectedProcess,int x,int y,string prefix,bool escape,int sampleCount) {
+        if(sampleCount<16||sampleCount>46||!HasExactForeground(handle,expectedProcess))return false;
         var area=AppBounds(handle);
         if(area.Width<100 || area.Height<80 || !Screen.PrimaryScreen.WorkingArea.Contains(area))return false;
         var frames=new System.Collections.Generic.List<Bitmap>();
@@ -1832,7 +1877,7 @@ public sealed class MdlQaBackdrop : Form {
         // Balance the timer request even if the isolated capture is interrupted.
         bool preciseTimer=timeBeginPeriod(1)==0;
         try {
-            for(int i=0;i<46;i++){
+            for(int i=0;i<sampleCount;i++){
                 if(!HasExactForeground(handle,expectedProcess)||AppBounds(handle)!=area)return false;
                 if(i==1){
                     clock.Start();
@@ -1851,6 +1896,50 @@ public sealed class MdlQaBackdrop : Form {
         } finally {
             if(preciseTimer)timeEndPeriod(1);
             foreach(var b in frames)b.Dispose();
+        }
+    }
+    public sealed class TransferMetric {
+        public int SignalPixels, DistinctSteps;
+        public long PeakGap;
+    }
+    public static TransferMetric TransitionMix(string prefix,int count,int x,int y,int w,int h) {
+        string[] ts=System.IO.File.ReadAllLines(prefix+".csv");
+        if(ts.Length!=count||count<3||x<0||y<0||w<2||h<2)return null;
+        using(var start=new Bitmap(prefix+"-00.png"))
+        using(var end=new Bitmap(prefix+"-"+(count-1).ToString("D2")+".png")){
+            if(start.Size!=end.Size||x+w>start.Width||y+h>start.Height)return null;
+            var points=new System.Collections.Generic.List<Point>();
+            var from=new System.Collections.Generic.List<Color>();
+            var to=new System.Collections.Generic.List<Color>();
+            for(int j=y;j<y+h;j++)for(int i=x;i<x+w;i++){
+                Color a=start.GetPixel(i,j),b=end.GetPixel(i,j);
+                if(Math.Max(Math.Max(Math.Abs(b.R-a.R),Math.Abs(b.G-a.G)),Math.Abs(b.B-a.B))<36)continue;
+                points.Add(new Point(i,j));from.Add(a);to.Add(b);
+            }
+            var result=new TransferMetric { SignalPixels=points.Count };
+            if(points.Count<8)return result;
+            var levels=new System.Collections.Generic.HashSet<int>();
+            long prior=-1;
+            for(int k=1;k<count-1;k++){
+                long time;if(!long.TryParse(ts[k],out time))return null;
+                if(prior>=0&&time<220)result.PeakGap=Math.Max(result.PeakGap,time-prior);
+                prior=time;
+                if(time>260)continue;
+                using(var mid=new Bitmap(prefix+"-"+k.ToString("D2")+".png")){
+                    if(mid.Size!=start.Size)return null;
+                    double projection=0,power=0;
+                    for(int i=0;i<points.Count;i++){
+                        Color a=from[i],b=to[i],v=mid.GetPixel(points[i].X,points[i].Y);
+                        int dr=b.R-a.R,dg=b.G-a.G,db=b.B-a.B;
+                        projection+=dr*(v.R-a.R)+dg*(v.G-a.G)+db*(v.B-a.B);
+                        power+=dr*dr+dg*dg+db*db;
+                    }
+                    double level=projection/power;
+                    if(level>.10&&level<.90)levels.Add((int)Math.Floor(level*10));
+                }
+            }
+            result.DistinctSteps=levels.Count;
+            return result;
         }
     }
     public static bool FocusExact(IntPtr handle,int expectedProcess) {

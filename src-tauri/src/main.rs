@@ -208,7 +208,6 @@ use super::{engine,explorer_ipc,history,link_health,settings,tray_badge};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc,Mutex,OnceLock};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration,Instant,SystemTime,UNIX_EPOCH};
 use super::window_geometry::{COMPACT_DIP,JointSize as FitSize,Placement as FitPlacement,Rect as FitRect,Request as FitRequest,Work as FitWork};
 use super::outline::windows::Outline;
@@ -245,7 +244,6 @@ struct AppState {
     history:Arc<OnceLock<Answer<history::History>>>,
     history_root:PathBuf,
     explorer_notices:Mutex<VecDeque<ExplorerNotice>>,
-    explorer_waiting:AtomicUsize,
 }
 struct Runtime { glass:bool, fit:FitControl }
 #[derive(Default)]
@@ -615,9 +613,6 @@ fn explorer_notice(app:&AppHandle,s:&AppState,kind:&'static str,detail:Option<St
 }
 fn explorer_worker(app:AppHandle,listener:Option<explorer_ipc::Listener>,initial:Option<Vec<PathBuf>>) {
     let mut first=initial;
-    let mut waiting=VecDeque::<(Vec<PathBuf>,engine::Profile)>::new();
-    let mut waiting_count=0usize;
-    const WAIT_LIMIT:usize=250;
     loop {
         let Some(s)=app.try_state::<AppState>() else{return;};
         let incoming=if let Some(mut files)=first.take(){
@@ -628,48 +623,28 @@ fn explorer_worker(app:AppHandle,listener:Option<explorer_ipc::Listener>,initial
             files.retain(|file|seen.insert(file.clone()));
             Some(files)
         }else if let Some(pipe)=listener.as_ref(){
-            pipe.wait_take_batch(if waiting.is_empty(){Duration::from_secs(20)}else{Duration::from_millis(120)})
-        }else{
-            if waiting.is_empty(){return;}
-            std::thread::sleep(Duration::from_millis(120));
-            None
+            pipe.wait_take_batch(Duration::from_secs(20))
+        }else{return;};
+        let Some(files)=incoming else{continue;};
+        if files.is_empty(){continue;}
+        // The explicit default is captured once for this submission, and then
+        // handed to the same FIFO that accepts drag-and-drop and file picker.
+        let p=match explorer_profile(&s) {
+            Ok(Some(p))=>p,
+            Ok(None)=>{restore(&app);explorer_notice(&app,&s,"setup",Some("文件尚未上传，请先设置默认模板。".into()));continue;},
+            Err(e)=>{restore(&app);explorer_notice(&app,&s,"setup",Some(e));continue;}
         };
-        if let Some(files)=incoming{
-            if files.is_empty(){continue;}
-            // Snapshot the *explicit* default before showing the UI. A later
-            // change in either selector cannot redirect this accepted batch.
-            let selected=explorer_profile(&s);
-            // An explicitly configured upload can run quietly in the existing tray app.
-            // Restore only when the user actually needs to resolve something.
-            match selected {
-                Ok(Some(p)) if waiting_count.saturating_add(files.len())<=WAIT_LIMIT=>{
-                    waiting_count+=files.len();
-                    s.explorer_waiting.store(waiting_count,Ordering::Relaxed);
-                    waiting.push_back((files,p));
-                    if (s.engine.is_running()||waiting.len()>1)&&app.get_webview_window("main").is_some_and(|w|w.is_visible().unwrap_or(false)){
-                        explorer_notice(&app,&s,"notice",Some("文件已排队".into()));
-                    }
-                }
-                Ok(Some(_))=>{restore(&app);explorer_notice(&app,&s,"error",Some("这批文件未加入，请稍后重试。".into()));},
-                Ok(None)=>{restore(&app);explorer_notice(&app,&s,"setup",Some("文件尚未上传，请先设置默认模板。".into()));},
-                Err(e)=>{restore(&app);explorer_notice(&app,&s,"setup",Some(e));},
-            }
-        }
-        if waiting.is_empty() || s.engine.is_running(){continue;}
-        let Some((files,p))=waiting.pop_front() else{continue;};
         if let Err(e)=explorer_ipc::validate_files(&files){
-            waiting_count=waiting_count.saturating_sub(files.len());
-            s.explorer_waiting.store(waiting_count,Ordering::Relaxed);
-            restore(&app);explorer_notice(&app,&s,"error",Some(e));
-            continue;
+            restore(&app);explorer_notice(&app,&s,"error",Some(e));continue;
         }
-        match enqueue_profile(&s,files.clone(),p.clone()){
+        let busy=s.engine.is_running();
+        match enqueue_profile(&s,files,p){
+            Ok(_) if busy&&app.get_webview_window("main").is_some_and(|w|w.is_visible().unwrap_or(false))=>{
+                explorer_notice(&app,&s,"notice",Some("文件已排队".into()));
+            }
             Ok(_)=>{},
-            Err(ref e) if e=="当前批次仍在运行。"=>{waiting.push_front((files,p));continue;},
-            Err(e)=>{restore(&app);explorer_notice(&app,&s,"error",Some(e));},
+            Err(e)=>{restore(&app);explorer_notice(&app,&s,"error",Some(e));}
         }
-        waiting_count=waiting_count.saturating_sub(files.len());
-        s.explorer_waiting.store(waiting_count,Ordering::Relaxed);
     }
 }
 #[tauri::command] async fn pick_files(window:WebviewWindow,app:AppHandle)->Answer<&'static str>{
@@ -976,7 +951,7 @@ pub fn run(){
             engine.sweep_stale_sessions();
             app.manage(AppState{preferences:Mutex::new(settings::Settings::load()),engine,
                 restore_lock:Mutex::new(()),runtime:Mutex::new(Runtime{glass:false,fit:FitControl::default()}),
-                history,history_root:state_path,explorer_notices:Mutex::new(VecDeque::new()),explorer_waiting:AtomicUsize::new(0)});
+                history,history_root:state_path,explorer_notices:Mutex::new(VecDeque::new())});
             let handle=app.handle();
             let menu=Menu::with_items(handle,&[&MenuItem::with_id(handle,"quit","退出",true,None::<&str>)?])?;
             let mut tray=TrayIconBuilder::with_id("main-tray").menu(&menu).show_menu_on_left_click(false).tooltip("MinioDropLink")
@@ -997,7 +972,6 @@ pub fn run(){
                     std::thread::sleep(Duration::from_millis(350));
                     let Some(s)=watcher.try_state::<AppState>() else{break;};
                     let (uploading,queued)=s.engine.transfer_counts();
-                    let queued=queued.saturating_add(s.explorer_waiting.load(Ordering::Relaxed));
                     let counts=(uploading,queued);
                     if counts!=last {
                         if let Some(tray)=watcher.tray_by_id("main-tray"){

@@ -19,7 +19,10 @@ MC_SHA256 = "c8db13ebeda31497f354c0e950809db0ae9b2a2a69b8afee68c128c37300c157"
 BODY_SIZE = 10 * 1024 * 1024
 WIRE_LIMIT = BODY_SIZE + 1024 * 1024
 BODY_BLOCK = bytes((i * 29 + 7) % 251 for i in range(65536))
-EXPECTED_OBJECT = re.compile(r"/test-bucket/fixture/[0-9a-f]{32}/合成 源\.bin")
+EXPECTED_OBJECTS = (
+    re.compile(r"/test-bucket/fixture/[0-9a-f]{32}/合成 源\.bin"),
+    re.compile(r"/second-fixture/other-prefix/[0-9a-f]{32}/另一份 源\.bin"),
+)
 
 
 def exact(stream, count, sleep=False):
@@ -69,12 +72,24 @@ class ByteCheckingS3(S3):
     received = {}
     failures = []
     puts = []
+    active = 0
+    peak = 0
     lock = threading.Lock()
+
+    def do_HEAD(self):
+        if urlsplit(self.path).path.rstrip("/") == "/second-fixture":
+            self._reply(200, headers={"x-amz-bucket-region": "us-east-1"})
+        else:
+            super().do_HEAD()
 
     def do_PUT(self):
         path = unquote(urlsplit(self.path).path)
+        cls = type(self)
+        with self.lock:
+            cls.active += 1
+            cls.peak = max(cls.peak, cls.active)
         try:
-            if not EXPECTED_OBJECT.fullmatch(path):
+            if not any(expected.fullmatch(path) for expected in EXPECTED_OBJECTS):
                 raise ValueError("unexpected object key")
             if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
                 payload = chunked(self.rfile, sleep=True)
@@ -103,6 +118,9 @@ class ByteCheckingS3(S3):
                 self.failures.append(str(ex))
             self.close_connection = True
             self._error("InvalidRequest", 400)
+        finally:
+            with self.lock:
+                cls.active -= 1
 
 
 def main():
@@ -130,10 +148,13 @@ def main():
             server.shutdown()
             worker.join()
     assert not ByteCheckingS3.failures, f"loopback HTTP fixture failed: {ByteCheckingS3.failures!r}"
-    assert len(ByteCheckingS3.puts) == 1, "expected exactly one upload to the local emulator"
-    actual = ByteCheckingS3.received[ByteCheckingS3.puts[0]]
-    assert actual == want, "cp completed but the bytes do not match the original local fixture"
-    print("PASS: independent S3 fixture checked all 10 MiB, one Unicode object key, and the pinned Rust mc runner.")
+    assert len(ByteCheckingS3.puts) == 2, "expected exactly two uploads to the local emulator"
+    assert ByteCheckingS3.peak == 1, "uploads must not overlap"
+    assert all(pattern.fullmatch(path) for pattern, path in zip(EXPECTED_OBJECTS, ByteCheckingS3.puts)), \
+        "the second submit did not keep its own bucket/prefix or arrive after the first"
+    assert all(ByteCheckingS3.received[path] == want for path in ByteCheckingS3.puts), \
+        "cp completed but the bytes do not match the original local fixture"
+    print("PASS: independent S3 fixture checked two serial uploads, 20 MiB total, and both Unicode keys in their expected buckets.")
 
 
 if __name__ == "__main__":
