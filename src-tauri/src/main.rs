@@ -197,6 +197,12 @@ fn mutate<F:FnOnce(&mut settings::Settings)->Answer<()>>(s:&AppState, f:F)->Answ
 #[tauri::command] fn bootstrap(s:State<'_,AppState>)->Answer<View>{state_view(&s)}
 #[tauri::command] fn save_template(s:State<'_,AppState>,draft:settings::TemplateInput)->Answer<View>{mutate(&s,|p|p.save_template_input(draft))}
 #[tauri::command] fn select_template(s:State<'_,AppState>,value:String)->Answer<View>{mutate(&s,|p|p.select_template(&value))}
+#[tauri::command] fn reorder_templates(s:State<'_,AppState>,ordered_ids:Vec<String>,confirm_default:bool)->Answer<View>{
+    mutate(&s,|prefs|prefs.reorder_templates(ordered_ids,confirm_default))
+}
+#[tauri::command] fn delete_template(s:State<'_,AppState>,id:String,confirm_default:bool)->Answer<View>{
+    mutate(&s,|prefs|prefs.delete_template(&id,confirm_default))
+}
 #[tauri::command] fn set_explorer_default(s:State<'_,AppState>,value:Option<String>)->Answer<View>{
     mutate(&s,|prefs|prefs.set_explorer_default(value.as_deref()))
 }
@@ -408,24 +414,26 @@ fn archive_link(h:&history::History,complete:engine::CompletedLink)->Answer<()>{
         Ok(result)
     }).await.map_err(|_|"无法完成历史链接检查".to_owned())?
 }
-#[tauri::command] async fn check_link(app:AppHandle,template:String,link:String,probe:bool)->Answer<link_health::LinkCheck> {
+#[tauri::command] async fn check_link(app:AppHandle,template_id:String,link:String,probe:bool)->Answer<link_health::LinkCheck> {
     tauri::async_runtime::spawn_blocking(move|| {
         let link=zeroize::Zeroizing::new(link);
         let s=app.state::<AppState>();
         let (endpoint,bucket,prefix)={
             let store=s.preferences.lock().map_err(|_|"设置暂不可用")?;
-            let p=store.as_ref().map_err(Clone::clone)?.profile_by_name(&template).ok_or("找不到该上传模板。")?;
+            let prefs=store.as_ref().map_err(Clone::clone)?;
+            let p=&prefs.templates.iter().find(|t|t.template_id==template_id).ok_or("找不到该上传模板。")?.profile;
             (p.download.clone(),p.bucket.clone(),p.prefix.clone())
         };
         link_health::check(&link,&endpoint,&bucket,&prefix,None,probe).map_err(|e|e.to_string())
     }).await.map_err(|_|"无法完成链接检查".to_owned())?
 }
-#[tauri::command] async fn read_bucket_limits(app:AppHandle,template:String)->Answer<engine::BucketEvidence>{
+#[tauri::command] async fn read_bucket_limits(app:AppHandle,template_id:String)->Answer<engine::BucketEvidence>{
     tauri::async_runtime::spawn_blocking(move||{
         let s=app.state::<AppState>();
         let profile={
             let store=s.preferences.lock().map_err(|_|"设置暂不可用")?;
-            let q=store.as_ref().map_err(Clone::clone)?.profile_by_name(&template).ok_or("找不到该上传模板。")?;
+            let prefs=store.as_ref().map_err(Clone::clone)?;
+            let q=&prefs.templates.iter().find(|t|t.template_id==template_id).ok_or("找不到该上传模板。")?.profile;
             engine::Profile{upload:q.upload.clone(),download:q.download.clone(),access:q.access.clone(),secret:q.secret.clone(),
                 bucket:q.bucket.clone(),prefix:q.prefix.clone(),expiry:q.expiry.clone(),template_name:None}
         };
@@ -588,7 +596,7 @@ pub fn run(){
     let explorer_listener=explorer_ipc::start().ok();
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_explorer_default,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,copy_contact_email,open_project,open_updates,pick_files,queue_state,stop_queue,history_recent,history_list,history_copy,history_source,history_reveal_source,history_check,check_link,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
+        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_explorer_default,reorder_templates,delete_template,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,copy_contact_email,open_project,open_updates,pick_files,queue_state,stop_queue,history_recent,history_list,history_copy,history_source,history_reveal_source,history_check,check_link,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
         .setup(move |app|{
             let exe=std::env::current_exe()?;
             let sidecar=exe.with_file_name("mc.exe");

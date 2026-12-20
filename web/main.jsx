@@ -5,6 +5,7 @@ import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import brand from './brand.svg';
 import {HistoryPage,HistoryRows} from './History.jsx';
+import {TemplateManager} from './TemplateManager.jsx';
 import './style.css';
 
 const strings={system:'跟随系统',light:'浅色',dark:'暗色',ask:'询问',exit:'退出软件',background:'转入后台',off:'关闭',on:'开启',na:'仅安装版支持'};
@@ -175,7 +176,7 @@ function App(){
   const [page,setPage]=useState(false),[edit,setEdit]=useState(empty),[fieldErrors,setFieldErrors]=useState({});
   const [error,setError]=useState(''),[notice,setNotice]=useState(''),[prompt,setPrompt]=useState('');
   const [drag,setDrag]=useState(false),[ready,setReady]=useState(false),[about,setAbout]=useState(null);
-  const [defaultIssue,setDefaultIssue]=useState('');
+  const [defaultIssue,setDefaultIssue]=useState(''),[deleteConfirm,setDeleteConfirm]=useState(false),[deleting,setDeleting]=useState(false);
   const pinChanging=useRef(false);
   const flashTimer=useRef(),lastRevision=useRef(-1),settingsFocus=useRef(null),modal=useRef(null);
   const aboutButton=useRef(null),aboutSequence=useRef(0),linkButton=useRef(null),linkSequence=useRef(0);
@@ -186,6 +187,8 @@ function App(){
   const historyButton=useRef(null),historyHeading=useRef(null);
   const dialogKind=prompt||(linkCheck?'link':about?'about':'');
   const target=prefs.templates.find(t=>t.name===prefs.selectedTemplate);
+  const editingStored=prefs.templates.find(t=>t.templateId===edit.templateId);
+  const linkCheckReady=!!editingStored&&['upload','download','bucket','prefix'].every(k=>edit[k]===editingStored[k])&&!edit.access&&!edit.secret;
   function apply(x){setPrefs(x);setReady(true);}
   function flash(n){clearTimeout(flashTimer.current);setNotice(n);flashTimer.current=setTimeout(()=>setNotice(''),1250);}
   async function execute(name,p,args={}){try{const r=await invoke(name,args);if(p)p(r);return true;}catch(e){setError(String(e));return false;}}
@@ -195,10 +198,12 @@ function App(){
     try{await execute('set_always_on_top',alwaysOnTop=>setPrefs(current=>({...current,alwaysOnTop})),{value:!prefs.alwaysOnTop});}
     finally{pinChanging.current=false;}
   }
-  function receive(result){if(result==='setup')setPage(true);}
+  function receive(result){if(result==='setup')setPage('templates');}
   function dismissPrompt(){setPrompt('');}
-  function form(t){const m=t||empty;setEdit({...empty,...m,secret:''});setFieldErrors({});}
-  function openPrefs(t=target){form(t);setError('');setPage(true);}
+  function form(t){setDeleteConfirm(false);const m=t||empty;setEdit({...empty,...m,secret:''});setFieldErrors({});}
+  function openPrefs(){setError('');setPage('settings');}
+  function openTemplate(t){form(t);setError('');setPage('template');}
+  function backSettings(){setPage(p=>p==='template'?'templates':p==='templates'||p==='general'?'settings':false);}
   function closeAbout(){aboutSequence.current++;setAbout(null);}
   async function openAbout(){
     const seq=++aboutSequence.current;
@@ -238,9 +243,9 @@ function App(){
   },[historyEpoch]);
   useEffect(()=>{if(historyOpen)historyHeading.current?.focus({preventScroll:true});},[historyOpen]);
   function openLinkCheck(){
-    if(!target)return;
+    if(!linkCheckReady)return;
     linkSequence.current++;
-    setLinkCheck({template:target.name,text:'',busy:'',result:null,rules:null,error:''});
+    setLinkCheck({template:editingStored.name,templateId:editingStored.templateId,text:'',busy:'',result:null,rules:null,error:''});
   }
   function closeLinkCheck(){linkSequence.current++;setLinkCheck(null);}
   function editLink(text){
@@ -250,12 +255,12 @@ function App(){
   async function testLink(mode){
     if(!linkCheck||linkCheck.busy||mode!=='rules'&&!linkCheck.text.trim())return;
     const seq=++linkSequence.current;
-    const template=linkCheck.template;
+    const templateId=linkCheck.templateId;
     setLinkCheck(current=>current?{...current,busy:mode,error:''}:current);
     try{
       const outcome=mode==='rules'
-        ? await invoke('read_bucket_limits',{template})
-        : await invoke('check_link',{template,link:linkCheck.text.trim(),probe:mode==='probe'});
+        ? await invoke('read_bucket_limits',{templateId})
+        : await invoke('check_link',{templateId,link:linkCheck.text.trim(),probe:mode==='probe'});
       if(seq===linkSequence.current)setLinkCheck(current=>current?{
         ...current,busy:'',...(mode==='rules'?{rules:outcome}:{result:outcome})
       }:current);
@@ -272,7 +277,7 @@ function App(){
         if(!loaded||!Array.isArray(notices))return;
         for(const notice of notices){
           if(notice.kind==='setup'){
-            setHistoryOpen(false);setPage(true);setDefaultIssue(notice.detail||'文件尚未上传，请先设置默认模板。');
+            setHistoryOpen(false);setPage('templates');setDefaultIssue(notice.detail||'文件尚未上传，请先设置默认模板。');
             flash(notice.detail||'文件尚未上传');
           }else if(notice.kind==='notice'&&notice.detail)flash(notice.detail);
           else if(notice.kind==='error'&&notice.detail)setError(notice.detail);
@@ -313,7 +318,7 @@ function App(){
     function shortcut(e){
       if(dialogKind)return;
       if(e.ctrlKey&&e.key===','){e.preventDefault();setHistoryOpen(false);page?setPage(false):openPrefs();}
-      else if(e.key==='Escape'&&!e.defaultPrevented){if(historyOpen)closeHistory();else if(page)setPage(false);}
+      else if(e.key==='Escape'&&!e.defaultPrevented){if(historyOpen)closeHistory();else if(page)backSettings();}
     }
     window.addEventListener('keydown',shortcut);return()=>window.removeEventListener('keydown',shortcut);
   },[page,historyOpen,dialogKind,target]);
@@ -384,9 +389,21 @@ function App(){
     const errors=validate(edit),first=Object.keys(errors)[0];
     if(first){setFieldErrors(errors);const field=e.currentTarget.elements.namedItem(first);requestAnimationFrame(()=>field?.focus());return;}
     if(await execute('save_template',x=>{apply(x);form(x.templates.find(t=>t.name===x.selectedTemplate));},{draft:edit})){
-      flash('已保存');setPage(false);
+      flash('已保存');setPage('templates');
     }
   }
+  async function deleteTemplate(){
+    if(deleting||!edit.templateId)return;
+    const confirmDefault=edit.templateId===prefs.explorerDefaultTemplateId;
+    if(!deleteConfirm){setDeleteConfirm(true);return;}
+    setDeleting(true);
+    try{
+      if(await execute('delete_template',apply,{id:edit.templateId,confirmDefault})){
+        flash('已删除');setDeleteConfirm(false);setPage('templates');
+      }
+    }finally{setDeleting(false);}
+  }
+  const replacement=edit.templateId===prefs.explorerDefaultTemplateId?prefs.templates.find(t=>t.templateId!==edit.templateId):null;
   const examples={name:'例如：现场资料',upload:'https://upload.example.com',download:'https://download.example.com',
     access:'向 MinIO 管理员获取',secret:'与 Access Key 配套的密钥',bucket:'images',prefix:'daily/'};
   const editField=(name,title,type='text',optional=false)=>{
@@ -415,35 +432,48 @@ function App(){
     <IconButton className={'tool '+(page?'on':'')} label="设置" icon="settings" onClick={()=>{setHistoryOpen(false);page?setPage(false):openPrefs();}}/><IconButton className="tool" label="最小化" icon="minus" onClick={()=>execute('minimize_window')}/><IconButton className="tool close" label="关闭" icon="close" onClick={()=>execute('request_close')}/>
    </header>
    <main className={page?'content settings':historyOpen?'content history':'content'} inert={dialogKind?true:undefined}>
-   {historyOpen?<HistoryPage Choice={Choice} IconButton={IconButton} headingRef={historyHeading} close={closeHistory} epoch={historyEpoch} onRefresh={refreshHistory} flash={flash}/>
-   :page?<form noValidate onSubmit={save}>
-     <div className="section"><IconButton className="tool" label="返回" icon="back" onClick={()=>setPage(false)}/><h1 ref={settingsFocus} tabIndex={-1}>设置</h1></div>
-     {prefs.templates.length>0&&<>
-      <div className="field"><span>已有模板</span><Choice label="选择已保存模板" value={edit.templateId||''}
-        options={[...prefs.templates.map(t=>({label:t.name,value:t.templateId})),{label:'新增模板',value:''}]}
-        change={v=>form(prefs.templates.find(t=>t.templateId===v))}/></div>
-      <div className="field"><span>默认模板</span>
-        <div className="field-control"><Choice label="默认模板" value={prefs.explorerDefaultTemplateId||''}
-          options={[{label:'未设置',value:''},...prefs.templates.map(t=>({label:t.name,value:t.templateId}))]}
-          change={v=>execute('set_explorer_default',next=>{apply(next);setDefaultIssue('');},{value:v||null})}/>
-          {defaultIssue&&<p className="field-issue" role="status">{defaultIssue}</p>}
-        </div>
-      </div>
-     </>}
-     {defaultIssue&&!prefs.templates.length&&<p className="error" role="status">文件尚未上传。请先添加模板，再将它设为默认。</p>}
-     {editField('name','模板名称')}{editField('upload','上传地址')}{editField('download','下载链接地址')}{editField('access','Access Key','text',!!edit.credentialsSaved)}{editField('secret','Secret Key','password',!!edit.credentialsSaved)}{editField('bucket','Bucket')}    {editField('prefix','对象前缀','text',true)}
+   {page&&<div className="section settings-fixed-heading">
+     <IconButton className="tool" label={page==='templates'?'返回设置':'返回'} icon="back" onClick={backSettings}/>
+     <h1 ref={settingsFocus} tabIndex={-1}>{page==='general'?'通用':page==='templates'?'模板管理':page==='template'?(edit.templateId?'编辑模板':'新增模板'):'设置'}</h1>
+   </div>}
+   {page&&<div className="settings-scroll" key={page}>{page==='settings'?<div>
+     <div className="template-settings-nav">
+       <button type="button" className="quiet" onClick={()=>setPage('templates')}>模板管理<span aria-hidden="true">›</span></button>
+       <button type="button" className="quiet" onClick={()=>setPage('general')}>通用<span aria-hidden="true">›</span></button>
+     </div>
+       <div className="settings-actions">
+         <button type="button" className="quiet" ref={aboutButton} onClick={openAbout}><Icon name="info"/>关于</button>
+       </div>
+   </div>:page==='general'?<div>
      <label className="field"><span>关闭界面时</span><Choice label="关闭界面时" value={prefs.closeBehavior} options={['ask','exit','background'].map(v=>({value:v,label:strings[v]}))} change={v=>execute('set_close',apply,{value:v})}/></label>
      <label className="field"><span>外观</span><Choice label="外观" value={prefs.theme} options={['system','light','dark'].map(v=>({value:v,label:strings[v]}))} change={v=>execute('set_theme',apply,{value:v})}/></label>
      <label className="field"><span>登录时启动</span><Choice label="登录时启动" disabled={!prefs.installed} value={!prefs.installed?'na':prefs.startup?'on':'off'} options={(prefs.installed?['off','on']:['na']).map(v=>({value:v,label:strings[v]}))} change={v=>execute('set_startup',apply,{value:v==='on'})}/></label>
+   </div>:page==='templates'?<>
+     {defaultIssue&&<p className="field-issue" role="status">{defaultIssue}</p>}
+     <TemplateManager templates={prefs.templates} defaultId={prefs.explorerDefaultTemplateId}
+       apply={x=>{apply(x);if(x.explorerDefaultTemplateId)setDefaultIssue('');}}
+       add={()=>openTemplate(null)} edit={openTemplate}/>
+   </>:page==='template'?<form noValidate onSubmit={save}>
+     {editField('name','模板名称')}{editField('upload','上传地址')}{editField('download','下载链接地址')}{editField('access','Access Key','text',!!edit.credentialsSaved)}{editField('secret','Secret Key','password',!!edit.credentialsSaved)}{editField('bucket','Bucket')}    {editField('prefix','对象前缀','text',true)}
+     {deleteConfirm&&<p role="status">{edit.templateId===prefs.explorerDefaultTemplateId?(replacement?'删除后，「'+replacement.name+'」将成为右键上传的默认模板。':'删除后，右键上传将没有默认模板。'):'删除这份模板？已生成的链接和历史记录不受影响。'}</p>}
      <footer className="settings-footer">
-       <div className="settings-actions">
-         <button type="button" className="quiet" ref={aboutButton} onClick={openAbout}><Icon name="info"/>关于</button>
-         {target&&<button type="button" className="quiet" ref={linkButton} onClick={openLinkCheck}><Icon name="link"/>检查链接</button>}
-       </div>
-       <button className="primary" type="submit">保存模板</button>
+       {edit.templateId&&<div className="settings-actions">
+         {!deleteConfirm&&<button type="button" className="quiet" ref={linkButton} disabled={!linkCheckReady}
+           title={linkCheckReady?'检查链接':'保存模板后可以检查链接'} onClick={openLinkCheck}><Icon name="link"/>检查链接</button>}
+         {deleteConfirm&&<button type="button" disabled={deleting} onClick={()=>setDeleteConfirm(false)}>取消</button>}
+         <button type="button" disabled={deleting} onClick={deleteTemplate}>{deleteConfirm?'确认删除':'删除模板'}</button>
+       </div>}
+       <button className="primary" type="submit" disabled={deleting}>保存模板</button>
      </footer>
-   </form>:<div className="home-flow" ref={homeFlow}>
-    {ready&&(!target?<div className="empty"><button className="primary" onClick={()=>openPrefs()}>添加上传模板</button></div>:<>
+   </form>:null}</div>}
+   {!page&&(historyOpen?<>
+     <div className="section settings-fixed-heading"><IconButton className="tool" label="返回" icon="back" onClick={closeHistory}/><h1 ref={historyHeading} tabIndex={-1}>历史记录</h1></div>
+     <div className="settings-scroll"><HistoryPage Choice={Choice} IconButton={IconButton} epoch={historyEpoch} onRefresh={refreshHistory} flash={flash}/></div>
+   </>:<div className="home-flow" ref={homeFlow}>
+    {ready&&(!target?(prefs.templates.length>0?<Choice compact value="" label="选择上传模板"
+      options={[{value:'',label:'选择上传模板'},...prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket}))]}
+      change={value=>{if(value)execute('select_template',apply,{value});}}/>
+      :<div className="empty"><button className="primary" onClick={()=>openTemplate(null)}>添加上传模板</button></div>):<>
       <Choice compact value={target.name} label="上传模板" options={prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket+(t.prefix?'/'+t.prefix:'')}))} disabled={jobs.running} change={value=>execute('select_template',apply,{value})}/>
       <button className={'drop '+(drag?'over':'')} type="button" onClick={()=>{setError('');execute('pick_files',receive);}} title="拖入文件或点击选择" aria-label="拖入文件或点击选择"><span><Icon name="upload"/></span></button></>)}
     {!!recent.length&&<HistoryRows IconButton={IconButton} rows={recent.slice(0,1)} flash={flash} onRefresh={refreshHistory} compact/>}
@@ -458,7 +488,7 @@ function App(){
         {drawerOpen&&<HistoryRows IconButton={IconButton} rows={recent.slice(1,5)} flash={flash} onRefresh={refreshHistory} compact/>}
       </div>
     </section>}
-   </div>}{settingsSized&&error&&<p className="error" role="alert">{error}</p>}</main>
+   </div>)}{settingsSized&&error&&<p className="error" role="alert">{error}</p>}</main>
    {notice&&<div className="toast" role="status">{notice}</div>}
    {!prompt&&about&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)closeAbout();}}>
      <div className="modal about" ref={modal} role="dialog" aria-modal="true" aria-label="关于 MinioDropLink">

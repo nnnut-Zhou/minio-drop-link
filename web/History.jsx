@@ -101,7 +101,7 @@ export function HistoryRows({IconButton,rows,flash,onRefresh,compact=false}){
   </ul>;
 }
 
-export function HistoryPage({Choice,IconButton,headingRef,close,epoch,onRefresh,flash}){
+export function HistoryPage({Choice,IconButton,epoch,onRefresh,flash}){
   const [day,setDay]=useState(''),[filter,setFilter]=useState(''),[page,setPage]=useState(0);
   const [result,setResult]=useState(DEFAULT),[loadError,setLoadError]=useState(''),[busy,setBusy]=useState(true);
   const [,updateClock]=useState(0);
@@ -121,7 +121,6 @@ export function HistoryPage({Choice,IconButton,headingRef,close,epoch,onRefresh,
   if(filter&&!filters.some(entry=>entry.value===filter))filters.push({label:filter,value:filter});
   const pages=Math.max(1,Math.ceil(result.total/result.pageSize));
   return <div className="history-page">
-    <div className="section"><IconButton className="tool" label="返回" icon="back" onClick={close}/><h1 ref={headingRef} tabIndex={-1}>历史记录</h1></div>
     <div className="history-filters">
       <label>日期<input type="date" value={day} onChange={e=>{setDay(e.target.value);setPage(0);}}/></label>
       <div className="history-template"><span>模板</span><Choice label="筛选历史模板" value={filter} options={filters} change={v=>{setFilter(v);setPage(0);}}/></div>

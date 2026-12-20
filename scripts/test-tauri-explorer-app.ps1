@@ -86,18 +86,19 @@ $expectedMc = 'c8db13ebeda31497f354c0e950809db0ae9b2a2a69b8afee68c128c37300c157'
 $targetA = $null
 $targetB = $null
 $signer = $null
+$clearTarget = $null
 $processes = @()
 $ownsRun = $false
 $ownsClipboard = $false
 $priorClipboard = $null
 
-function Start-OwnedApp([string]$Arguments,[string]$Application=$exe,[string]$ViewDirectory=(Join-Path $run 'webview-data')) {
+function Start-OwnedApp([string]$Arguments,[string]$Application=$exe,[string]$ViewDirectory=(Join-Path $run 'webview-data'),[string]$AppDataDirectory=$appData) {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $Application
     $info.Arguments = $Arguments
     $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Application)
     $info.UseShellExecute = $false
-    $info.EnvironmentVariables['LOCALAPPDATA'] = $appData
+    $info.EnvironmentVariables['LOCALAPPDATA'] = $AppDataDirectory
     $info.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $ViewDirectory
     foreach ($name in @('MINIODROPLINK_UPGRADE_QA','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS')) {
         $info.EnvironmentVariables.Remove($name)
@@ -164,28 +165,29 @@ function Assert-ClipboardUntouched([string]$Expected,[uint32]$Sequence) {
         throw 'The original foreground clipboard was changed by a background transfer.'
     }
 }
-function New-SyntheticProfile([string]$letter,[int]$port,[int]$signPort) {
+function New-SyntheticProfile([string]$letter,[int]$port,[int]$signPort,[switch]$ClearUpload) {
+    $transport = if ($ClearUpload) { 'http' } else { 'https' }
     return @{
-        Upload="https://127.0.0.1:$port"; Download="https://127.0.0.1:$signPort"
+        Upload="${transport}://127.0.0.1:$port"; Download="https://127.0.0.1:$signPort"
         Access="fixture-${letter}-access"; Secret="fixture-${letter}-secret"
         Bucket="fixture-${letter}"; Prefix="queue-${letter}"; Expiry=$null
     }
 }
-function Write-FakeSettings([int]$aPort,[int]$bPort,[int]$signPort) {
+function Write-FakeSettings([int]$aPort,[int]$bPort,[int]$signPort,[string]$ProfileFile=$templateFile,[switch]$ClearUpload) {
     $idA = '11111111111111111111111111111111'
     $idB = '22222222222222222222222222222222'
     $fixture = @{
         Version=1; SelectedTemplate='Current B'; ExplorerDefaultTemplateId=$idA
         CloseBehavior=2; Theme=1; AlwaysOnTop=$true
         Templates=@(
-            @{Name='Explorer A';TemplateId=$idA;Profile=(New-SyntheticProfile 'a' $aPort $signPort)}
+            @{Name='Explorer A';TemplateId=$idA;Profile=(New-SyntheticProfile 'a' $aPort $signPort -ClearUpload:$ClearUpload)}
             @{Name='Current B';TemplateId=$idB;Profile=(New-SyntheticProfile 'b' $bPort $signPort)}
         )
     }
     $clear = $utf8.GetBytes(($fixture | ConvertTo-Json -Depth 7 -Compress))
     try {
         $protected = [Security.Cryptography.ProtectedData]::Protect($clear,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
-        [IO.File]::WriteAllBytes($templateFile,$protected)
+        [IO.File]::WriteAllBytes($ProfileFile,$protected)
     } finally { [Array]::Clear($clear,0,$clear.Length) }
 }
 function New-LoopbackListener {
@@ -198,7 +200,7 @@ function Get-UploadObservation($owner,[string]$Sidecar,[string[]]$ExpectedPaths)
     # Do not print command lines, full paths, URLs or environment variables.
     $rows = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($owner.Id) AND Name='mc.exe'")
     if ($rows.Count -ne 1 -or $rows[0].ExecutablePath -ine $Sidecar -or !$rows[0].CommandLine) {
-        throw "The controlled TLS client did not have exactly one genuine child; count=$($rows.Count)."
+        throw "The controlled loopback client did not have exactly one genuine child; count=$($rows.Count)."
     }
     $row = $rows[0]
     $argv = [MdlExplorerAppQaWindow]::Argv($row.CommandLine)
@@ -247,13 +249,50 @@ function Observe-TlsAttempt($listener,$owner,[string]$Sidecar,[string[]]$Expecte
         return $observed
     } finally { $client.Dispose() }
 }
+function Observe-ClearHttpAttempt($listener,$owner,[string]$Sidecar,[string]$ExpectedPath) {
+    $client = $listener.AcceptTcpClient()
+    try {
+        $stream = $client.GetStream()
+        $stream.ReadTimeout = 1200
+        $stream.WriteTimeout = 1200
+        $readClock = [Diagnostics.Stopwatch]::StartNew()
+        $head = [Collections.Generic.List[byte]]::new()
+        $complete = $false
+        # Observe only the request header. Throttle the overall wait in addition
+        # to the per-read timeout; no upload content or private data is consumed.
+        while ($head.Count -lt 16384 -and $readClock.Elapsed.TotalSeconds -lt 4) {
+            $next = $stream.ReadByte()
+            if ($next -lt 0) { break }
+            $head.Add([byte]$next)
+            $n = $head.Count
+            if ($n -ge 4 -and $head[$n-4] -eq 13 -and $head[$n-3] -eq 10 -and
+                $head[$n-2] -eq 13 -and $head[$n-1] -eq 10) {
+                $complete = $true; break
+            }
+        }
+        if (!$complete) { throw 'The explicit HTTP endpoint did not receive a bounded, complete request header.' }
+        $request = [Text.Encoding]::ASCII.GetString($head.ToArray())
+        $requestLine = ($request -split "`r`n",2)[0]
+        if ($requestLine -cnotmatch '^(GET|HEAD|PUT) /fixture-a(?:[/?][^ ]*)? HTTP/1\.[01]$' -or
+            $request -notmatch '(?im)^Authorization: AWS4-HMAC-SHA256 Credential=fixture-a-access/') {
+            throw 'The explicit HTTP upload did not use synthetic template A and its expected scoped S3 request.'
+        }
+        $observed = Get-UploadObservation $owner $Sidecar @($ExpectedPath)
+        $body = '<Error><Code>AccessDenied</Code><Message>Disposable fixture rejects data.</Message></Error>'
+        $response = "HTTP/1.1 403 Forbidden`r`nContent-Type: application/xml`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n"
+        if (!$requestLine.StartsWith('HEAD ',[StringComparison]::Ordinal)) { $response += $body }
+        $bytes = [Text.Encoding]::ASCII.GetBytes($response)
+        $stream.Write($bytes,0,$bytes.Length)
+        return $observed
+    } finally { $client.Dispose() }
+}
 function Assert-OnlyTargetA($other,$download) {
     if ($other.Pending() -or $download.Pending()) {
         throw 'Unchosen template or signing listener was contacted.'
     }
 }
-function Start-Relay([string]$File,[string]$Application=$exe,[string]$ViewDirectory=(Join-Path $run 'webview-data')) {
-    return Start-OwnedApp ('--explorer-upload -- "' + $File + '"') $Application $ViewDirectory
+function Start-Relay([string]$File,[string]$Application=$exe,[string]$ViewDirectory=(Join-Path $run 'webview-data'),[string]$AppDataDirectory=$appData) {
+    return Start-OwnedApp ('--explorer-upload -- "' + $File + '"') $Application $ViewDirectory $AppDataDirectory
 }
 function Wait-Relay($relay) {
     if (!$relay.WaitForExit(10000) -or $relay.ExitCode -ne 0) {
@@ -372,10 +411,57 @@ public static class MdlExplorerAppQaRejectedSidecar {
     if ((Get-FileHash -LiteralPath $templateFile -Algorithm SHA256).Hash -cne $templateHash) {
         throw 'Background delivery rewrote the selected or default template.'
     }
+    'PASS: modified sidecar was not executed; clipboard and saved settings stayed unchanged; topmost persisted. LIMIT: the TLS fixture intentionally rejected both uploads, so signed history was not tested here.'
+    Remove-OwnedApp $reopened
+
+    # A new isolated book explicitly saves A over HTTP. B and signing still point
+    # to the original HTTPS canaries. No defaults or TLS behavior are substituted.
+    $clearTarget = New-LoopbackListener
+    $clearData = Join-Path $run 'clear-local'
+    $clearProfile = Join-Path $clearData 'MinioDropLink'
+    $clearFile = Join-Path $clearProfile 'templates.dat'
+    $clearView = Join-Path $run 'clear-webview'
+    $null = New-Item -ItemType Directory -Path $clearData, $clearProfile
+    Write-FakeSettings $clearTarget.LocalEndpoint.Port $targetB.LocalEndpoint.Port $signer.LocalEndpoint.Port -ProfileFile $clearFile -ClearUpload
+    $clearBookHash = (Get-FileHash -LiteralPath $clearFile -Algorithm SHA256).Hash
+    $clearOwner = Start-OwnedApp '' $exe $clearView $clearData
+    $processes += $clearOwner
+    $clearWindow = Wait-MainWindow $clearOwner
+    if (![MdlExplorerAppQaWindow]::RequestClose($clearWindow)) { throw 'Could not hide the independent HTTP fixture window.' }
+    Wait-Hidden $clearOwner
+    $clearRelay = Start-Relay $paths[0] $exe $clearView $clearData
+    $processes += $clearRelay
+    Wait-Relay $clearRelay
+    $clearClock = [Diagnostics.Stopwatch]::StartNew()
+    $clearCall = $null
+    do {
+        if ($clearOwner.HasExited -or [MdlExplorerAppQaWindow]::FindVisible($clearOwner.Id) -ne [IntPtr]::Zero) {
+            throw 'The already configured HTTP Explorer upload prompted or raised its hidden window.'
+        }
+        Assert-OnlyTargetA $targetB $signer
+        if ($clearTarget.Pending()) {
+            $clearCall = Observe-ClearHttpAttempt $clearTarget $clearOwner $mc $paths[0]
+            break
+        }
+        Start-Sleep -Milliseconds 90
+    } while ($clearClock.Elapsed.TotalSeconds -lt 15)
+    if (!$clearCall -or $clearCall.File -cne $paths[0]) {
+        throw 'The hidden app did not send the explicit HTTP upload without confirmation.'
+    }
+    Start-Sleep -Milliseconds 220
+    Assert-OneOwner $clearOwner
+    Assert-OnlyTargetA $targetB $signer
+    if ([MdlExplorerAppQaWindow]::FindVisible($clearOwner.Id) -ne [IntPtr]::Zero) {
+        throw 'The deliberate transport fixture rejection reopened a hidden application window.'
+    }
+    Assert-ClipboardUntouched $sentinel $sequence
+    if ((Get-FileHash -LiteralPath $clearFile -Algorithm SHA256).Hash -cne $clearBookHash) {
+        throw 'The explicit HTTP dispatch unexpectedly rewrote the protected profile.'
+    }
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $zipHash) {
         throw 'The original package was modified by the fixture.'
     }
-    'PASS: modified sidecar was not executed; clipboard and saved settings stayed unchanged; topmost persisted. LIMIT: the TLS fixture intentionally rejected both uploads, so signed history was not tested here.'
+    'PASS: the exact saved HTTP profile sent a genuine S3 request for the synthetic Unicode file with no visible prompt, foreground window, clipboard change, profile rewrite or fallback destination. The local fixture rejected the transfer before storing data.'
 } finally {
     try {
         foreach ($proc in $processes) {
@@ -388,7 +474,7 @@ public static class MdlExplorerAppQaRejectedSidecar {
                 else { [Windows.Forms.Clipboard]::SetDataObject($priorClipboard,$true) }
             }
         } finally {
-            foreach ($listener in @($targetA,$targetB,$signer)) {
+            foreach ($listener in @($targetA,$targetB,$signer,$clearTarget)) {
                 if ($null -ne $listener) { $listener.Stop() }
             }
             if ($ownsRun) { Clear-OwnedRun }

@@ -1,0 +1,18 @@
+.template-manager-list{padding:0;margin:0 0 10px;list-style:none}
+.template-manager-list>li{display:flex;gap:4px;align-items:center;min-width:0;padding:4px 0;border-block-end:1px solid var(--line)}
+.template-manager-list button{font:inherit}
+.template-manager-list .template-name{text-align:start;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.template-manager-list .drop-target{outline:1px dashed currentColor;outline-offset:-1px;border-radius:6px}
+.template-handle{cursor:grab;user-select:none;padding-inline:4px}
+.template-default{font-size:.85em;white-space:nowrap}
+.template-manager-list button{border:1px solid transparent;border-radius:var(--control-radius);background:transparent;color:var(--ink);min-height:28px;padding:2px 5px}
+.template-manager-list button:enabled:hover{background:var(--hover)}
+.template-manager-list button:focus-visible{outline:1px solid var(--accent)}
+.template-manager-list button:disabled{opacity:.42}
+.template-manager-list .template-default{color:var(--selected-ink);background:var(--selected);border-radius:var(--control-radius);padding:2px 5px}
+.template-manager-list .drop-target{outline-color:var(--accent)}
+.template-settings-nav{display:grid;gap:4px}
+.template-settings-nav>button{display:flex;justify-content:space-between;align-items:center;text-align:start;min-width:0;width:100%}
+.content.settings,.content.history{overflow:hidden;gap:0}
+.settings-fixed-heading{flex:0 0 auto;padding-bottom:7px}
+.settings-scroll{flex:1 1 auto;min-height:0;min-width:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--shell-edge) transparent;padding:2px}

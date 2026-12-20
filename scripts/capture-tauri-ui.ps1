@@ -95,9 +95,8 @@ function Tap-Key([string]$key,[string]$code,[int]$vk) {
     $null = Cdp 'Input.dispatchKeyEvent' @{type='keyUp';key=$key;code=$code;windowsVirtualKeyCode=$vk;nativeVirtualKeyCode=$vk}
 }
 function Select-Theme([string]$theme) {
-    # The settings form contains several picker buttons; locate the theme by UI structure
-    # rather than relying on Windows PowerShell's decoding of a Chinese source file.
-    $null = Evaluate "Array.from(document.querySelectorAll('form .choice')).slice(-2)[0].focus(); true"
+    # Appearance is now a General setting, not part of the template form.
+    $null = Evaluate "document.querySelector('.settings button[aria-label='+JSON.stringify(String.fromCodePoint(0x5916,0x89c2))+']').focus(); true"
     Tap-Key 'ArrowDown' 'ArrowDown' 40
     Await-UI "document.querySelectorAll('[role=listbox] [role=option]').length === 3" 'open theme picker'
     $null = Evaluate "document.querySelectorAll('[role=listbox] [role=option]')[$(if($theme -eq 'dark'){2}else{1})].click(); true"
@@ -301,7 +300,9 @@ function Open-NativeThemePicker([switch]$Click,[switch]$Record,[string]$Prefix="
     return $menu
 }
 function Native-ClosedPicker {
-    return (!(Current-ThemePicker) -and (Is-NativeFocus (Current-ThemeTrigger)) -and (Current-AboutButton))
+    $closePreference = Native-Label @(0x5173,0x95ed,0x754c,0x9762,0x65f6)
+    return (!(Current-ThemePicker) -and (Is-NativeFocus (Current-ThemeTrigger)) -and
+        (Find-NativeUI $closePreference $null -Focusable) -and !(Current-AboutButton))
 }
 function Check-NativePickerGeometry($picker,[string]$themeName) {
     $trigger = Current-ThemeTrigger
@@ -370,22 +371,68 @@ function Verify-NativeQA {
         Capture-VerifiedDesktop '01-template-transition-diagnostic'
         throw
     }
-    $null = Wait-NativeUI { Current-AboutButton } 'settings-only About entry'
-    # One synthetically filled field alongside the other empty placeholders; do not save.
-    $sampleField = Find-NativeUI $labelUpload ([Windows.Automation.ControlType]::Edit)
-    $pattern = $null
-    if ($sampleField.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) {
-        $pattern.SetValue('https://upload.qa.example.invalid')
-    } else {
-        $sampleField.SetFocus()
-        $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $labelUpload ([Windows.Automation.ControlType]::Edit)) } 'sample upload field focus'
-        Send-NativeKey 'https://upload.qa.example.invalid'
-    }
+    $labelBack = Native-Label @(0x8fd4,0x56de)
+    $labelBackSettings = Native-Label @(0x8fd4,0x56de,0x8bbe,0x7f6e)
+    $labelTemplates = Native-Label @(0x6a21,0x677f,0x7ba1,0x7406)
+    $labelNew = Native-Label @(0x65b0,0x589e,0x6a21,0x677f)
+    $labelGeneral = Native-Label @(0x901a,0x7528)
     $closePreference = Native-Label @(0x5173,0x95ed,0x754c,0x9762,0x65f6)
-    $null = Wait-NativeUI { Find-NativeUI $closePreference $null -Focusable } 'plain Close interface settings label'
-    $null = Wait-NativeUI { ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt ($homeProof.Height+80) } 'real native window resized for settings'
+    $startupLabel = Native-Label @(0x767b,0x5f55,0x65f6,0x542f,0x52a8)
+    if (!(Find-NativeUI $labelNew $null) -or
+        (Current-ThemeTrigger) -or (Current-AboutButton)) {
+        throw 'First-run add must directly open only the new template editor.'
+    }
+    $null = Wait-NativeUI { ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt ($homeProof.Height+80) } 'real native window resized for template editor'
     Start-Sleep -Milliseconds 180
     $settingsProof = Test-TauriNativeOutline -Hwnd $script:nativeQaWindow -ProcessId $process.Id -OutputDirectory $out -Name 'settings'
+    $save = Wait-NativeUI { Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button) } 'Save template button'
+    Optional-ScrollNative $save
+    $save.SetFocus()
+    $null = Wait-NativeUI {
+        (Is-NativeFocus (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button))) -and
+        (Is-NativeVisibleRect (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button)))
+    } 'keyboard reaches visible Save without invoking it'
+    $saveBounds = (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
+    $prefixLabel = Native-Label @(0x5bf9,0x8c61,0x524d,0x7f00)
+    $prefixField = Wait-NativeUI { Find-NativeUI $prefixLabel ([Windows.Automation.ControlType]::Edit) } 'final template field for Save alignment'
+    $fieldBounds = $prefixField.Current.BoundingRectangle
+    $dpiScale = $settingsProof.Dpi / 96.0
+    if (!(Is-NativeVisibleRect $prefixField) -or
+        [Math]::Abs($saveBounds.Width / $dpiScale - 104) -gt 2 -or
+        [Math]::Abs($saveBounds.Height / $dpiScale - 40) -gt 2 -or
+        [Math]::Abs(($saveBounds.Right - $fieldBounds.Right) / $dpiScale) -gt 2 -or
+        ($saveBounds.Top - $fieldBounds.Bottom) / $dpiScale -lt 12) {
+        throw "Save target sizing, right alignment, or gap did not match: save=$saveBounds; final field=$fieldBounds; scale=$dpiScale."
+    }
+    Write-Output 'PASS: real Save target is 104x40 CSS pixels, aligned to the form field edge, with vertical separation and keyboard focus.'
+    foreach ($hiddenExpiry in @(
+        (Native-Label @(0x8fc7,0x671f,0x7b56,0x7565)),
+        (Native-Label @(0x94fe,0x63a5,0x6709,0x6548,0x65f6,0x957f)),
+        (Native-Label @(0x94fe,0x63a5,0x6709,0x6548,0x671f))
+    )) {
+        if (Find-NativeUI $hiddenExpiry $null) { throw 'Template settings exposed an expiry control.' }
+    }
+    Write-Output 'PASS: template settings do not expose the hidden expiry policy control.'
+    Native-Frame '06-save-reachable-native'
+
+    # Do not save before legacy history and no-default Explorer tests.
+    $back = Wait-NativeUI { Find-NativeUI $labelBack ([Windows.Automation.ControlType]::Button) } 'template editor back'
+    Click-ExactNativeControl $back 'template editor back'
+    $return = Wait-NativeUI { Find-NativeUI $labelBackSettings ([Windows.Automation.ControlType]::Button) } 'template manager navigational parent'
+    $null = Wait-NativeUI { Find-NativeUI $labelNew ([Windows.Automation.ControlType]::Button) } 'new template action inside manager'
+    Native-Frame '06-template-manager-empty-native'
+    Click-ExactNativeControl $return 'manager back to settings'
+    $null = Wait-NativeUI { (Find-NativeUI $labelTemplates ([Windows.Automation.ControlType]::Button)) -and (Current-AboutButton) } 'settings category landing'
+    Native-Frame '06-settings-categories-native'
+    $general = Wait-NativeUI { Find-NativeUI $labelGeneral ([Windows.Automation.ControlType]::Button) } 'General settings category'
+    Click-ExactNativeControl $general 'General settings category'
+    $null = Wait-NativeUI {
+        (Find-NativeUI $closePreference $null -Focusable) -and (Current-ThemeTrigger) -and
+        (Find-NativeUI $startupLabel ([Windows.Automation.ControlType]::Button))
+    } 'General groups Close behavior, Appearance and startup'
+    if ((Find-NativeUI $labelUpload ([Windows.Automation.ControlType]::Edit)) -or (Current-AboutButton)) {
+        throw 'General unexpectedly exposes template fields or the About entry.'
+    }
 
     $picker = Open-NativeThemePicker
     Send-NativeKey '{HOME}'
@@ -419,35 +466,12 @@ function Verify-NativeQA {
     if ($light -lt 150 -or $dark -gt 112 -or ($light-$dark) -lt 80) {
         throw "Actual header pixels did not switch light/dark palettes (light=$light; dark=$dark)."
     }
-    $save = Wait-NativeUI { Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button) } 'Save template button'
-    Optional-ScrollNative $save
-    $save.SetFocus()
+    $back = Wait-NativeUI { Find-NativeUI $labelBack ([Windows.Automation.ControlType]::Button) } 'General back'
+    Click-ExactNativeControl $back 'back from General to settings landing'
     $null = Wait-NativeUI {
-        (Is-NativeFocus (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button))) -and
-        (Is-NativeVisibleRect (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button)))
-    } 'keyboard reaches visible Save without invoking it'
-    $saveBounds = (Find-NativeUI $labelSave ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
-    $startupLabel = Native-Label @(0x767b,0x5f55,0x65f6,0x542f,0x52a8)
-    $startupField = Wait-NativeUI { Find-NativeUI $startupLabel ([Windows.Automation.ControlType]::Button) } 'final form field for Save alignment'
-    $fieldBounds = $startupField.Current.BoundingRectangle
-    $dpiScale = $settingsProof.Dpi / 96.0
-    if (!(Is-NativeVisibleRect $startupField) -or
-        [Math]::Abs($saveBounds.Width / $dpiScale - 104) -gt 2 -or
-        [Math]::Abs($saveBounds.Height / $dpiScale - 40) -gt 2 -or
-        [Math]::Abs(($saveBounds.Right - $fieldBounds.Right) / $dpiScale) -gt 2 -or
-        ($saveBounds.Top - $fieldBounds.Bottom) / $dpiScale -lt 12) {
-        throw "Save target sizing, right alignment, or gap did not match: save=$saveBounds; final field=$fieldBounds; scale=$dpiScale."
-    }
-    Write-Output 'PASS: real Save target is 104x40 CSS pixels, aligned to the form field edge, with vertical separation and keyboard focus.'
-    foreach ($hiddenExpiry in @(
-        (Native-Label @(0x8fc7,0x671f,0x7b56,0x7565)),
-        (Native-Label @(0x94fe,0x63a5,0x6709,0x6548,0x65f6,0x957f)),
-        (Native-Label @(0x94fe,0x63a5,0x6709,0x6548,0x671f))
-    )) {
-        if (Find-NativeUI $hiddenExpiry $null) { throw 'Template settings exposed an expiry control.' }
-    }
-    Write-Output 'PASS: template settings do not expose the hidden expiry policy control.'
-    Native-Frame '06-save-reachable-native'
+        (Current-AboutButton) -and (Find-NativeUI $labelGeneral ([Windows.Automation.ControlType]::Button)) -and
+        (Find-NativeUI $labelTemplates ([Windows.Automation.ControlType]::Button))
+    } 'landing again shows all three settings categories'
     Write-Output "PASS: actual Windows WebView2 via UIA + native keyboard and pointer; first run, settings, light/dark (header luma $light/$dark), aligned visible options, Escape and restored focus, reachable Save and verified desktop frames."
     Write-Output 'LIMIT: runner exposed no isolated CDP endpoint; DOM-only simulated 150% short viewport test was not run. Native screenshots are synthetic Windows CI compositor evidence, not physical mixed-monitor scaling, actual wallpaper/acrylic appearance, or real login.'
 }
@@ -822,6 +846,89 @@ function Verify-PackagedExplorerHandoff {
     }
 }
 
+function Set-QANativeTemplateField([string]$Label,[string]$Value) {
+    $edit = Wait-NativeUI { Find-NativeUI $Label ([Windows.Automation.ControlType]::Edit) } 'synthetic template editor field'
+    Optional-ScrollNative $edit
+    $edit.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus $edit } 'focus on synthetic template editor'
+    Send-NativeKey '^a'
+    Send-NativeKey $Value
+}
+function Add-QANativeTemplate([string]$Name,[string]$Suffix) {
+    $addLabel = Native-Label @(0x65b0,0x589e,0x6a21,0x677f)
+    $saveLabel = Native-Label @(0x4fdd,0x5b58,0x6a21,0x677f)
+    $managerBackLabel = Native-Label @(0x8fd4,0x56de,0x8bbe,0x7f6e)
+    $add = Wait-NativeUI { Find-NativeUI $addLabel ([Windows.Automation.ControlType]::Button) } 'manager new template button'
+    Click-ExactNativeControl $add 'manager new template button'
+    Set-QANativeTemplateField (Native-Label @(0x6a21,0x677f,0x540d,0x79f0)) $Name
+    Set-QANativeTemplateField (Native-Label @(0x4e0a,0x4f20,0x5730,0x5740)) "https://upload-$Suffix.example.invalid"
+    Set-QANativeTemplateField (Native-Label @(0x4e0b,0x8f7d,0x94fe,0x63a5,0x5730,0x5740)) "https://download-$Suffix.example.invalid"
+    Set-QANativeTemplateField 'Access Key' "qa-synthetic-$Suffix"
+    Set-QANativeTemplateField 'Secret Key' "qa-secret-$Suffix"
+    Set-QANativeTemplateField 'Bucket' "qa-bucket-$Suffix"
+    $save = Wait-NativeUI { Find-NativeUI $saveLabel ([Windows.Automation.ControlType]::Button) } 'save synthetic template'
+    Optional-ScrollNative $save
+    $save.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus $save } 'focus on synthetic Save'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI {
+        (Find-NativeUI $managerBackLabel ([Windows.Automation.ControlType]::Button)) -and
+        (Find-NativeUI $Name ([Windows.Automation.ControlType]::Button)) -and
+        !(Find-NativeUI $saveLabel ([Windows.Automation.ControlType]::Button))
+    } 'saving returned to template manager with the new row' 55
+}
+function Read-QANativeTemplateOrder {
+    $cipher = [IO.File]::ReadAllBytes((Join-Path $local 'MinioDropLink/templates.dat'))
+    $plain = [Security.Cryptography.ProtectedData]::Unprotect($cipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    try {
+        $book = [Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json
+        $names = @($book.Templates | ForEach-Object { $_.Name })
+        $defaultId = Property $book 'ExplorerDefaultTemplateId'
+        $defaultRow = @($book.Templates | Where-Object { $_.TemplateId -ceq $defaultId })
+        # Return only non-sensitive identity and order, not endpoints or fixture credentials.
+        $defaultName = if ($defaultRow.Count -eq 1) { $defaultRow[0].Name } else { $null }
+        return [pscustomobject]@{Names=$names; DefaultName=$defaultName}
+    } finally { [Array]::Clear($plain,0,$plain.Length) }
+}
+function Verify-NativeTemplateManager {
+    # Run after the no-default Explorer QA, which must see an untouched empty
+    # profile. No template below can reach a network: endpoints are .invalid
+    # and this phase invokes only settings controls, never a transfer action.
+    $managerBackLabel = Native-Label @(0x8fd4,0x56de,0x8bbe,0x7f6e)
+    $null = Wait-NativeUI { Find-NativeUI $managerBackLabel ([Windows.Automation.ControlType]::Button) } 'Explorer no-default setup opens template manager directly'
+    Add-QANativeTemplate 'CI Alpha' 'a'
+    Add-QANativeTemplate 'CI Bravo' 'b'
+    $first = Read-QANativeTemplateOrder
+    if ($first.Names.Count -ne 2 -or $first.DefaultName) {
+        throw 'Saving two named templates did not preserve the explicit unset default.'
+    }
+    $firstName = $first.Names[0]
+    $secondName = $first.Names[1]
+    $defaultLabel = Native-Label @(0x8bbe,0x4e3a,0x9ed8,0x8ba4)
+    $defaultButton = Wait-NativeUI { Find-NativeUI $defaultLabel ([Windows.Automation.ControlType]::Button) } 'first template explicit default button'
+    Click-ExactNativeControl $defaultButton 'set first template as default'
+    $null = Wait-NativeUI { (Read-QANativeTemplateOrder).DefaultName -ceq $firstName } 'explicit first default saved into DPAPI'
+    $pin = (Native-Label @(0x5c06,0x20)) + $secondName + (Native-Label @(0x20,0x7f6e,0x9876,0x5e76,0x8bbe,0x4e3a,0x9ed8,0x8ba4))
+    $secondButton = Wait-NativeUI { Find-NativeUI $pin ([Windows.Automation.ControlType]::Button) } 'promote second template action'
+    Click-ExactNativeControl $secondButton 'promote second template and set default'
+    $null = Wait-NativeUI {
+        $meta = Read-QANativeTemplateOrder
+        $top = Find-NativeUI $secondName ([Windows.Automation.ControlType]::Button)
+        $next = Find-NativeUI $firstName ([Windows.Automation.ControlType]::Button)
+        ($meta.Names -join ',') -ceq "$secondName,$firstName" -and $meta.DefaultName -ceq $secondName -and
+        $top -and $next -and $top.Current.BoundingRectangle.Top -lt $next.Current.BoundingRectangle.Top
+    } 'promoted row visibly first and protected default follows exact order'
+    Native-Frame '10-template-order-default-native'
+    $move = (Native-Label @(0x4e0b,0x79fb,0x20)) + $secondName
+    $down = Wait-NativeUI { Find-NativeUI $move ([Windows.Automation.ControlType]::Button) } 'move-down action on promoted template'
+    Click-ExactNativeControl $down 'move the promoted template back down'
+    $null = Wait-NativeUI {
+        $meta = Read-QANativeTemplateOrder
+        ($meta.Names -join ',') -ceq "$firstName,$secondName" -and $meta.DefaultName -ceq $firstName
+    } 'moving the first row down persists the new first template as default'
+    Write-Output 'PASS: native editor saved two disposable templates back to their manager; no implicit default on save, explicit default, promotion and move-down preserve rendered order and the DPAPI default identity.'
+}
+
 if ($Desktop) {
     Add-Type -ReferencedAssemblies @('System.dll','System.Drawing.dll','System.Windows.Forms.dll') -TypeDefinition @'
 using System;
@@ -1147,6 +1254,7 @@ try {
         if ($historyFailure) { throw $historyFailure }
         if ($pinFailure) { throw $pinFailure }
         if ($aboutFailure) { throw $aboutFailure }
+        if ($Desktop) { Verify-NativeTemplateManager }
         return
     }
     $endpoint = $null
@@ -1167,35 +1275,44 @@ try {
 
 
     $null = Evaluate "document.querySelector('.empty .primary').click(); true"
-    Await-UI "!!document.querySelector('.settings input[name=upload][placeholder]')" 'template settings and first-use example'
+    Await-UI "!!document.querySelector('.settings input[name=upload][placeholder]') && document.querySelector('.settings h1')?.textContent===String.fromCodePoint(0x65b0,0x589e,0x6a21,0x677f)" 'first-run action opens the template editor directly'
     if (!(Evaluate "(()=>{const f=document.querySelector('.settings form');return !!f&&!f.querySelector('[name=expiry], [name=expiresIn]')&&!f.textContent.includes(String.fromCodePoint(0x8fc7,0x671f,0x7b56,0x7565));})()")) {
         throw 'The settings renderer exposed an expiry control.'
     }
     'PASS: actual WebView2 renders a setup example without filling the upload endpoint.'
+    $null = Cdp 'Emulation.setDeviceMetricsOverride' @{width=418;height=430;deviceScaleFactor=1.5;mobile=$false}
+    try {
+        Await-UI "(()=>{const s=document.querySelector('.settings-scroll'),b=s?.querySelector('.primary');return !!b&&s.scrollHeight>s.clientHeight+20&&b.getBoundingClientRect().bottom>s.getBoundingClientRect().bottom;})()" 'short template viewport genuinely needs scrolling'
+        $null = Evaluate "document.querySelector('.settings .primary').scrollIntoView({block:'end'}); true"
+        Await-UI "(()=>{const s=document.querySelector('.settings-scroll').getBoundingClientRect(),b=document.querySelector('.settings .primary').getBoundingClientRect();return b.bottom<=s.bottom+1&&b.top>=s.top;})()" 'short viewport still scrolls to Save'
+        Capture-Web '05-short-viewport-simulated-150-webview'
+    } finally { $null = Cdp 'Emulation.clearDeviceMetricsOverride' }
+    $null = Evaluate "document.querySelector('.settings-fixed-heading button').click(); true"
+    Await-UI "!!document.querySelector('.template-manager')" 'template editor back to manager'
+    $null = Evaluate "document.querySelector('.settings-fixed-heading button').click(); true"
+    Await-UI "document.querySelectorAll('.template-settings-nav button').length===2 && !!document.querySelector('.settings-actions button')" 'settings landing shows category buttons and About'
+    $null = Evaluate "Array.from(document.querySelectorAll('.template-settings-nav button')).find(b=>b.textContent.includes(String.fromCodePoint(0x901a,0x7528))).click(); true"
+    Await-UI "document.querySelector('.settings h1')?.textContent===String.fromCodePoint(0x901a,0x7528) && document.querySelectorAll('.settings .choice').length===3 && !document.querySelector('.settings form')" 'General groups only close, appearance and startup'
     Select-Theme 'light'
     Capture-Web '02-settings-light-webview'
     Capture-VerifiedDesktop '02-settings-light-windows'
 
-    $null = Evaluate "Array.from(document.querySelectorAll('form .choice')).slice(-2)[0].focus(); true"
+    $appearance = "document.querySelector('.settings button[aria-label='+JSON.stringify(String.fromCodePoint(0x5916,0x89c2))+']')"
+    $null = Evaluate "$appearance.focus(); true"
     Tap-Key 'ArrowDown' 'ArrowDown' 40
     Await-UI "!!document.querySelector('[role=listbox] button:focus')" 'keyboard focus inside the listbox'
-    if (!(Evaluate "(()=>{let a=Array.from(document.querySelectorAll('form .choice')).slice(-2)[0].getBoundingClientRect(),p=document.querySelector('[role=listbox]').getBoundingClientRect();return Math.abs(a.left-p.left)<=2&&Math.abs(a.width-p.width)<=2&&p.top>=0&&p.bottom<=innerHeight+1;})()")) { throw 'The theme popup did not align to its field or stay in the viewport.' }
+    if (!(Evaluate "(()=>{let a=$appearance.getBoundingClientRect(),p=document.querySelector('[role=listbox]').getBoundingClientRect();return Math.abs(a.left-p.left)<=2&&Math.abs(a.width-p.width)<=2&&p.top>=0&&p.bottom<=innerHeight+1;})()")) { throw 'The theme popup did not align to its field or stay in the viewport.' }
     Capture-Web '03-theme-picker-light-webview'
     Tap-Key 'Escape' 'Escape' 27
-    Await-UI "!document.querySelector('[role=listbox]') && !!document.querySelector('.settings') && document.activeElement===Array.from(document.querySelectorAll('form .choice')).slice(-2)[0]" 'Escape returns focus to the picker without closing settings'
+    Await-UI "!document.querySelector('[role=listbox]') && !!document.querySelector('.settings') && document.activeElement===$appearance" 'Escape returns focus to the picker without closing General'
     Select-Theme 'dark'
     Capture-Web '04-settings-dark-webview'
     Capture-VerifiedDesktop '04-settings-dark-windows'
 
-    $null = Cdp 'Emulation.setDeviceMetricsOverride' @{width=418;height=430;deviceScaleFactor=1.5;mobile=$false}
-    try {
-        Await-UI "(()=>{const s=document.querySelector('.settings'),b=s?.querySelector('.primary');return !!b&&s.scrollHeight>s.clientHeight+20&&b.getBoundingClientRect().bottom>innerHeight;})()" 'short settings viewport genuinely needs scrolling'
-        $null = Evaluate "document.querySelector('.settings .primary').scrollIntoView({block:'end'}); true"
-        Await-UI "(()=>{const r=document.querySelector('.settings .primary').getBoundingClientRect();return r.bottom<=innerHeight+1&&r.top>=0;})()" 'short viewport still scrolls to Save'
-        Capture-Web '05-short-viewport-simulated-150-webview'
-    } finally { $null = Cdp 'Emulation.clearDeviceMetricsOverride' }
-    "PASS: actual portable Tauri/WebView2 entry, clean first launch, light/dark settings, keyboard/focus and popup alignment, simulated 1.5 device scale and short viewport."
-    'LIMIT: WebView2 screenshots do not measure native mixed-monitor DPI or physical wallpaper blur. Desktop screenshots, when included, are CI compositor captures over a synthetic background.'
+    $null = Evaluate "document.querySelector('.settings-fixed-heading button').click(); true"
+    Await-UI "document.querySelectorAll('.template-settings-nav button').length===2 && !!document.querySelector('.settings-actions button')" 'General returns to the category landing'
+    "PASS: actual portable Tauri/WebView2 first-run editor, category navigation, light/dark General, keyboard/focus and popup alignment, simulated 1.5 device scale and short editor viewport."
+    'LIMIT: the browser-only branch does not prove desktop template ordering, visible Explorer selection or native mixed-monitor DPI. Desktop screenshots, when included, are CI compositor captures over a synthetic background.'
 } finally {
     if ($socket) { $socket.Dispose() }
     if ($http) { $http.Dispose() }

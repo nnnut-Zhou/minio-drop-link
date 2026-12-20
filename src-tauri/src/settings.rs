@@ -353,6 +353,9 @@ impl Settings {
             let id = row.template_id.filter(|id| ids.get(id)==Some(&1)).unwrap_or_else(new_template_id);
             settings.templates.push(Template { template_id:id, name:row.name, profile:row.profile.take_profile().map_err(|_| BAD_SETTINGS.to_owned())? });
         }
+        // Older versions stored the Explorer role independently of display order.
+        // Normalize the view in memory; only a later explicit save rewrites the book.
+        settings.keep_default_first();
         Ok(settings)
     }
 
@@ -426,15 +429,26 @@ impl Settings {
 
     fn apply_template_input(&mut self, input:TemplateInput) -> Result<(),String> {
         let id = input.template_id.clone();
+        let active_id = self.selected_template.as_deref().and_then(|selected| self.template(selected))
+            .map(|t| t.template_id.clone());
         let (name, profile) = self.template_input(input)?;
         if let Some(id) = id {
             let row = self.templates.iter_mut().find(|t| t.template_id == id).ok_or("找不到这个上传模板。")?;
             row.name = name.clone();
             row.profile = profile;
-            self.selected_template = Some(name);
+            if active_id.as_deref() == Some(id.as_str()) {
+                self.selected_template = Some(name);
+            }
             Ok(())
         } else {
-            self.apply_template(&name,profile)
+            let active_name = self.selected_template.clone().filter(|_| active_id.is_some());
+            self.apply_template(&name,profile)?;
+            // First-run creation can make a target available, but editing the
+            // list is not an instruction to redirect an existing selection.
+            if active_name.is_some() {
+                self.selected_template = active_name;
+            }
+            Ok(())
         }
     }
 
@@ -476,7 +490,16 @@ impl Settings {
             }
         }
         self.explorer_default_template_id = value.map(str::to_owned);
+        self.keep_default_first();
         Ok(())
+    }
+
+    fn keep_default_first(&mut self) {
+        let index = self.explorer_profile()
+            .and_then(|default| self.templates.iter().position(|t| t.template_id == default.template_id));
+        if let Some(index) = index {
+            self.templates[..=index].rotate_right(1);
+        }
     }
 
     pub fn set_explorer_default(&mut self, value: Option<&str>) -> Result<(), String> {
@@ -484,6 +507,98 @@ impl Settings {
         updated.apply_explorer_default(value)?;
         updated.save()?;
         *self = updated;
+        Ok(())
+    }
+
+    /// Change the stable list order and, only on explicit confirmation, its
+    /// Explorer default. The drag-and-drop selection is a separate preference.
+    pub fn reorder_templates(&mut self, ordered_ids: Vec<String>, confirm_default: bool) -> Result<(), String> {
+        self.reorder_templates_at(&ordered_ids, confirm_default, &data_root()?)
+    }
+
+    fn reorder_templates_at(&mut self, ordered_ids: &[String], confirm_default: bool, root: &Path) -> Result<(), String> {
+        let mut updated = self.clone();
+        if updated.apply_template_order(ordered_ids, confirm_default)? {
+            updated.save_at(root)?;
+            *self = updated;
+        }
+        Ok(())
+    }
+
+    fn apply_template_order(&mut self, ordered_ids: &[String], confirm_default: bool) -> Result<bool, String> {
+        let stale = || "上传模板列表已变化，请刷新后再试。".to_owned();
+        if ordered_ids.len() != self.templates.len() {
+            return Err(stale());
+        }
+        let mut known = std::collections::HashMap::with_capacity(self.templates.len());
+        for (position, template) in self.templates.iter().enumerate() {
+            if !valid_template_id(&template.template_id) || known.insert(template.template_id.as_str(), position).is_some() {
+                return Err(stale());
+            }
+        }
+        let order = ordered_ids.iter().map(|id| known.remove(id.as_str()).ok_or_else(stale))
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(known);
+        let next_first = ordered_ids.first().map(String::as_str);
+        let current_default = self.explorer_profile().map(|t| t.template_id.as_str());
+        if !confirm_default && current_default.is_some_and(|id| Some(id) != next_first)
+        {
+            return Err("改变第一项会改变资源管理器右键上传的默认模板，请先确认。".into());
+        }
+        if confirm_default && next_first.is_none() {
+            return Err("没有可设为默认的上传模板。".into());
+        }
+        let order_changed = order.iter().copied().ne(0..order.len());
+        let default_changed = confirm_default && next_first != current_default;
+        if !order_changed && !default_changed {
+            return Ok(false);
+        }
+        // Do not modify the current book until every ID was validated.
+        let mut previous = std::mem::take(&mut self.templates).into_iter().map(Some).collect::<Vec<_>>();
+        self.templates = order.into_iter().map(|index| previous[index].take().expect("validated permutation")).collect();
+        if confirm_default {
+            self.explorer_default_template_id = ordered_ids.first().cloned();
+        }
+        Ok(true)
+    }
+
+    /// Delete a saved template without redirecting foreground uploads. If this
+    /// was the Explorer default, only a confirmed deletion can promote the next.
+    pub fn delete_template(&mut self, id: &str, confirm_default: bool) -> Result<(), String> {
+        self.delete_template_at(id, confirm_default, &data_root()?)
+    }
+
+    fn delete_template_at(&mut self, id: &str, confirm_default: bool, root: &Path) -> Result<(), String> {
+        let mut updated = self.clone();
+        updated.apply_template_deletion(id, confirm_default)?;
+        updated.save_at(root)?;
+        *self = updated;
+        Ok(())
+    }
+
+    fn apply_template_deletion(&mut self, id: &str, confirm_default: bool) -> Result<(), String> {
+        let stale = || "找不到这个上传模板，请刷新后再试。".to_owned();
+        if !valid_template_id(id) {
+            return Err(stale());
+        }
+        let mut positions = self.templates.iter().enumerate().filter_map(|(index, t)| (t.template_id == id).then_some(index));
+        let index = positions.next().ok_or_else(stale)?;
+        if positions.next().is_some() {
+            return Err(stale());
+        }
+        let deleting_default = self.explorer_profile().is_some_and(|t| t.template_id == id);
+        if deleting_default && !confirm_default {
+            return Err("删除当前默认模板会改变资源管理器右键上传的目标，请先确认。".into());
+        }
+        let deleting_selected = self.selected_template.as_deref().and_then(|name| self.template(name))
+            .is_some_and(|t| t.template_id == id);
+        self.templates.remove(index);
+        if deleting_default {
+            self.explorer_default_template_id = self.templates.first().map(|t| t.template_id.clone());
+        }
+        if deleting_selected {
+            self.selected_template = None;
+        }
         Ok(())
     }
 
@@ -970,8 +1085,9 @@ mod tests {
         book.apply_template_input(draft("renamed")).unwrap();
         assert_eq!(book.explorer_profile().unwrap().name,"renamed");
         assert_eq!(book.explorer_profile().unwrap().profile.secret,"fixture-value");
+        assert_eq!(book.selected_template.as_deref(),Some("selected"));
         book.apply_explorer_default(Some(&second)).unwrap();
-        assert_eq!(book.active_profile().unwrap().bucket,"sample-bucket");
+        assert_eq!(book.active_profile().unwrap().bucket,"second-bucket");
         assert_eq!(book.explorer_profile().unwrap().profile.bucket,"second-bucket");
         book.templates.retain(|row|row.template_id!=second);
         assert!(book.explorer_profile().is_none());
@@ -984,6 +1100,185 @@ mod tests {
         assert!(book.explorer_profile().is_none());
         fs::remove_dir_all(&root).unwrap();
     }
+    fn ids(book: &Settings) -> Vec<String> {
+        book.templates.iter().map(|t| t.template_id.clone()).collect()
+    }
+
+    #[test]
+    fn preexisting_explicit_default_moves_first_when_read_without_rewriting_book() {
+        let root = env::temp_dir().join(format!("mdl-template-order-legacy-{}", Uuid::new_v4().simple()));
+        private_directory(&root).unwrap();
+        let mut wire: serde_json::Value = serde_json::from_slice(&existing_fixture()).unwrap();
+        let first = new_template_id();
+        let former_default = new_template_id();
+        wire["Templates"][0]["TemplateId"] = first.clone().into();
+        let mut second = wire["Templates"][0].clone();
+        second["Name"] = "prior-default".into();
+        second["TemplateId"] = former_default.clone().into();
+        second["Profile"]["Bucket"] = "previous-bucket".into();
+        wire["Templates"].as_array_mut().unwrap().push(second);
+        wire["ExplorerDefaultTemplateId"] = former_default.clone().into();
+        let ciphertext = dpapi(&serde_json::to_vec(&wire).unwrap(), true).unwrap();
+        fs::write(root.join(TEMPLATES_FILE), &ciphertext).unwrap();
+        let book = Settings::load_at(&root).unwrap();
+        assert_eq!(ids(&book), vec![former_default, first]);
+        assert_eq!(book.explorer_profile().unwrap().profile.bucket, "previous-bucket");
+        assert_eq!(book.active_profile().unwrap().bucket, "sample-bucket");
+        assert_eq!(fs::read(root.join(TEMPLATES_FILE)).unwrap(), ciphertext);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn template_order_and_default_change_are_validated_and_committed_together() {
+        let root = env::temp_dir().join(format!("mdl-template-order-test-{}", Uuid::new_v4().simple()));
+        let mut book = Settings::decode(&dpapi(&existing_fixture(), true).unwrap()).unwrap();
+        let profile = book.active_profile().unwrap().clone();
+        book.apply_template("second", profile.clone()).unwrap();
+        book.apply_template("selected", profile.clone()).unwrap();
+        let original = ids(&book);
+        let [first, second, selected]: [String; 3] = original.clone().try_into().unwrap();
+        let same_first = vec![first.clone(), selected.clone(), second.clone()];
+        let changed_first = vec![second.clone(), first.clone(), selected.clone()];
+        book.save_at(&root).unwrap();
+        assert!(Settings::load_at(&root).unwrap().explorer_profile().is_none());
+        // Rearranging the top row of a book with no default does not enable one.
+        book.reorder_templates_at(&changed_first, false, &root).unwrap();
+        let mut book = Settings::load_at(&root).unwrap();
+        assert_eq!(ids(&book), changed_first);
+        assert!(book.explorer_profile().is_none());
+        book.reorder_templates_at(&same_first, false, &root).unwrap();
+        let mut book = Settings::load_at(&root).unwrap();
+        assert_eq!(ids(&book), same_first);
+        assert!(book.explorer_profile().is_none());
+
+        let ciphertext = fs::read(root.join(TEMPLATES_FILE)).unwrap();
+        for invalid in [
+            vec![first.clone(), first.clone(), second.clone()],
+            vec![first.clone(), selected.clone(), new_template_id()],
+            vec![first.clone(), selected.clone()],
+        ] {
+            assert!(book.reorder_templates_at(&invalid, true, &root).is_err());
+        }
+        assert_eq!(ids(&book), same_first);
+        assert_eq!(fs::read(root.join(TEMPLATES_FILE)).unwrap(), ciphertext);
+        let blocked = root.join("file-not-directory");
+        fs::write(&blocked, b"blocked").unwrap();
+        assert!(book.reorder_templates_at(&changed_first, true, &blocked).is_err());
+        assert_eq!(ids(&book), same_first);
+        assert!(book.explorer_profile().is_none());
+
+        // Explicitly enabling the current first item is meaningful even if no rows move.
+        book.reorder_templates_at(&same_first, true, &root).unwrap();
+        assert_eq!(book.explorer_profile().unwrap().template_id, first);
+        book.reorder_templates_at(&original, false, &root).unwrap();
+        assert_eq!(book.explorer_profile().unwrap().template_id, first);
+        assert!(book.reorder_templates_at(&changed_first, false, &root).is_err());
+        assert_eq!(ids(&Settings::load_at(&root).unwrap()), original);
+        assert_eq!(book.explorer_profile().unwrap().template_id, first);
+        book.reorder_templates_at(&changed_first, true, &root).unwrap();
+        let mut book = Settings::load_at(&root).unwrap();
+        assert_eq!(ids(&book), changed_first);
+        assert_eq!(book.explorer_profile().unwrap().template_id, second);
+        assert_eq!(book.selected_template.as_deref(), Some("selected"));
+        book.apply_template("fourth", profile.clone()).unwrap();
+        book.apply_template("selected", profile).unwrap();
+        assert_eq!(&ids(&book)[..3], &changed_first);
+        assert_eq!(book.explorer_profile().unwrap().template_id, second);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn deleting_default_requires_consent_and_atomically_uses_next_or_none() {
+        let root = env::temp_dir().join(format!("mdl-template-delete-{}", Uuid::new_v4().simple()));
+        let mut book = Settings::decode(&dpapi(&existing_fixture(), true).unwrap()).unwrap();
+        let profile = book.active_profile().unwrap().clone();
+        book.apply_template("second", profile.clone()).unwrap();
+        book.apply_template("selected", profile).unwrap();
+        let original = ids(&book);
+        let [first, second, selected]: [String; 3] = original.clone().try_into().unwrap();
+        book.apply_explorer_default(Some(&first)).unwrap();
+        book.save_at(&root).unwrap();
+        let ciphertext = fs::read(root.join(TEMPLATES_FILE)).unwrap();
+
+        assert!(book.delete_template_at(&first, false, &root).is_err());
+        assert!(book.delete_template_at(&new_template_id(), true, &root).is_err());
+        let blocked = root.join("file-not-directory");
+        fs::write(&blocked, b"blocked").unwrap();
+        assert!(book.delete_template_at(&first, true, &blocked).is_err());
+        assert_eq!(ids(&book), original);
+        assert_eq!(book.explorer_profile().unwrap().template_id, first);
+        assert_eq!(fs::read(root.join(TEMPLATES_FILE)).unwrap(), ciphertext);
+
+        book.delete_template_at(&first, true, &root).unwrap();
+        let mut book = Settings::load_at(&root).unwrap();
+        assert_eq!(ids(&book), vec![second.clone(), selected.clone()]);
+        assert_eq!(book.explorer_profile().unwrap().template_id, second);
+        assert_eq!(book.selected_template.as_deref(), Some("selected"));
+
+        book.delete_template_at(&selected, false, &root).unwrap();
+        let mut book = Settings::load_at(&root).unwrap();
+        assert!(book.active_profile().is_none());
+        assert_eq!(book.explorer_profile().unwrap().template_id, second);
+        assert!(book.delete_template_at(&second, false, &root).is_err());
+        book.delete_template_at(&second, true, &root).unwrap();
+        let book = Settings::load_at(&root).unwrap();
+        assert!(book.templates.is_empty());
+        assert!(book.explorer_profile().is_none());
+        assert!(book.active_profile().is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn deleting_first_from_an_unconfigured_default_never_enables_explorer_upload() {
+        let root = env::temp_dir().join(format!("mdl-template-delete-unset-{}", Uuid::new_v4().simple()));
+        let mut book = Settings::decode(&dpapi(&existing_fixture(), true).unwrap()).unwrap();
+        let profile = book.active_profile().unwrap().clone();
+        book.apply_template("selected", profile).unwrap();
+        let first = book.templates[0].template_id.clone();
+        book.save_at(&root).unwrap();
+        book.delete_template_at(&first, true, &root).unwrap();
+        let book = Settings::load_at(&root).unwrap();
+        assert_eq!(book.templates.len(), 1);
+        assert_eq!(book.selected_template.as_deref(), Some("selected"));
+        assert!(book.explorer_profile().is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn template_manager_edits_do_not_redirect_a_foreground_selection() {
+        let root = env::temp_dir().join(format!("mdl-template-selected-{}", Uuid::new_v4().simple()));
+        let mut book = Settings::default();
+        let draft = |id: Option<&str>, name: &str, bucket: &str| -> TemplateInput {
+            serde_json::from_value(serde_json::json!({
+                "templateId": id, "name": name, "bucket": bucket,
+                "upload": "http://127.0.0.1:9000", "download": "https://download.example.invalid",
+                "access": "sample", "secret": "test-only-value"
+            })).unwrap()
+        };
+        book.apply_template_input(draft(None, "active", "active-bucket")).unwrap();
+        assert_eq!(book.active_profile().unwrap().bucket, "active-bucket");
+        book.apply_template_input(draft(None, "other", "other-bucket")).unwrap();
+        let active_id = book.template("active").unwrap().template_id.clone();
+        let other_id = book.template("other").unwrap().template_id.clone();
+        let original = ids(&book);
+        book.apply_template_input(draft(Some(&other_id), "renamed other", "changed-other")).unwrap();
+        assert_eq!(book.selected_template.as_deref(), Some("active"));
+        assert_eq!(book.active_profile().unwrap().bucket, "active-bucket");
+        book.apply_template_input(draft(Some(&active_id), "renamed active", "new-active")).unwrap();
+        book.save_at(&root).unwrap();
+        let mut book = Settings::load_at(&root).unwrap();
+        assert_eq!(book.selected_template.as_deref(), Some("renamed active"));
+        assert_eq!(book.active_profile().unwrap().bucket, "new-active");
+        assert_eq!(ids(&book), original);
+        book.selected_template = None;
+        book.apply_template_input(draft(Some(&other_id), "still other", "other-bucket")).unwrap();
+        assert!(book.active_profile().is_none());
+        book.apply_template_input(draft(None, "new target", "new-bucket")).unwrap();
+        assert_eq!(book.selected_template.as_deref(), Some("new target"));
+        assert!(book.explorer_profile().is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn explorer_default_rejects_ambiguous_and_missing_wire_ids() {
         let mut json:serde_json::Value=serde_json::from_slice(&existing_fixture()).unwrap();
