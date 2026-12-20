@@ -215,6 +215,28 @@ function Assert-UnicodeShortcut([string]$Link,[string]$Kind) {
         throw "$Kind .lnk did not contain the expected exact executable, working directory and no arguments."
     }
 }
+function Assert-StartToastIdentity {
+    # Read only this package's known per-user Start link; do not query the
+    # user's other shortcuts, enable notification settings, or send a toast here.
+    $link='MinioDropLink.lnk'
+    $shell=$null; $folder=$null; $entry=$null
+    try {
+        $shell=New-Object -ComObject Shell.Application
+        $folder=$shell.Namespace($startMenu)
+        $entry=$folder.ParseName($link)
+        $actual=[string]$entry.ExtendedProperty('System.AppUserModel.ID')
+        if ($actual -cne 'com.nnnut-zhou.minio-drop-link') {
+            throw 'The installed Start link does not identify the native notification sender.'
+        }
+        Write-Host 'PASS: packaged Start link exposes the exact Windows notification sender identity.'
+    } finally {
+        foreach ($obj in @($entry,$folder,$shell)) {
+            if ($null -ne $obj -and [Runtime.InteropServices.Marshal]::IsComObject($obj)) {
+                $null=[Runtime.InteropServices.Marshal]::ReleaseComObject($obj)
+            }
+        }
+    }
+}
 function Assert-NoDesktopShortcut {
     if ((Test-Path -LiteralPath $desktopShortcut) -or
         (Read-RegistryValue $markerKey 'DesktopShortcutFile') -or
@@ -451,6 +473,7 @@ try {
         # This is an overlay install, not an uninstall/reinstall.
         Assert-OK $installer $installFlags
         Assert-Identity $runCommand "after overlay; startup=$startupEnabled"
+        Assert-StartToastIdentity
         Assert-ExplorerRegistration
         Assert-NoDesktopShortcut
         if ((Hash $app) -ne $expectedExe -or (Hash (Join-Path $directory 'mc.exe')) -ne $expectedMc -or

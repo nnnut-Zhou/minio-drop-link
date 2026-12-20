@@ -54,7 +54,7 @@ Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion
 Name: "desktopicon"; Description: "在桌面创建快捷方式 / Create a desktop shortcut"; Flags: unchecked
 
 [Icons]
-Name: "{userprograms}\MinioDropLink"; Filename: "{app}\MinioDropLink.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\MinioDropLink"; Filename: "{app}\MinioDropLink.exe"; WorkingDir: "{app}"; AppUserModelID: "com.nnnut-zhou.minio-drop-link"
 
 [Registry]
 Root: HKCU; Subkey: "Software\MinioDropLink"; ValueType: string; ValueName: "InstalledExe"; ValueData: "{app}\MinioDropLink.exe"; Flags: uninsdeletevalue
