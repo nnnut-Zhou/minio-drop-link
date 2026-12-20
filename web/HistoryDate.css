@@ -1,0 +1,39 @@
+.calendar-trigger span { font-variant-numeric: tabular-nums; }
+.history-calendar {
+  position: fixed;
+  z-index: 6;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--accent-stroke);
+  border-radius: 18px;
+  corner-shape: squircle;
+  background: var(--float);
+  color: var(--ink);
+  box-shadow: var(--elevation);
+  transform-origin: var(--calendar-origin) center;
+  scrollbar-width: thin;
+  scrollbar-color: var(--shell-edge) transparent;
+}
+.history-calendar[data-positioned="false"] { visibility: hidden; }
+.history-calendar[data-positioned="true"] { animation: calendar-reveal 145ms cubic-bezier(.18,.78,.25,1) both; }
+@keyframes calendar-reveal { from { opacity:0; scale:1 .96; } to { opacity:1; scale:1 1; } }
+.history-calendar-inner { padding: 8px; }
+.history-calendar-heading { display:grid; grid-template-columns:28px 1fr 28px; align-items:center; gap:6px; margin-bottom: 5px; text-align:center; font-size:13px; }
+.history-calendar-grid > div { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap: 1px; }
+.history-calendar-grid [role="columnheader"] { text-align:center; font-size:11px; line-height:22px; color:var(--muted); }
+.history-calendar-grid button,.history-calendar-heading button,.history-calendar-actions button {
+  width:100%; height:28px; min-width:0; min-height:28px; padding:0;
+  font-size:12px; font-variant-numeric:tabular-nums; background:transparent; border-color:transparent;
+}
+.history-calendar-grid button { border-radius: 8px; }
+.history-calendar-grid button[data-adjacent="true"] { color:var(--muted); }
+.history-calendar-grid button[aria-current="date"] { border-color:var(--accent-stroke); }
+.history-calendar-grid button[data-selected="true"],.history-calendar-grid button[data-selected="true"]:hover { background:var(--selected); color:var(--selected-ink); font-weight:650; }
+.history-calendar :is(button):focus-visible { outline-offset:-2px; }
+.history-calendar-actions { display:flex; justify-content:space-between; gap:6px; border-top:1px solid var(--quiet-line); margin-top:5px; padding-top:5px; }
+.history-calendar-actions button { width:auto; min-width:46px; padding-inline:8px; color:var(--muted); }
+.history-calendar-actions button:last-child { color:var(--selected-ink); }
+@media (forced-colors: active) {
+  .history-calendar { background:Canvas; color:CanvasText; border-color:ButtonText; }
+  .history-calendar-grid button[data-selected="true"] { background:Highlight; color:HighlightText; forced-color-adjust:none; }
+}
