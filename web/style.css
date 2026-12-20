@@ -188,13 +188,13 @@ button:focus-visible, input:focus-visible {
 .brand { position: relative; flex:0 0 30px; width: 30px; height: 30px; }
 .brand img { position: absolute; display: block; inset-inline-start: 0; top: 50%; width: 32px; height: 32px; transform: translateY(-50%); object-fit: contain; pointer-events: none; }
 @media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) and (forced-colors:none) {
-  .brand::before {
-    content:""; position:absolute; inset:-8px -10px -8px -8px; pointer-events:none;
-    background:radial-gradient(ellipse, color-mix(in srgb,var(--accent) 40%,transparent) 15%,
-      color-mix(in srgb,var(--accent) 26%,transparent) 48%, transparent 77%);
-    opacity:0; transition:opacity 420ms cubic-bezier(.22,.66,.3,1);
+  .brand img {
+    filter:drop-shadow(0 0 2px rgb(119 86 180 / 0)) brightness(1);
+    transition:filter 420ms cubic-bezier(.22,.66,.3,1);
   }
-  .brand:hover::before { opacity:1; }
+  .brand:hover img {
+    filter:drop-shadow(0 0 2px rgb(119 86 180 / .43)) brightness(1.045);
+  }
 }
 .space { flex: 1; min-height: 24px; }
 .shell { --chrome-gutter:10px; --window-gutter: 15px; }
