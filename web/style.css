@@ -496,12 +496,30 @@ button.tool.close { --hover-halo: var(--danger); }
 .history-filters input { width:100%; min-width:0; height:var(--control-height); background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:var(--control-radius); padding:0 8px; }
 .history-list { list-style:none; margin:0; padding:0; }
 .history-list.recent { padding-top:3px; }
-.recent-drawer { min-width:0; }
-.recent-toggle { display:flex; width:100%; min-height:30px; align-items:center; justify-content:space-between; padding-inline:4px 7px; font-size:12px; }
-.recent-toggle svg { transition: transform var(--quick); }
-.recent-toggle[aria-expanded="true"] svg { transform:rotate(180deg); }
-.recent-drawer-content:not([hidden]) { animation: recent-reveal 180ms cubic-bezier(.18,.78,.25,1) both; }
-@keyframes recent-reveal { from { opacity:0; transform:translateY(-3px); } to { opacity:1; transform:none; } }
+.recent-drawer { --history-motion:165ms cubic-bezier(.22,.65,.18,1); min-width:0; }
+.recent-toggle { display:flex; width:100%; min-height:26px; border:1px solid transparent; color:var(--muted); }
+.recent-mark { width:20px; height:14px; flex:none; fill:currentColor; }
+.recent-mark-dots, .recent-mark-up, .recent-mark-dots circle {
+  transform-origin:10px 8px;
+  transition:opacity var(--history-motion), transform var(--history-motion);
+}
+.recent-mark-up { opacity:0; transform:translateY(3px) scale(.55); }
+.recent-toggle[aria-expanded="true"] .recent-mark-dots { opacity:0; transform:translateY(-2px); }
+.recent-toggle[aria-expanded="true"] .recent-mark-dots circle:first-child { transform:translateX(5px); }
+.recent-toggle[aria-expanded="true"] .recent-mark-dots circle:last-child { transform:translateX(-5px); }
+.recent-toggle[aria-expanded="true"] .recent-mark-up { opacity:1; transform:none; }
+.recent-motion {
+  display:grid; grid-template-rows:0fr; opacity:0; visibility:hidden;
+  transition:grid-template-rows var(--history-motion), opacity var(--history-motion), visibility 0s 165ms;
+}
+.recent-motion[data-open="true"] {
+  grid-template-rows:1fr; opacity:1; visibility:visible; transition-delay:0s;
+}
+.recent-motion-clip { overflow:clip; min-height:0; }
+.recent-meta { display:grid; }
+@media (prefers-reduced-motion: reduce) {
+  .recent-motion, .recent-mark-dots, .recent-mark-up, .recent-mark-dots circle { transition:none; }
+}
 
 .history-row { display:flex; gap:8px; align-items:center; justify-content:space-between; padding:5px 2px; min-height:49px; border-top:1px solid var(--quiet-line); }
 .history-row:first-child { border-top:0; }
@@ -539,17 +557,7 @@ button.tool.close { --hover-halo: var(--danger); }
   .content:not(.settings){padding-inline:10px}
 }
 .settings-scroll,.content.history{overscroll-behavior:contain}
-.history-details:has(>.recent-record-name){flex:1 1 0}
-.recent-record-name{display:grid;width:100%;grid-template-columns:minmax(0,1fr);justify-content:stretch;justify-items:start;gap:2px;text-align:left;max-width:100%;min-width:0;min-height:0;padding:0;color:inherit;background:none;border:0;font:inherit}
-.recent-record-name>strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.recent-wide .recent-record-name>strong,.recent-wide .history-list.recent .history-details>span{white-space:normal;overflow-wrap:anywhere}
-
-.recent-record-name>strong,.recent-record-name>span{max-width:100%;min-width:0}
-.recent-record-name>span:not(.recent-ellipsis){overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px;color:var(--muted)}
-.recent-wide .recent-record-name>span:not(.recent-ellipsis){white-space:normal;overflow-wrap:anywhere}
-.recent-ellipsis{display:block;justify-self:center;color:var(--muted);letter-spacing:2px;line-height:8px}
 .history-row.latest-compact{min-height:38px;padding-block:3px}
-.recent-record-name.is-compact{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;min-height:28px;padding-inline:2px}
-.recent-record-name.is-compact>strong{width:100%}
-.recent-record-name.is-compact>.recent-ellipsis{justify-self:end;line-height:1.2;padding-inline:2px}
+.history-row.latest-compact strong{white-space:nowrap}
+.recent-wide .history-list.recent .history-details>span,.recent-wide .recent-meta>span{white-space:normal;overflow-wrap:anywhere}
 .recent-full-action{display:flex;justify-content:flex-end}

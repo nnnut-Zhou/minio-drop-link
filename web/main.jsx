@@ -380,8 +380,13 @@ function App(){
         const bottom=flow.getBoundingClientRect().bottom;
         const start=shell.getBoundingClientRect().top;
         if(!flow.getClientRects().length)return;
-        // A scrollable Home retains its intrinsic layout height; scroll offset must not change the target.
-        const measured=bottom-start+main.scrollTop+parseFloat(getComputedStyle(main).paddingBottom)+parseFloat(getComputedStyle(shell).borderBottomWidth);
+        // Fit to the drawer's final layout, not each intermediate animated height.
+        // A scrolled Home likewise retains the same intrinsic target.
+        const drawerCorrection=[...flow.querySelectorAll('[data-home-motion]')].reduce((delta,item)=>{
+          const final=item.dataset.open==='true'?item.querySelector('[data-home-natural]').getBoundingClientRect().height:0;
+          return delta+final-item.getBoundingClientRect().height;
+        },0);
+        const measured=bottom-start+drawerCorrection+main.scrollTop+parseFloat(getComputedStyle(main).paddingBottom)+parseFloat(getComputedStyle(shell).borderBottomWidth);
         request(false,Math.ceil(measured+5));
       });
     };
@@ -514,15 +519,26 @@ function App(){
       :<div className="empty"><button className="primary" onClick={()=>openTemplate(null)}>添加上传模板</button></div>):<>
       <div className="drop-zone">
       <button className={'drop '+(drag?'over':'')} type="button" onClick={()=>{setError('');execute('pick_files',receive);}} title="拖入文件或点击选择" aria-label="拖入文件或点击选择"><span><Icon name="upload"/></span></button></div></>)}
-    {!!recent.length&&<HistoryRows IconButton={IconButton} rows={recent.slice(0,1)} flash={flash} onRefresh={refreshHistory} compact onDetail={()=>setRecentExpanded(v=>!v)} detailOpen={drawerOpen} detailControls={drawerOpen?recentDrawerId:undefined}/>}
+    {!!recent.length&&<section className="recent-drawer" aria-label="最近记录">
+      <HistoryRows IconButton={IconButton} rows={recent.slice(0,1)} flash={flash} onRefresh={refreshHistory} compact discloseSummary summaryOpen={drawerOpen}/>
+      <div className="recent-motion recent-drawer-content" id={recentDrawerId} data-home-motion="true" data-open={drawerOpen}
+        inert={!drawerOpen?true:undefined} aria-hidden={!drawerOpen?true:undefined}>
+        <div className="recent-motion-clip"><div data-home-natural="true">
+          <HistoryRows IconButton={IconButton} rows={recent.slice(1,5)} flash={flash} onRefresh={refreshHistory} compact/>
+          <div className="recent-full-action"><IconButton ref={historyButton} className="tool" label="查看全部历史记录" icon="history" onClick={showHistory}/></div>
+        </div></div>
+      </div>
+      <button className="recent-toggle" type="button" aria-label={drawerOpen?'收起最近记录':'展开最近记录'} title={drawerOpen?'收起最近记录':'展开最近记录'} aria-expanded={drawerOpen} aria-controls={recentDrawerId} onClick={()=>setRecentExpanded(v=>!v)}>
+        <svg className="recent-mark" viewBox="0 0 20 14" aria-hidden="true">
+          <g className="recent-mark-dots"><circle cx="5" cy="8" r="1.15"/><circle cx="10" cy="8" r="1.15"/><circle cx="15" cy="8" r="1.15"/></g>
+          <path className="recent-mark-up" d="M10 4 14 10H6Z"/>
+        </svg>
+      </button>
+    </section>}
     {!!visibleJobs.length&&<ul className="queue" aria-label="传输队列">{visibleJobs.map(j=><li key={j.id}><div><strong title={j.name}>{j.name}</strong><span>{j.detail||rails[j.phase]||j.phase}</span></div>{j.action==='copy'&&<IconButton className="tool" icon="copy" label="复制链接" onClick={()=>execute('copy_link',()=>flash('已复制'),{id:j.id})}/>}
        {j.action==='retry'&&<IconButton className="tool" icon="retry" label="重新签名" onClick={()=>execute('retry_sign',null,{id:j.id})}/>}</li>)}</ul>}
     {jobs.running&&<div className="meter"><div><span>{active?.phase==='signing'?'正在生成链接':(active?.progress?.counters||'正在上传')+(active?.progress?.speed?' · '+active.progress.speed:'')+(active?.progress?.eta?' · '+active.progress.eta:'')}</span><progress max="100" value={active?.progress?.percent??undefined}/></div><IconButton className="tool" icon="stop" label="取消当前批次" onClick={()=>execute('stop_queue')}/></div>}
     {error&&<p className="error" role="alert">{error}</p>}
-    {drawerOpen&&<section className="recent-drawer" id={recentDrawerId}>
-      <HistoryRows IconButton={IconButton} rows={recent.slice(1,5)} flash={flash} onRefresh={refreshHistory} compact/>
-      <div className="recent-full-action"><IconButton ref={historyButton} className="tool" label="查看全部历史记录" icon="history" onClick={showHistory}/></div>
-    </section>}
    </div>)}{settingsSized&&error&&<p className="error" role="alert">{error}</p>}</main>
    {notice&&<div className="toast" role="status">{notice}</div>}
    {!prompt&&about&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)closeAbout();}}>
