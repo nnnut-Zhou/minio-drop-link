@@ -58,7 +58,7 @@
     --line: #62586f;
     --quiet-line: #544d60;
     --upload-plane: #373143;
-    --upload-gradient: none;
+    --upload-gradient: linear-gradient(135deg, #3d3749, #312d39);
     --upload-outline: #8c7aa4;
     --upload-tile: #483b5a;
     --upload-tile-line: #73658a;
@@ -94,7 +94,7 @@
   --line: #62586f;
   --quiet-line: #544d60;
   --upload-plane: #373143;
-  --upload-gradient: none;
+  --upload-gradient: linear-gradient(135deg, #3d3749, #312d39);
   --upload-outline: #8c7aa4;
   --upload-tile: #483b5a;
   --upload-tile-line: #73658a;
