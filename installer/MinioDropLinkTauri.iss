@@ -176,7 +176,7 @@ begin
 
   { Stage on the same volume. RenameFile refuses an existing destination, even
     if another program creates it after the preflight. Do not use a logged
-    [Icons] delete for this optional link: uninstall must check actual ownership. }
+    declarative icon entry for this optional link: uninstall must check actual ownership. }
   Staged := ExpandConstant('{userdesktop}\.MinioDropLink-') +
     ExtractFileName(ExpandConstant('{tmp}')) + '.lnk';
   if FileExists(Staged) or DirExists(Staged) then exit;
