@@ -1,0 +1,34 @@
+.history-source{min-width:0;width:100%}
+.history-source>summary{width:fit-content;max-width:100%;cursor:pointer}
+.history-source-content{display:grid;gap:6px;margin-block:4px 2px;min-width:0}
+.history-source-path{overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
+.history-source-content>button{justify-self:start;color:inherit;font:inherit}
+
+.history-file-name { cursor:help; }
+.history-file-name:focus-visible { outline:1px solid var(--accent); outline-offset:2px; border-radius:3px; }
+.history-path-tooltip {
+  position:fixed; z-index:16; pointer-events:none; width:max-content;
+  max-width:min(380px,calc(100vw - 16px)); max-height:calc(100vh - 16px);
+  overflow:hidden; box-sizing:border-box; padding:6px 8px;
+  border:1px solid var(--line); border-radius:8px;
+  background:var(--float); color:var(--ink); box-shadow:var(--elevation);
+  font-size:11px; line-height:1.45; overflow-wrap:anywhere; white-space:normal;
+}
+.history-path-tooltip bdi { display:block; }
+.history-context {
+  position:fixed; z-index:18; box-sizing:border-box; max-inline-size:calc(100vw - 16px);
+  max-block-size:calc(100vh - 16px); overflow:auto; padding:4px;
+  border:1px solid var(--line); border-radius:var(--control-radius); corner-shape:squircle;
+  background:var(--float); color:var(--ink); box-shadow:var(--elevation);
+  animation:history-context-in 125ms cubic-bezier(.22,.65,.24,1) both;
+}
+.history-context button {
+  width:100%; justify-content:flex-start; min-block-size:30px; padding:4px 8px; font-size:12px;
+  border:1px solid transparent; border-radius:var(--row-radius); background:transparent; color:inherit;
+}
+.history-context button svg { width:15px; height:15px; flex:none; }
+.history-context button:focus-visible { outline-offset:-2px; }
+.history-context button[aria-disabled="true"] { opacity:.60; cursor:default; background:transparent; box-shadow:none; }
+@keyframes history-context-in { from { opacity:0; transform:translateY(-3px); } to { opacity:1; transform:none; } }
+@media(prefers-reduced-motion:reduce){ .history-context { animation:none; } }
+@media(forced-colors:active){ .history-context { background:Canvas; color:CanvasText; border-color:ButtonText; } }
