@@ -439,6 +439,14 @@ function Verify-NativeQA {
         throw "Save target sizing, right alignment, or gap did not match: save=$saveBounds; final field=$fieldBounds; scale=$dpiScale."
     }
     Write-Output 'PASS: real Save target is 104x40 CSS pixels, aligned to the form field edge, with vertical separation and keyboard focus.'
+    foreach ($hiddenExpiry in @(
+        (Native-Label @(0x8fc7,0x671f,0x7b56,0x7565)),
+        (Native-Label @(0x94fe,0x63a5,0x6709,0x6548,0x65f6,0x957f)),
+        (Native-Label @(0x94fe,0x63a5,0x6709,0x6548,0x671f))
+    )) {
+        if (Find-NativeUI $hiddenExpiry $null) { throw 'Template settings exposed an expiry control.' }
+    }
+    Write-Output 'PASS: template settings do not expose the hidden expiry policy control.'
     Native-Frame '06-save-reachable-native'
     Write-Output "PASS: actual Windows WebView2 via UIA + native keyboard and pointer; first run, settings, light/dark (header luma $light/$dark), aligned visible options, Escape and restored focus, reachable Save and verified desktop frames."
     Write-Output 'LIMIT: runner exposed no isolated CDP endpoint; DOM-only simulated 150% short viewport test was not run. Native screenshots are synthetic Windows CI compositor evidence, not physical mixed-monitor scaling, actual wallpaper/acrylic appearance, or real login.'
@@ -457,17 +465,29 @@ function Verify-NativeAbout {
     $versionName = (Native-Label @(0x7248,0x672c)) + ' ' + $versionText
     $contact = [regex]::Match($nativeSource,'const\s+CONTACT_EMAIL\s*:\s*&str\s*=\s*"([^"]+)"').Groups[1].Value
     if ($contact -notmatch '^[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}$') { throw 'About contact was not present in the approved native metadata.' }
-    $null = Wait-NativeUI { Find-NativeUI $contact $null } 'exact About contact email'
+    $address = Wait-NativeUI { Find-NativeUI $contact $null } 'exact About contact email'
     $copyContactLabel = Native-Label @(0x590d,0x5236,0x90ae,0x7bb1)
-    $copyContact = Wait-NativeUI { Find-NativeUI $copyContactLabel ([Windows.Automation.ControlType]::Button) } 'About contact copy control'
-    Click-ExactNativeControl $copyContact 'copy email control'
-    $null = Wait-NativeUI { (Get-Clipboard -Raw) -ceq $contact } 'copy wrote exact published contact email'
+    $copyContact = Wait-NativeUI { Find-NativeUI $copyContactLabel ([Windows.Automation.ControlType]::Button) -Focusable } 'About contact copy control'
+    $emailBounds = $address.Current.BoundingRectangle
+    $copyBounds = $copyContact.Current.BoundingRectangle
+    $scale = [Math]::Max(1, [MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0)
+    $gap = ($copyBounds.Left-$emailBounds.Right)/$scale
+    $centerDelta = [Math]::Abs(($copyBounds.Top + $copyBounds.Height/2) - ($emailBounds.Top + $emailBounds.Height/2))/$scale
+    if (!(Is-NativeVisibleRect $address) -or !(Is-NativeVisibleRect $copyContact) -or
+        $gap -lt -1 -or $gap -gt 16 -or $centerDelta -gt 4) {
+        throw ('About copy target is not immediately adjacent to the visible email (gap={0:F1}; center delta={1:F1} CSS px).' -f $gap,$centerDelta)
+    }
+    $copyContact.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $copyContactLabel ([Windows.Automation.ControlType]::Button)) } 'adjacent About copy control has keyboard focus'
+    $clipboardBefore = [MdlQaBackdrop]::ClipboardSequence()
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { [MdlQaBackdrop]::ClipboardSequence() -ne $clipboardBefore -and (Get-Clipboard -Raw) -ceq $contact } 'Enter copied the exact published contact email'
 
     $null = Wait-NativeUI { Find-NativeUI $versionName $null } 'About version matching this running Windows executable'
     Native-Frame '07-about-dark-native'
     Send-NativeKey '{ESC}'
     $null = Wait-NativeUI { !(Current-UpdateButton) -and (Is-NativeFocus (Current-AboutButton)) } 'Escape restores About trigger focus'
-    Write-Output "PASS: exact About version $versionText, copied displayed email, fixed project/release controls not opened, and Escape restored About focus."
+    Write-Output ('PASS: exact About version {0}, email copy target adjacent by {1:F1} CSS px and activated by keyboard, fixed links not opened, Escape restored About focus.' -f $versionText,$gap)
 
 }
 
@@ -536,34 +556,76 @@ function Verify-NativeHistory {
     $back = Wait-NativeUI { Find-NativeUI $backText ([Windows.Automation.ControlType]::Button) } 'Settings Back control'
     Click-ExactNativeControl $back 'Settings Back control'
     $label = Native-Label @(0x5386,0x53f2,0x8bb0,0x5f55)
+    $recentToggle = Native-Label @(0x66f4,0x591a,0x6700,0x8fd1,0x8bb0,0x5f55)
     $unknown = Native-Label @(0x5230,0x671f,0x65f6,0x95f4,0x672a,0x77e5)
     $labelAdd = Native-Label @(0x6dfb,0x52a0,0x4e0a,0x4f20,0x6a21,0x677f)
     try {
         # The second instance owns its own fresh WebView2 profile. The mere
         # existence of an HWND does not mean the React document has booted.
-        $null = Wait-NativeUI { Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button) } 'restarted WebView document and first-run action' 125
+        $add = Wait-NativeUI { Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button) } 'restarted WebView document and first-run action' 125
         $button = Wait-NativeUI { Find-NativeUI $label ([Windows.Automation.ControlType]::Button) } 'history entry despite no saved templates' 90
     } catch {
         Capture-VerifiedDesktop '08-history-fixture-diagnostic'
         throw
     }
-    for ($i=5;$i -le 9;$i++) {
-        $expected = "QA-link-$i.txt"
-        $null = Wait-NativeUI { Find-NativeUI $expected $null } "recent item $i"
+    $newest = Wait-NativeUI { $row=Find-NativeUI 'QA-link-9.txt' $null; if (Is-NativeVisibleRect $row) { $row } } 'newest recent row remains visible'
+    $toggle = Wait-NativeUI { $control=Find-NativeUI $recentToggle ([Windows.Automation.ControlType]::Button) -Focusable; if (Is-NativeVisibleRect $control) { $control } } 'more-recent-records keyboard toggle'
+    $newestBounds = $newest.Current.BoundingRectangle
+    $addBounds = $add.Current.BoundingRectangle
+    $toggleBounds = $toggle.Current.BoundingRectangle
+    if (!(Is-NativeVisibleRect $add) -or $newestBounds.Top -lt $addBounds.Bottom -or $toggleBounds.Top -lt $newestBounds.Bottom) {
+        throw 'The action and newest history row must appear above the recent drawer trigger.'
     }
-    for ($i=1;$i -le 4;$i++) {
-        if (Find-NativeUI "QA-link-$i.txt" $null) { throw 'More than five completed links leaked into the home view.' }
+    for ($i=1;$i -le 8;$i++) {
+        if (Is-NativeVisibleRect (Find-NativeUI "QA-link-$i.txt" $null)) { throw 'Old recent rows must default to collapsed.' }
     }
-    Native-Frame '08-recent-five-native'
-    # The newest fixture also uses a missing expiry. Verify its readable
-    # label while the row is visible, rather than querying a clipped last row.
     $observedUnknown = Wait-NativeUI { Find-NativeUI $unknown $null } 'unknown expiry within the visible recent synthetic records'
     if (!(Is-NativeVisibleRect $observedUnknown)) { throw 'Unknown expiry exists but is not visible in the recent list.' }
+    $folded = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+    Native-Frame '08-recent-five-collapsed-native'
+
+    $toggle.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $recentToggle ([Windows.Automation.ControlType]::Button)) } 'focus on recent history toggle'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI {
+        (Is-NativeVisibleRect (Find-NativeUI 'QA-link-5.txt' $null)) -and
+        ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt $folded.Height + 25
+    } 'four earlier recent rows appear and real native window grows' 60
+    $expanded = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+    if (![Windows.Forms.Screen]::FromHandle($script:nativeQaWindow).WorkingArea.Contains($expanded)) {
+        throw 'Expanded home window crossed the monitor work area.'
+    }
+    for ($i=5;$i -le 9;$i++) {
+        if (!(Is-NativeVisibleRect (Find-NativeUI "QA-link-$i.txt" $null))) { throw 'All five recent rows should fit in the expanded desktop fixture.' }
+    }
+    for ($i=1;$i -le 4;$i++) {
+        if (Is-NativeVisibleRect (Find-NativeUI "QA-link-$i.txt" $null)) { throw 'The recent drawer exceeded its five-row limit.' }
+    }
+    $first = (Find-NativeUI 'QA-link-9.txt' $null).Current.BoundingRectangle
+    $last = (Find-NativeUI 'QA-link-5.txt' $null).Current.BoundingRectangle
+    if (![MdlQaBackdrop]::WheelExact($script:nativeQaWindow,$process.Id,[int]($last.Left+$last.Width/2),[int]($last.Top+$last.Height/2))) {
+        throw 'Refusing a scroll wheel event outside the exact packaged test window.'
+    }
+    Start-Sleep -Milliseconds 240
+    $afterWheel = (Find-NativeUI 'QA-link-9.txt' $null).Current.BoundingRectangle
+    if ([Math]::Abs($first.Top-$afterWheel.Top) -gt 1 -or !(Is-NativeVisibleRect (Find-NativeUI $labelAdd ([Windows.Automation.ControlType]::Button)))) {
+        throw 'The fully fitting home surface scrolled when all five rows already fit.'
+    }
+    Native-Frame '08-recent-five-native'
+    $toggle = Find-NativeUI $recentToggle ([Windows.Automation.ControlType]::Button) -Focusable
+    $toggle.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $recentToggle ([Windows.Automation.ControlType]::Button)) } 'expanded toggle regains focus'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI {
+        !(Is-NativeVisibleRect (Find-NativeUI 'QA-link-8.txt' $null)) -and
+        (Is-NativeVisibleRect (Find-NativeUI 'QA-link-9.txt' $null)) -and
+        [Math]::Abs(([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height-$folded.Height) -le 3
+    } 'drawer collapses back to one visible record and original HWND height' 60
 
     Click-ExactNativeControl $button 'history trigger'
     $null = Wait-NativeUI { Find-NativeUI 'QA-link-1.txt' $null } 'older entry from the encrypted history after a new app process'
     Native-Frame '09-history-after-restart-native'
-    Write-Host 'PASS: actual packaged WebView reopened DPAPI history from a separate fixture process; exactly five completed entries appear at home, full history includes older entries and explicitly marks unknown expiry, including after templates are unavailable.'
+    Write-Host "PASS: packaged native home keeps only the newest record visible by default; keyboard expands four older recent rows (HWND $($folded.Height) -> $($expanded.Height)) with no outer scrolling while everything fits, then restores the original height. Full history still opens earlier encrypted records; the newest keeps its unknown-expiry note."
 }
 
 function Verify-PackagedExplorerHandoff {
@@ -672,6 +734,8 @@ public sealed class MdlQaBackdrop : Form {
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr handle);
+    [DllImport("user32.dll",EntryPoint="GetClipboardSequenceNumber")] public static extern uint ClipboardSequence();
     [DllImport("user32.dll",EntryPoint="SystemParametersInfoW")] private static extern bool GetMotion(uint action,uint param,out int value,uint flags);
     [DllImport("user32.dll",EntryPoint="SystemParametersInfoW")] private static extern bool SetMotion(uint action,uint param,IntPtr value,uint flags);
     public static int ClientMotion() {
@@ -685,6 +749,7 @@ public sealed class MdlQaBackdrop : Form {
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint processId);
     [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr handle,int index);
     public static bool AlwaysOnTop(IntPtr handle) { return (GetWindowLongPtr(handle,-20).ToInt64()&8L)!=0; }
+    public static uint WindowDpi(IntPtr handle) { return GetDpiForWindow(handle); }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
     public static Rectangle AppBounds(IntPtr handle) {
         RECT r;
@@ -705,6 +770,13 @@ public sealed class MdlQaBackdrop : Form {
         if(child==IntPtr.Zero || GetAncestor(child,2)!=handle || !HasExactForeground(handle,expectedProcess))return false;
         mouse_event(0x0002,0,0,0,UIntPtr.Zero);
         mouse_event(0x0004,0,0,0,UIntPtr.Zero);
+        return true;
+    }
+    public static bool WheelExact(IntPtr handle,int expectedProcess,int x,int y) {
+        if(!HasExactForeground(handle,expectedProcess) || !AppBounds(handle).Contains(x,y) || !SetCursorPos(x,y))return false;
+        var child=WindowFromPoint(new POINT { x=x, y=y });
+        if(child==IntPtr.Zero || GetAncestor(child,2)!=handle || !HasExactForeground(handle,expectedProcess))return false;
+        mouse_event(0x0800,0,0,unchecked((uint)(-360)),UIntPtr.Zero);
         return true;
     }
     public static bool RecordExact(IntPtr handle,int expectedProcess,int x,int y,string prefix,bool escape) {
@@ -950,6 +1022,9 @@ try {
 
     $null = Evaluate "document.querySelector('.empty .primary').click(); true"
     Await-UI "!!document.querySelector('.settings input[name=upload][placeholder]')" 'template settings and first-use example'
+    if (!(Evaluate "(()=>{const f=document.querySelector('.settings form');return !!f&&!f.querySelector('[name=expiry], [name=expiresIn]')&&!f.textContent.includes(String.fromCodePoint(0x8fc7,0x671f,0x7b56,0x7565));})()")) {
+        throw 'The settings renderer exposed an expiry control.'
+    }
     'PASS: actual WebView2 renders a setup example without filling the upload endpoint.'
     Select-Theme 'light'
     Capture-Web '02-settings-light-webview'
@@ -968,6 +1043,7 @@ try {
 
     $null = Cdp 'Emulation.setDeviceMetricsOverride' @{width=418;height=430;deviceScaleFactor=1.5;mobile=$false}
     try {
+        Await-UI "(()=>{const s=document.querySelector('.settings'),b=s?.querySelector('.primary');return !!b&&s.scrollHeight>s.clientHeight+20&&b.getBoundingClientRect().bottom>innerHeight;})()" 'short settings viewport genuinely needs scrolling'
         $null = Evaluate "document.querySelector('.settings .primary').scrollIntoView({block:'end'}); true"
         Await-UI "(()=>{const r=document.querySelector('.settings .primary').getBoundingClientRect();return r.bottom<=innerHeight+1&&r.top>=0;})()" 'short viewport still scrolls to Save'
         Capture-Web '05-short-viewport-simulated-150-webview'

@@ -63,7 +63,7 @@ struct AppState {
     explorer_notices:Mutex<VecDeque<ExplorerNotice>>,
     explorer_waiting:AtomicUsize,
 }
-struct Runtime { glass:bool, dimensions:(bool,usize,bool,bool,bool),  }
+struct Runtime { glass:bool, dimensions:(bool,u32),  }
 #[derive(serde::Serialize)]
 struct ExplorerNotice { kind:&'static str, detail:Option<String> }
 #[derive(serde::Serialize)]
@@ -147,14 +147,14 @@ fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
         permitted&&result>=0
     }
 }
-fn fit(window:&WebviewWindow,(settings,count,busy,configured,problem):(bool,usize,bool,bool,bool))->Answer<()> {
+fn fit(window:&WebviewWindow,(settings,home_height):(bool,u32))->Answer<()> {
     let monitor=window.current_monitor().map_err(|_|"无法读取此屏幕")?;
     let Some(m)=monitor else{return Ok(());};let area=m.work_area();let scale=m.scale_factor();
     let scaled=|n:i32| (n as f64*scale).round() as i32;
     let inset=scaled(7);
-    let want=if settings{654}else{(if configured{177}else{145})+49*count.min(5) as i32+(if busy{43}else{0})+(if problem{42}else{0})};
+    let want=if settings{654}else{home_height.clamp(145,4096) as i32};
     let w=scaled(430).min((area.size.width as i32-2*inset).max(1));
-    let h=scaled(want).min((area.size.height as i32-2*inset).max(1));
+    let h=((f64::from(want)*scale).ceil() as i32).min((area.size.height as i32-2*inset).max(1));
     let pos=window.outer_position().map_err(|_|"无法定位窗口")?;
     let xmin=area.position.x+inset.min(area.size.width as i32/2);
     let ymin=area.position.y+inset.min(area.size.height as i32/2);
@@ -201,8 +201,8 @@ fn mutate<F:FnOnce(&mut settings::Settings)->Answer<()>>(s:&AppState, f:F)->Answ
 #[tauri::command] fn set_close(s:State<'_,AppState>,value:settings::CloseBehavior)->Answer<View>{mutate(&s,|p|p.set_close_behavior(value))}
 #[tauri::command] fn set_theme(s:State<'_,AppState>,value:settings::Theme)->Answer<View>{mutate(&s,|p|p.set_theme(value))}
 #[tauri::command] fn set_startup(s:State<'_,AppState>,value:bool)->Answer<View>{settings::set_startup(value)?;state_view(&s)}
-#[tauri::command] fn fit_window(window:WebviewWindow,s:State<'_,AppState>,settings:bool,rows:usize,uploading:bool,configured:bool,problem:bool)->Answer<()> {
-    let dims=(settings,rows,uploading,configured,problem);
+#[tauri::command] fn fit_window(window:WebviewWindow,s:State<'_,AppState>,settings:bool,home_height:u32)->Answer<()> {
+    let dims=(settings,home_height.clamp(145,4096));
     s.runtime.lock().map_err(|_|"窗口暂不可用")?.dimensions=dims;
     fit(&window,dims)
 }
@@ -431,8 +431,7 @@ fn copy_completed_on_desktop(s:&AppState,window:impl FnOnce()->Option<WebviewWin
     }
     Ok(())
 }
-fn hide(window:&WebviewWindow,app:&AppHandle){
-    if let Some(i)=app.tray_by_id("main-tray"){let _=i.set_visible(true);}
+fn hide(window:&WebviewWindow){
     let _=window.hide();
 }
 fn qa_restore_trace(stage:&str) {
@@ -454,7 +453,6 @@ fn restore(app:&AppHandle){
         qa_restore_trace("window-built");
         let shown=w.show().is_ok();let _=w.unminimize();let _=w.set_focus();
         qa_restore_trace(if shown{"window-shown"}else{"window-show-failed"});
-        if let Some(i)=app.tray_by_id("main-tray"){let _=i.set_visible(false);}
     }else{
         qa_restore_trace("window-build-failed");
         let _=native_message("MinioDropLink","无法打开主窗。请检查 Microsoft Edge WebView2 Runtime。",MB_OK|MB_ICONERROR);
@@ -468,7 +466,7 @@ fn close(window:&WebviewWindow,app:&AppHandle,s:&AppState){
     let behavior=s.preferences.lock().ok().and_then(|x|x.as_ref().ok().map(|p|p.close_behavior));
     match behavior {
         Some(settings::CloseBehavior::Exit)=>quit(app),
-        Some(settings::CloseBehavior::Background)=>hide(window,app),
+        Some(settings::CloseBehavior::Background)=>hide(window),
         Some(settings::CloseBehavior::Ask)=>{let _=window.emit("mdl://prompt","close");}
         None=>quit(app),
     }
@@ -597,7 +595,7 @@ pub fn run(){
                 });
             engine.sweep_stale_sessions();
             app.manage(AppState{preferences:Mutex::new(settings::Settings::load()),engine,pending:Mutex::new(None),
-                restore_lock:Mutex::new(()),runtime:Mutex::new(Runtime{glass:false,dimensions:(false,0,false,false,false)}),
+                restore_lock:Mutex::new(()),runtime:Mutex::new(Runtime{glass:false,dimensions:(false,165)}),
                 history,history_root:state_path,explorer_notices:Mutex::new(VecDeque::new()),explorer_waiting:AtomicUsize::new(0)});
             let handle=app.handle();
             let menu=Menu::with_items(handle,&[&MenuItem::with_id(handle,"quit","退出",true,None::<&str>)?])?;
@@ -606,7 +604,8 @@ pub fn run(){
                 .on_tray_icon_event(|i,e|{if matches!(e,TrayIconEvent::DoubleClick{button:MouseButton::Left,..}){let app=i.app_handle().clone();tauri::async_runtime::spawn_blocking(move||restore(&app));}});
             if let Some(icon)=app.default_window_icon(){tray=tray.icon(icon.clone());}
             let tray=tray.build(handle)?;
-            tray.set_visible(start)?;
+            // Keep one notification icon throughout foreground, background and restores.
+            tray.set_visible(true)?;
             let watcher=app.handle().clone();
             // Tauri's default icon borrows App. The worker needs owned pixels,
             // not a clone that retains the setup closure's borrowed lifetime.

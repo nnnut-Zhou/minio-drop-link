@@ -40,7 +40,6 @@ struct Destination {
     upload: Url,
     download: Url,
     profile: Profile,
-    expiry: Option<u64>,
 }
 impl Destination {
     fn validate(mut p: Profile) -> Result<Self, String> {
@@ -76,8 +75,7 @@ impl Destination {
         {
             return Err("对象前缀过长或包含空路径、点路径、保留符号。".into());
         }
-        let expiry = expiry_seconds(p.expiry.as_deref())?;
-        Ok(Self { upload, download, profile: p, expiry })
+        Ok(Self { upload, download, profile: p })
     }
     fn object_key(&self, name: &str) -> Result<String, String> {
         if name.trim().is_empty() || name == "." || name == ".." || name.chars().any(char::is_control) {
@@ -95,10 +93,6 @@ impl Destination {
     }
     fn sign_args(&self, key: &str) -> Vec<OsString> {
         let mut args = vec!["--json".into(), "share".into(), "download".into()];
-        if let Some(seconds) = self.expiry {
-            // The pinned client uses Go time.ParseDuration, which accepts seconds, not days.
-            args.extend([OsString::from("--expire"), format!("{seconds}s").into()]);
-        }
         args.push(format!("dlout/{}/{key}", self.profile.bucket).into());
         args
     }
@@ -581,7 +575,7 @@ impl Engine {
         let result = self.run_mc(&p, &key, None, cancel, |_| {}).and_then(|stdout| {
             let link = signed_result(&stdout, &p, &key).ok_or(RunError::InvalidLink)?;
             let remaining = link.deadline.duration_since(SystemTime::now()).map_err(|_| RunError::Expired)?;
-            let remaining = remaining.min(Duration::from_secs(p.expiry.unwrap_or(DEFAULT_LINK_EXPIRY_SECONDS)));
+            let remaining = remaining.min(Duration::from_secs(DEFAULT_LINK_EXPIRY_SECONDS));
             if remaining.is_zero() { return Err(RunError::Expired); }
             Ok((link, Instant::now()+remaining))
         });
@@ -827,7 +821,7 @@ fn valid_link(raw: &str, p: &Destination, key: &str) -> Option<(SystemTime,Syste
     }
     let field = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
     let signature = field("X-Amz-Signature");
-    let seconds = p.expiry.unwrap_or(DEFAULT_LINK_EXPIRY_SECONDS);
+    let seconds = DEFAULT_LINK_EXPIRY_SECONDS;
     if field("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" || field("X-Amz-Expires") != seconds.to_string()
         || signature.len() != 64 || !signature.bytes().all(|x| x.is_ascii_hexdigit())
         || field("X-Amz-Credential").is_empty()
@@ -1212,20 +1206,19 @@ mod tests {
         assert_eq!(raw_env, "https://fixture:synthetic+#@ /%@downloads.invalid:9443");
     }
     #[test]
-    fn optional_expiry_is_bounded_and_the_default_really_omits_the_flag() {
+    fn legacy_expiry_is_readable_but_new_shares_always_omit_the_flag() {
         for blank in [None, Some(""), Some("  ")] {
             assert_eq!(normalize_expiry(blank), Ok(None));
             let d = Destination::validate(p()).unwrap_or_else(|_|panic!("default template"));
             assert_eq!(d.sign_args("key"), ["--json","share","download","dlout/footage-v1/key"]);
         }
-        for (value, normal, seconds) in [("1s","1s",1),(" 1D2h03m04S ","1d2h3m4s",93_784),
-            ("604800s","7d",604_800),("168h","7d",604_800),("24h","1d",86_400)] {
+        for (value, normal) in [("1s","1s"),(" 1D2h03m04S ","1d2h3m4s"),
+            ("604800s","7d"),("168h","7d"),("24h","1d")] {
             assert_eq!(normalize_expiry(Some(value)), Ok(Some(normal.to_owned())));
             let mut profile=p();
             profile.expiry=Some(value.into());
             let d=Destination::validate(profile).unwrap_or_else(|_|panic!("valid duration"));
-            assert_eq!(d.expiry, Some(seconds));
-            assert_eq!(d.sign_args("key")[4], format!("{seconds}s").as_str());
+            assert_eq!(d.sign_args("key"), ["--json","share","download","dlout/footage-v1/key"]);
             // A retry calls the same destination snapshot; arguments remain untouched.
             assert_eq!(d.sign_args("key"),d.sign_args("key"));
         }
@@ -1256,10 +1249,9 @@ mod tests {
         let mut custom=p();
         custom.expiry=Some("30m".into());
         let custom=Destination::validate(custom).unwrap_or_else(|_|panic!("validated custom"));
-        assert!(valid_link(&good, &custom, key).is_none());
+        assert!(valid_link(&good, &custom, key).is_some());
         let custom_link=good.replace("X-Amz-Expires=604800","X-Amz-Expires=1800");
-        let signed=amz_time("20261219T090000Z").unwrap();
-        assert_eq!(valid_link(&custom_link, &custom, key),Some((signed,signed+Duration::from_secs(1800))));
+        assert!(valid_link(&custom_link, &custom, key).is_none());
         assert!(valid_link(&custom_link, &d, key).is_none());
         assert!(signed_result(format!("{object}\n{object}").as_bytes(), &d, key).is_none());
     }
@@ -1285,8 +1277,8 @@ mod tests {
         source.template_name=Some("不是这次的模板".into());
         source.expiry=Some("1s".into());
         let current=Destination::validate(source).unwrap_or_else(|_|panic!("valid replacement"));
-        assert_eq!(current.sign_args(&key)[4],"1s");
-        assert_eq!(engine.state().jobs[0].destination.as_ref().unwrap().sign_args(&key)[4],"7200s");
+        assert_eq!(current.sign_args(&key), ["--json", "share", "download", &format!("dlout/footage-v1/{key}")]);
+        assert_eq!(engine.state().jobs[0].destination.as_ref().unwrap().sign_args(&key), current.sign_args(&key));
         let signed_at=SystemTime::now();
         let deadline=signed_at+Duration::from_secs(7200);
         let url="https://downloads.invalid/fixture-only-secret-URL".to_owned();
