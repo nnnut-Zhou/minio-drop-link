@@ -1,4 +1,4 @@
-name: Tauri Windows history and About candidate
+name: Tauri Windows acceptance
 on:
   push:
     branches: ['feature/tauri-desktop-rework']
@@ -23,7 +23,6 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: de260d286f356117c38be42da32f376d2605e029
           persist-credentials: false
       - name: Compile the pinned React interface and verify the shared Windows icon
         shell: powershell
@@ -46,7 +45,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native Rust tests failed' }
           cargo test --release --features custom-protocol --locked --manifest-path $manifest --bin MinioDropLink history::tests::seed_windows_ui_fixture -- --exact --ignored --test-threads=1
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $env:RUNNER_TEMP 'mdl-history-appdata-v1/MinioDropLink/history-v1') -PathType Container)) { throw 'Synthetic history did not seed' }
-          cargo build --features 'custom-protocol,experimental-desktop-glass' --locked --manifest-path $manifest --release
+          cargo build --features custom-protocol --locked --manifest-path $manifest --release
           if ($LASTEXITCODE -ne 0) { throw 'Release compilation failed' }
       - name: Stage exact Rust dependency resolution temporarily
         if: always() && github.ref == 'refs/heads/feature/tauri-desktop-rework'
@@ -62,10 +61,10 @@ jobs:
           $app = (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path
           ./scripts/package-tauri.ps1 -Application $app -OutputDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-package') -GateProbeDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa')
       - name: Retain exact built installers for an authorized desktop QA handoff
-        if: github.ref == 'refs/heads/feature/tauri-desktop-rework' && (github.event_name == 'push' || inputs.desktop_candidate)
+        if: github.event_name == 'workflow_dispatch' && inputs.desktop_candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: windows-desktop-candidate-de260d286f356117c38be42da32f376d2605e029
+          name: windows-desktop-candidate-${{ github.sha }}
           path: |
             ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip
             ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64-setup.exe
@@ -73,6 +72,43 @@ jobs:
             ${{ runner.temp }}/mdl-tauri-package/*.sha256
           if-no-files-found: error
           retention-days: 1
+      - name: Verify pinned Windows mc through the Rust worker on loopback
+        id: mc_loopback
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          $sample = Join-Path $env:RUNNER_TEMP 'mdl-tauri-mc-loopback'
+          Expand-Archive -LiteralPath $zip -DestinationPath $sample
+          python tests/tauri_real_mc_loopback.py --mc (Join-Path $sample 'mc.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned mc loopback upload failed' }
+      - name: Exercise v0.4.0 direct coverage and restart compatibility on Windows
+        id: upgrade
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $assets = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package'
+          $gate = Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa/MinioDropLink-WebView2Gate-QA-DO-NOT-DISTRIBUTE.exe'
+          ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.5.0-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.5.0-windows-x64.zip') -GateProbeInstaller $gate
+      - name: Verify WinHTTP refuses an untrusted local certificate without changing trust
+        id: winhttp_tls
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python tests/tauri_link_health_windows.py --disposable-runner --check-untrusted-only
+          if ($LASTEXITCODE -ne 0) { throw 'WinHTTP TLS loopback failed.' }
+      - name: Verify single and multi-file classic Windows Shell dispatch
+        id: explorer_shell
+        continue-on-error: true
+        shell: powershell
+        run: ./scripts/test-tauri-explorer.ps1
+      - name: Verify packaged Explorer defaults, background queue and persisted pin
+        id: explorer_app
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          ./scripts/test-tauri-explorer-app.ps1 -PortableZip $zip
       - name: Verify the packaged WebView interface and capture synthetic frames
         id: webview
         continue-on-error: true
@@ -80,7 +116,7 @@ jobs:
         shell: powershell
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
-          ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots') -Desktop -HistoryFixture -FocusedPolish
+          ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots') -Desktop -HistoryFixture
       - name: Check drawer strokes in native opening and closing frames
         id: drawer_motion
         if: always() && github.ref == 'refs/heads/feature/tauri-desktop-rework' && steps.webview.outcome != 'skipped'
@@ -89,6 +125,32 @@ jobs:
         run: |
           python tests/verify_tauri_drawer_motion.py (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots')
           if ($LASTEXITCODE -ne 0) { throw 'Native drawer moving-edge pixel check failed.' }
+      - name: Compare rounded-window compositor with two native blur probes
+        if: github.ref == 'refs/heads/feature/tauri-desktop-rework'
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          python tests/verify_tauri_glass.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Compositor detector controls failed' }
+          $inputs = @()
+          foreach ($mode in @('off','accent','blur')) {
+            $out = Join-Path $env:RUNNER_TEMP ("tauri-qa-shots/glass-"+$mode)
+            $inputs += Join-Path $out ("glass-$mode-split.csv")
+            try {
+              ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -GlassProbe -GlassMode $mode
+            } catch {
+              Write-Warning ("Native compositor probe " + $mode + " was inconclusive: " + $_.Exception.Message)
+            }
+          }
+          python tests/verify_tauri_glass.py @inputs
+      - name: Sample desktop launch and idle process-tree sizes
+        if: github.ref == 'refs/heads/feature/tauri-desktop-rework'
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip'
+          ./scripts/measure-tauri-desktop.ps1 -NewPortableZip $zip -OutputJson (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots/desktop-benchmark.json')
       - name: Retain only synthetic QA screenshots briefly
         if: always() && github.ref == 'refs/heads/feature/tauri-desktop-rework'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -97,17 +159,57 @@ jobs:
           path: |
             ${{ runner.temp }}/tauri-qa-shots/*.png
             ${{ runner.temp }}/tauri-qa-shots/motion-*.csv
-            ${{ runner.temp }}/tauri-qa-shots/13-home-*.json
             ${{ runner.temp }}/tauri-qa-shots/glass-*/glass-*-split.csv
             ${{ runner.temp }}/tauri-qa-shots/glass-*/glass-*-split-*.png
             ${{ runner.temp }}/tauri-qa-shots/desktop-benchmark.json
           if-no-files-found: warn
           retention-days: 1
-      - name: Require native window history and About checks for this focused patch
+      - name: Require all applicable acceptance checks
         if: always()
         shell: pwsh
         env:
+          MC_RESULT: ${{ steps.mc_loopback.outcome }}
+          UPGRADE_RESULT: ${{ steps.upgrade.outcome }}
           WEBVIEW_RESULT: ${{ steps.webview.outcome }}
           DRAWER_RESULT: ${{ steps.drawer_motion.outcome }}
+          TLS_RESULT: ${{ steps.winhttp_tls.outcome }}
+          EXPLORER_RESULT: ${{ steps.explorer_shell.outcome }}
+          EXPLORER_APP_RESULT: ${{ steps.explorer_app.outcome }}
         run: |
-          if ($env:WEBVIEW_RESULT -ne 'success' -or $env:DRAWER_RESULT -ne 'success') { throw "Desktop check: WebView=$env:WEBVIEW_RESULT; drawer=$env:DRAWER_RESULT" }
+          if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or $env:TLS_RESULT -ne 'success' -or $env:EXPLORER_RESULT -ne 'success' -or $env:EXPLORER_APP_RESULT -ne 'success' -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and ($env:WEBVIEW_RESULT -ne 'success' -or $env:DRAWER_RESULT -ne 'success'))) {
+            throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; tls=$env:TLS_RESULT; shell=$env:EXPLORER_RESULT; explorer-app=$env:EXPLORER_APP_RESULT; webview=$env:WEBVIEW_RESULT; drawer=$env:DRAWER_RESULT"
+          }
+
+  host-backdrop-proof:
+    if: github.ref == 'refs/heads/feature/tauri-desktop-rework'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compare pure Win32 system-composited host backdrop on a clipped visual
+        shell: powershell
+        run: |
+          $csv = @()
+          foreach ($variant in @('default','bitmap')) {
+            $out = Join-Path $env:RUNNER_TEMP ("mdl-host-glass-" + $variant)
+            $csv += @('opaque','raw','blur') | ForEach-Object { Join-Path $out ($_ + '.csv') }
+            try {
+              ./tests/windows-host-backdrop/measure-host-backdrop.ps1 -OutputDirectory $out -Redirection:($variant -eq 'bitmap')
+            } catch {
+              Write-Warning ("Standalone Win32 probe " + $variant + " was inconclusive: " + $_.Exception.Message)
+            }
+          }
+          python tests/verify_tauri_glass.py @csv
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone compositor classifier failed.' }
+      - name: Keep synthetic comparison crops briefly
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: host-backdrop-native-proof
+          path: |
+            ${{ runner.temp }}/mdl-host-glass-*/*.png
+            ${{ runner.temp }}/mdl-host-glass-*/*.csv
+          if-no-files-found: warn
+          retention-days: 1
