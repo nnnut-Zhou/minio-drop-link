@@ -13,6 +13,7 @@
   --line: #dcd6e0;
   --quiet-line: #e7e1e8;
   --upload-plane: #efedf8;
+  --upload-gradient: linear-gradient(135deg, #ebe5f7, #f7f5f1);
   --upload-outline: #9380ad;
   --upload-tile: var(--surface);
   --upload-tile-line: #d9cce7;
@@ -57,6 +58,7 @@
     --line: #62586f;
     --quiet-line: #544d60;
     --upload-plane: #373143;
+    --upload-gradient: none;
     --upload-outline: #8c7aa4;
     --upload-tile: #483b5a;
     --upload-tile-line: #73658a;
@@ -92,6 +94,7 @@
   --line: #62586f;
   --quiet-line: #544d60;
   --upload-plane: #373143;
+  --upload-gradient: none;
   --upload-outline: #8c7aa4;
   --upload-tile: #483b5a;
   --upload-tile-line: #73658a;
@@ -286,6 +289,7 @@ button.tool.close { --hover-halo: var(--danger); }
   border-radius: var(--surface-radius);
   corner-shape: squircle;
   background: var(--upload-plane);
+  background-image: var(--upload-gradient);
   padding: 6px;
 }
 .drop > span {
