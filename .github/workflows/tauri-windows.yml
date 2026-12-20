@@ -1,7 +1,7 @@
-name: Tauri Windows acceptance
+name: Tauri Windows legacy retirement verification
 on:
   push:
-    branches: ['feature/tauri-desktop-rework']
+    branches: ['refactor/shared-s3-fixture']
   pull_request:
     branches: [main]
     paths: ['src-tauri/**', 'web/**', 'package*.json', 'index.html', 'scripts/*tauri*', 'installer/*Tauri*']
@@ -23,7 +23,12 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: 3af96c68421d1886420881979b52010a5b8121d9
           persist-credentials: false
+      - name: Verify the exact cleanup source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne '3af96c68421d1886420881979b52010a5b8121d9') { throw 'Wrong legacy cleanup source' }
       - name: Compile the pinned React interface and verify the shared Windows icon
         shell: powershell
         run: |
@@ -187,6 +192,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: 3af96c68421d1886420881979b52010a5b8121d9
           persist-credentials: false
       - name: Compare pure Win32 system-composited host backdrop on a clipped visual
         shell: powershell
