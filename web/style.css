@@ -530,7 +530,8 @@ button.tool.close { --hover-halo: var(--danger); }
 .modal > div:not(.about-identity) { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .modal button { font-size: 12px; }
 .about { position: relative; padding: 17px; }
-.about-close { position: absolute; top: 9px; right: 9px; }
+.about-close { position: absolute; top: 9px; right: 9px; display: grid; place-items: center; }
+.about-close > svg { display: block; width: 16px; height: 16px; }
 .about-identity { display: flex; align-items: center; gap: 10px; padding-right: 34px; }
 .about-identity img { width: 43px; height: 43px; object-fit: contain; }
 .about-identity h2 { margin: 0; font-size: 16px; font-weight: 670; }
