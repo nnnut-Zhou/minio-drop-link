@@ -23,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ed724a0ced1d25a6d1bab57a45734923befae4db
           persist-credentials: false
       - name: Compile the pinned React interface and verify the shared Windows icon
         shell: powershell
@@ -45,7 +46,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native Rust tests failed' }
           cargo test --release --features custom-protocol --locked --manifest-path $manifest --bin MinioDropLink history::tests::seed_windows_ui_fixture -- --exact --ignored --test-threads=1
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $env:RUNNER_TEMP 'mdl-history-appdata-v1/MinioDropLink/history-v1') -PathType Container)) { throw 'Synthetic history did not seed' }
-          cargo build --features custom-protocol --locked --manifest-path $manifest --release
+          cargo build --features 'custom-protocol,experimental-desktop-glass' --locked --manifest-path $manifest --release
           if ($LASTEXITCODE -ne 0) { throw 'Release compilation failed' }
       - name: Stage exact Rust dependency resolution temporarily
         if: always() && github.ref == 'refs/heads/feature/tauri-desktop-rework'
@@ -61,10 +62,10 @@ jobs:
           $app = (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path
           ./scripts/package-tauri.ps1 -Application $app -OutputDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-package') -GateProbeDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa')
       - name: Retain exact built installers for an authorized desktop QA handoff
-        if: github.event_name == 'workflow_dispatch' && inputs.desktop_candidate
+        if: github.ref == 'refs/heads/feature/tauri-desktop-rework' && (github.event_name == 'push' || inputs.desktop_candidate)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: windows-desktop-candidate-${{ github.sha }}
+          name: windows-desktop-candidate-ed724a0ced1d25a6d1bab57a45734923befae4db
           path: |
             ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64.zip
             ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.5.0-windows-x64-setup.exe
@@ -187,6 +188,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ed724a0ced1d25a6d1bab57a45734923befae4db
           persist-credentials: false
       - name: Compare pure Win32 system-composited host backdrop on a clipped visual
         shell: powershell
@@ -196,7 +198,7 @@ jobs:
             $out = Join-Path $env:RUNNER_TEMP ("mdl-host-glass-" + $variant)
             $csv += @('opaque','raw','blur') | ForEach-Object { Join-Path $out ($_ + '.csv') }
             try {
-              ./tests/windows-host-backdrop/measure-host-backdrop.ps1 -OutputDirectory $out -Redirection:($variant -eq 'bitmap')
+              ./tests/windows-host-backdrop/measure-host-backdrop.ps1 -OutputDirectory $out -Redirection:($variant -eq 'bitmap') -RetainExecutable:($variant -eq 'default')
             } catch {
               Write-Warning ("Standalone Win32 probe " + $variant + " was inconclusive: " + $_.Exception.Message)
             }
@@ -211,5 +213,16 @@ jobs:
           path: |
             ${{ runner.temp }}/mdl-host-glass-*/*.png
             ${{ runner.temp }}/mdl-host-glass-*/*.csv
+          if-no-files-found: warn
+          retention-days: 1
+
+      - name: Keep the opt-in Windows system glass experiment for desktop validation
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: optional-glass-probe-ed724a0ced1d25a6d1bab57a45734923befae4db
+          path: |
+            ${{ runner.temp }}/mdl-host-glass-default/host-backdrop.exe
+            ${{ runner.temp }}/mdl-host-glass-default/host-backdrop.exe.sha256
           if-no-files-found: warn
           retention-days: 1
