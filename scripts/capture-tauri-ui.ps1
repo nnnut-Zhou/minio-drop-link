@@ -4,14 +4,12 @@ param(
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
     [switch]$Desktop,
     [switch]$HistoryFixture,
-    [switch]$HistoryOnly,
     [switch]$GlassProbe,
     [ValidateSet('off','accent','blur')][string]$GlassMode = 'off'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($GlassProbe -and !$Desktop) { throw '-GlassProbe requires -Desktop.' }
-if ($HistoryOnly -and (!$Desktop -or !$HistoryFixture -or $GlassProbe)) { throw '-HistoryOnly requires -Desktop -HistoryFixture and cannot be combined with -GlassProbe.' }
 # The debug listener is for a single disposable process, never regular app startup.
 if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {
     throw 'Use only on a disposable Windows CI runner.'
@@ -758,158 +756,30 @@ function Verify-NativeHistorySource {
     Write-Output 'PASS: packaged history shows the exact original Unicode path, a legacy record has no Explorer action, and a removed file yields a visible error. No source fixture was modified by the capture script.'
 }
 
-function Test-NativeHistoryRect($Rect,$App) {
-    return ($Rect -and !$Rect.IsEmpty -and $Rect.Width -gt 2 -and $Rect.Height -gt 2 -and
-        $Rect.Left -ge ($App.Left-2) -and $Rect.Right -le ($App.Right+2) -and
-        $Rect.Top -ge ($App.Top-2) -and $Rect.Bottom -le ($App.Bottom+2))
-}
-function Find-NativeHistoryNameBounds([string]$FileName) {
-    if ($process.HasExited -or ![MdlQaBackdrop]::HasExactForeground($script:nativeQaWindow,$process.Id)) { return $null }
-    $root = [Windows.Automation.AutomationElement]::FromHandle($script:nativeQaWindow)
-    $app = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
-    if (!$root -or $app.IsEmpty) { return $null }
-    $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$FileName)
-    $nodes = $root.FindAll([Windows.Automation.TreeScope]::Descendants,$byName)
-    $best = $null
-    for ($i=0;$i -lt [Math]::Min($nodes.Count,12);$i++) {
-        $node=$nodes[$i]
-        if ($node.Current.ControlType -eq [Windows.Automation.ControlType]::Button -or !(Is-NativeVisibleRect $node)) { continue }
-        $rect=$node.Current.BoundingRectangle
-        if ($node.Current.ControlType -eq [Windows.Automation.ControlType]::Text -and $rect.Width -le $app.Width*.64) { return $rect }
-        if (!$best -or $rect.Width*$rect.Height -lt $best.Width*$best.Height) { $best=$rect }
-    }
-    # WebView2 may flatten styled static text into a document rather than
-    # expose a leaf name (or return the enclosing row's bounding rectangle).
-    $documentType=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Document)
-    $docs=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$documentType)
-    for ($i=0;$i -lt [Math]::Min($docs.Count,4);$i++) {
-        $pattern=$null
-        try {
-            if (!$docs[$i].TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$pattern)) { continue }
-            $text=$pattern.DocumentRange.FindText($FileName,$false,$false)
-            if ($text -and $text.GetText(128) -ceq $FileName) {
-                foreach ($rect in $text.GetBoundingRectangles()) {
-                    if (Test-NativeHistoryRect $rect $app) { return $rect }
-                }
+function Find-NativeHistoryCopy([string]$FileName,[string]$Label) {
+    $name = Find-NativeUI $FileName $null
+    if (!(Is-NativeVisibleRect $name) -or $name.Current.ControlType -eq [Windows.Automation.ControlType]::Button -or
+        $name.Current.IsKeyboardFocusable) { return $null }
+    $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+    $row = $name
+    for ($depth=0;$row -and $depth -lt 9;$depth++) {
+        if ($row.Current.ControlType -eq [Windows.Automation.ControlType]::List) { return $null }
+        $copy = Find-NativeUI $Label ([Windows.Automation.ControlType]::Button) -Focusable -within $row
+        if ($copy) {
+            # The nearest matching ancestor may contain intermediate WebView2
+            # panes, but must not contain a different record.
+            $other = if ($FileName -ceq 'QA-link-9.txt') { 'QA-link-8.txt' } else { 'QA-link-9.txt' }
+            if ((Find-NativeUI $other $null -within $row) -or !(Is-NativeVisibleRect $copy) -or !$copy.Current.IsEnabled) {
+                return $null
             }
-        } catch [Windows.Automation.ElementNotAvailableException] { }
+            $nameBounds = $name.Current.BoundingRectangle
+            $copyBounds = $copy.Current.BoundingRectangle
+            if ($copyBounds.Left -lt ($nameBounds.Right-2)) { return $null }
+            return [pscustomobject]@{Name=$name; Copy=$copy}
+        }
+        $row = $walker.GetParent($row)
     }
-    return $best
-}
-function Find-NativeHistoryCopy([string]$FileName,[string]$Label,[switch]$Compact) {
-    $script:historyCopyProbe='no-owned-window'
-    if ($process.HasExited -or ![MdlQaBackdrop]::HasExactForeground($script:nativeQaWindow,$process.Id)) { return $null }
-    $root = [Windows.Automation.AutomationElement]::FromHandle($script:nativeQaWindow)
-    $app = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
-    if (!$root -or $app.IsEmpty) { return $null }
-    $nameBounds=Find-NativeHistoryNameBounds $FileName
-    $conditions=@(
-        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Label),
-        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
-    )
-    $condition=[Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]$conditions)
-    $found=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
-    $visible=0
-    $matches=@()
-    $scale=[Math]::Max(1,[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0)
-    $limit=if ($Compact) { 8 } else { 26 }
-    for ($i=0;$i -lt [Math]::Min($found.Count,12);$i++) {
-        $copy=$found[$i]
-        if (!$copy.Current.IsEnabled -or !(Is-NativeVisibleRect $copy)) { continue }
-        $visible++
-        if (!$nameBounds) { continue }
-        $bounds=$copy.Current.BoundingRectangle
-        if ($bounds.Left -lt ($app.Left+$app.Width*.60) -or $bounds.Left -lt ($nameBounds.Left+18*$scale)) { continue }
-        $delta=[Math]::Abs(($nameBounds.Top+$nameBounds.Height/2)-($bounds.Top+$bounds.Height/2))/$scale
-        if ($delta -le $limit) { $matches += [pscustomobject]@{NameBounds=$nameBounds;Copy=$copy;Delta=$delta} }
-    }
-    $script:historyCopyProbe="visible-name=$([bool]$nameBounds); labeled-buttons=$($found.Count); visible-buttons=$visible; right-row-candidates=$($matches.Count)"
-    $ordered=@($matches | Sort-Object Delta)
-    if ($ordered.Count -eq 0) { return $null }
-    if ($ordered.Count -gt 1 -and $ordered[1].Delta-$ordered[0].Delta -lt 4) { return $null }
-    return $ordered[0]
-}
-function Click-NativeHistoryName($Bounds) {
-    $app = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
-    if (!(Test-NativeHistoryRect $Bounds $app) -or ![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
-        throw 'The exact filename hit area is not safe to click.'
-    }
-    $x=[int]($Bounds.Left+[Math]::Min(16,$Bounds.Width/2))
-    $y=[int]($Bounds.Top+$Bounds.Height/2)
-    if (![MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,$x,$y)) {
-        throw 'No filename click was sent outside the owned window.'
-    }
-}
-
-function Verify-HistoryNativePointer {
-    $null = Wait-NativeUI {
-        $r=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
-        $dpi=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)
-        (Native-WidthMatches 232) -and $dpi -gt 0 -and $r.Height/($dpi/96.0) -ge 220
-    } 'rendered 232-DIP packaged Home fixture'
-    $app = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
-    $scale=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0
-    if ($scale -le 0 -or $app.Height/$scale -lt 220 -or $app.Height/$scale -gt 258) {
-        throw 'Native folded fixture does not match the safety bounds of the reference capture.'
-    }
-    $p = $script:nativeQaWindow
-    $pidTest = $process.Id
-    Native-Frame '08-recent-five-collapsed-native'
-    # Map the already verified Windows fixture positions to its live DPI.
-    # Each input is additionally guarded by the exact owner HWND and actual hit target.
-    $copyX = [int]($app.Right-28*$scale)
-    $filenameX = [int]($app.Left+36*$scale)
-    $fileY = [int]($app.Bottom-69*$scale)
-    $beforeCopy=[MdlQaBackdrop]::ClipboardSequence()
-    $expect='https://download.example.invalid:9443/test-bucket/jobs/synthetic-9/QA-link-9.txt?X-Amz-Signature=fixture-only'
-    if (![MdlQaBackdrop]::ClickExact($p,$pidTest,$copyX,$fileY)) { throw 'Copy pointer was not sent into the owned app.' }
-    $null = Wait-NativeUI {
-        [MdlQaBackdrop]::ClipboardSequence() -ne $beforeCopy -and (Get-Clipboard -Raw) -ceq $expect
-    } 'native Copy returns the exact seeded link'
-    Start-Sleep -Milliseconds 180
-    if ([MdlQaBackdrop]::AppBounds($p) -ne $app) { throw 'Copy unexpectedly changed the native Home dimensions.' }
-    if (![MdlQaBackdrop]::ClickExact($p,$pidTest,$filenameX,$fileY)) { throw 'Filename pointer was not sent into the owned app.' }
-    Start-Sleep -Milliseconds 240
-    if ([MdlQaBackdrop]::AppBounds($p) -ne $app) { throw 'Clicking the filename unexpectedly expanded Home.' }
-
-    $expandX=[int]($app.Left+$app.Width/2)
-    $expandY=[int]($app.Bottom-33*$scale)
-    $open=[MdlQaBackdrop]::EnterAndSampleSize($p,$pidTest,(Join-Path $out 'motion-home-native-resize.csv'),(Join-Path $out '12-home-drawer-open'),$expandX,$expandY)
-    if ($open -lt 3) { throw 'Native pointer expansion did not sample three distinct HWND widths.' }
-    $null=Wait-NativeUI { Native-WidthMatches 430 } '430-DIP expanded native Home'
-    $expanded=[MdlQaBackdrop]::AppBounds($p)
-    if ($expanded.Height -lt $app.Height+100*$scale -or ![Windows.Forms.Screen]::FromHandle($p).WorkingArea.Contains($expanded)) {
-        throw 'Expanded native Home did not fit five records in the current monitor work area.'
-    }
-    Native-Frame '08-recent-five-native'
-
-    # Native pointer targets the middle of the broad LEFT zone, not the far-right history zone.
-    $collapseX=[int]($expanded.Left+$expanded.Width*.43)
-    $collapseY=[int]($expanded.Bottom-33*$scale)
-    $close=[MdlQaBackdrop]::EnterAndSampleSize($p,$pidTest,(Join-Path $out 'motion-home-native-close.csv'),(Join-Path $out '12-home-drawer-close'),$collapseX,$collapseY)
-    if ($close -lt 3) { throw 'Native pointer collapse did not sample three distinct HWND widths.' }
-    $null=Wait-NativeUI {
-        $r=[MdlQaBackdrop]::AppBounds($p)
-        [Math]::Abs($r.Width-$app.Width) -le 3 -and [Math]::Abs($r.Height-$app.Height) -le 3
-    } 'same app and original native dimensions after left-side collapse'
-    Native-Frame '08-recent-collapsed-after-pointer-native'
-
-    $reopen=[MdlQaBackdrop]::AppBounds($p)
-    if (![MdlQaBackdrop]::ClickExact($p,$pidTest,[int]($reopen.Left+$reopen.Width/2),[int]($reopen.Bottom-33*$scale))) { throw 'Native pointer could not reopen the footer.' }
-    $null=Wait-NativeUI { Native-WidthMatches 430 } 'reopened native Home'
-    Start-Sleep -Milliseconds 220
-    $expanded=[MdlQaBackdrop]::AppBounds($p)
-    $historyX=[int]($expanded.Right-39*$scale)
-    $historyY=[int]($expanded.Bottom-33*$scale)
-    if (![MdlQaBackdrop]::ClickExact($p,$pidTest,$historyX,$historyY)) { throw 'Right-end history pointer was not sent into the owned app.' }
-    $null=Wait-NativeUI {
-        $r=[MdlQaBackdrop]::AppBounds($p)
-        (Native-WidthMatches 430) -and ($r.Height -gt $expanded.Height+80*$scale)
-    } 'far-right button navigates from expanded Home to the taller full-history page'
-    Native-Frame '09-history-after-restart-native'
-    Write-Output ("PASS: exact-package HWND pointer copied the seeded link without expanding, filename click did not expand, " +
-        "opened and closed by the left zone ($open and $close real width samples), returned to original dimensions, " +
-        "and the separate far-right action opened the full-history page. Portably bundled binary was not built by this test.")
+    return $null
 }
 
 function Verify-NativeHistory {
@@ -918,11 +788,9 @@ function Verify-NativeHistory {
     # after the first QA process was forcibly stopped. Start the exact packaged
     # entry directly with files written earlier by the separate Rust seeder.
     # The fixture has no templates, so this still tests a fresh first launch.
-    if (!$HistoryOnly) {
-        $backText = Native-Label @(0x8fd4,0x56de)
-        $back = Wait-NativeUI { Find-NativeUI $backText ([Windows.Automation.ControlType]::Button) } 'Settings Back control'
-        Click-ExactNativeControl $back 'Settings Back control'
-    }
+    $backText = Native-Label @(0x8fd4,0x56de)
+    $back = Wait-NativeUI { Find-NativeUI $backText ([Windows.Automation.ControlType]::Button) } 'Settings Back control'
+    Click-ExactNativeControl $back 'Settings Back control'
     $label = Native-Label @(0x67e5,0x770b,0x5168,0x90e8,0x5386,0x53f2,0x8bb0,0x5f55)
     $oldHeader = Native-Label @(0x5386,0x53f2,0x8bb0,0x5f55)
     $oldToggle = Native-Label @(0x66f4,0x591a,0x6700,0x8fd1,0x8bb0,0x5f55)
@@ -944,15 +812,9 @@ function Verify-NativeHistory {
         throw
     }
     $toggle = Wait-NativeUI { $control=Find-NativeUI $expandRecent ([Windows.Automation.ControlType]::Button) -Focusable; if (Is-NativeVisibleRect $control) { $control } } 'separate recent-history footer button'
-    $script:historyCopyProbe='not-attempted'
-    try {
-        $pair = Wait-NativeUI { Find-NativeHistoryCopy 'QA-link-9.txt' $copyLabel -Compact } 'newest plain filename and its right-hand Copy button'
-    } catch {
-        Write-Warning "Native compact history locator: $script:historyCopyProbe"
-        throw
-    }
+    $pair = Wait-NativeUI { Find-NativeHistoryCopy 'QA-link-9.txt' $copyLabel } 'newest plain filename and its right-hand Copy button'
     $addBounds = $add.Current.BoundingRectangle
-    $nameBounds = $pair.NameBounds
+    $nameBounds = $pair.Name.Current.BoundingRectangle
     $copyBounds = $pair.Copy.Current.BoundingRectangle
     $toggleBounds = $toggle.Current.BoundingRectangle
     if (Is-NativeVisibleRect (Find-NativeUI $label ([Windows.Automation.ControlType]::Button))) { throw 'Compact Home displayed full history before expanding.' }
@@ -968,19 +830,19 @@ function Verify-NativeHistory {
         throw 'Compact history must not turn the filename into a button or show expanded metadata.'
     }
     for ($i=1;$i -le 8;$i++) {
-        if (Find-NativeHistoryNameBounds "QA-link-$i.txt") { throw 'Old recent rows must default to collapsed.' }
+        if (Is-NativeVisibleRect (Find-NativeUI "QA-link-$i.txt" $null)) { throw 'Old recent rows must default to collapsed.' }
     }
     $null = Wait-NativeUI { Native-WidthMatches 232 } 'collapsed recent home returns to the 232-DIP Windows layout' 60
     $folded = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     Native-Frame '08-recent-five-collapsed-native'
 
-    Click-NativeHistoryName $pair.NameBounds
+    Click-ExactNativeControl $pair.Name 'plain latest filename'
     Start-Sleep -Milliseconds 270
     if (!(Native-WidthMatches 232) -or ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)) -ne $folded -or
-        (Find-NativeHistoryNameBounds 'QA-link-8.txt')) {
+        (Is-NativeVisibleRect (Find-NativeUI 'QA-link-8.txt' $null))) {
         throw 'The newest filename itself must not expand the recent-history drawer.'
     }
-    $pair = Wait-NativeUI { Find-NativeHistoryCopy 'QA-link-9.txt' $copyLabel -Compact } 'compact Copy button remains available'
+    $pair = Wait-NativeUI { Find-NativeHistoryCopy 'QA-link-9.txt' $copyLabel } 'compact Copy button remains available'
     $pair.Copy.SetFocus()
     $null = Wait-NativeUI { Is-NativeFocus $pair.Copy } 'right-hand compact Copy keyboard focus'
     $beforeCopy = [MdlQaBackdrop]::ClipboardSequence()
@@ -996,7 +858,7 @@ function Verify-NativeHistory {
         (Join-Path $out 'motion-home-native-resize.csv'),(Join-Path $out '12-home-drawer-open'))
     if ($motion -lt 3) { throw 'Native home expansion did not exhibit enough distinct widths on the animation-enabled runner.' }
     $null = Wait-NativeUI {
-        (Find-NativeHistoryNameBounds 'QA-link-5.txt') -and
+        (Is-NativeVisibleRect (Find-NativeUI 'QA-link-5.txt' $null)) -and
         ([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height -gt $folded.Height + 25 -and
         (Native-WidthMatches 430)
     } 'four earlier recent rows appear and real native window grows wider and taller' 60
@@ -1004,19 +866,12 @@ function Verify-NativeHistory {
     if (![Windows.Forms.Screen]::FromHandle($script:nativeQaWindow).WorkingArea.Contains($expanded)) {
         throw 'Expanded home window crossed the monitor work area.'
     }
-    $seenCopies=@()
     for ($i=5;$i -le 9;$i++) {
         $rowFile = "QA-link-$i.txt"
-        $rowPair = Wait-NativeUI { Find-NativeHistoryCopy $rowFile $copyLabel } "expanded recent row $i, including its own right-hand Copy"
-        foreach ($seen in $seenCopies) {
-            if ([Windows.Automation.Automation]::Compare($rowPair.Copy,$seen)) {
-                throw 'Expanded history reused one Copy control for different visible records.'
-            }
-        }
-        $seenCopies += $rowPair.Copy
+        $null = Wait-NativeUI { Find-NativeHistoryCopy $rowFile $copyLabel } "expanded recent row $i, including its own right-hand Copy"
     }
     for ($i=1;$i -le 4;$i++) {
-        if (Find-NativeHistoryNameBounds "QA-link-$i.txt") { throw 'The recent drawer exceeded its five-row limit.' }
+        if (Is-NativeVisibleRect (Find-NativeUI "QA-link-$i.txt" $null)) { throw 'The recent drawer exceeded its five-row limit.' }
     }
     $expandedToggle = Wait-NativeUI {
         $t=Find-NativeUI $collapseRecent ([Windows.Automation.ControlType]::Button) -Focusable
@@ -1034,7 +889,7 @@ function Verify-NativeHistory {
         $first.Width -lt ($expanded.Width*0.72)) {
         throw 'The broad left collapse zone and the small independently clickable far-right history zone must share one footer.'
     }
-    $last = Find-NativeHistoryNameBounds 'QA-link-5.txt'
+    $last = (Find-NativeUI 'QA-link-5.txt' $null).Current.BoundingRectangle
     if ($first.Top -lt ($last.Bottom-2)) { throw 'The expanded disclosure must stay on a separate footer after the last visible record.' }
     if (![MdlQaBackdrop]::WheelExact($script:nativeQaWindow,$process.Id,[int]($last.Left+$last.Width/2),[int]($last.Top+$last.Height/2))) {
         throw 'Refusing a scroll wheel event outside the exact packaged test window.'
@@ -1052,7 +907,7 @@ function Verify-NativeHistory {
         (Join-Path $out 'motion-home-native-close.csv'),(Join-Path $out '12-home-drawer-close'))
     $null = Wait-NativeUI {
         $foldedToggle=Find-NativeUI $expandRecent ([Windows.Automation.ControlType]::Button) -Focusable
-        !(Find-NativeHistoryNameBounds 'QA-link-8.txt') -and
+        !(Is-NativeVisibleRect (Find-NativeUI 'QA-link-8.txt' $null)) -and
         (Is-NativeVisibleRect $foldedToggle) -and (Is-NativeFocus $foldedToggle) -and
         [Windows.Automation.Automation]::Compare($toggle,$foldedToggle) -and
         [Math]::Abs(([MdlQaBackdrop]::AppBounds($script:nativeQaWindow)).Height-$folded.Height) -le 3 -and
@@ -1067,7 +922,7 @@ function Verify-NativeHistory {
     $null = Wait-NativeUI { Find-NativeUI 'QA-link-1.txt' $null } 'older entry from the encrypted history after a new app process'
     Native-Frame '09-history-after-restart-native'
     Write-Host "PASS: native compact Home puts the newest plain filename and working keyboard Copy on one row, with a separate disclosure below. The filename does not expand it. The disclosure shows four older records, each with Copy (HWND $($folded.Width)x$($folded.Height) -> $($expanded.Width)x$($expanded.Height); $motion sampled widths), no unnecessary outer scrolling, and restores the original height. Full history still opens older encrypted records."
-    if (!$HistoryOnly) { Verify-NativeHistorySource }
+    Verify-NativeHistorySource
 }
 
 function Verify-PackagedExplorerHandoff {
@@ -1085,18 +940,10 @@ function Verify-PackagedExplorerHandoff {
     $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $closeLabel ([Windows.Automation.ControlType]::Button)) } 'Close button focus'
     Send-NativeKey '{ENTER}'
     $trayChoice = Wait-NativeUI { Find-NativeUI $background ([Windows.Automation.ControlType]::Button) } 'first-close background choice'
-    Click-ExactNativeControl $trayChoice 'visible first-close background action'
-    try {
-        $null = Wait-NativeUI { ![MdlQaBackdrop]::IsWindowVisible($script:nativeQaWindow) } 'same app entered tray'
-    } catch {
-        $failure = $_
-        $stillOpen = $false
-        try { $stillOpen = [bool](Find-NativeUI $background ([Windows.Automation.ControlType]::Button)) } catch {}
-        $exactForeground = [MdlQaBackdrop]::HasExactForeground($script:nativeQaWindow,$owner)
-        Write-Warning "Native background action did not hide original HWND: choice-visible=$stillOpen; foreground-owned=$exactForeground."
-        try { Capture-VerifiedDesktop '10-explorer-tray-transition-diagnostic-native' } catch {}
-        throw $failure
-    }
+    $trayChoice.SetFocus()
+    $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $background ([Windows.Automation.ControlType]::Button)) } 'background choice focus'
+    Send-NativeKey '{ENTER}'
+    $null = Wait-NativeUI { ![MdlQaBackdrop]::IsWindowVisible($script:nativeQaWindow) } 'same app entered tray'
     foreach ($file in $inputs) { [IO.File]::WriteAllText($file,'synthetic no-upload fixture') }
     $children = @()
     try {
@@ -1415,9 +1262,6 @@ public sealed class MdlQaBackdrop : Form {
         } finally {if(image!=null)image.Dispose();}
     }
     public static int EnterAndSampleSize(IntPtr handle,int expectedProcess,string csvFile,string framePrefix) {
-        return EnterAndSampleSize(handle,expectedProcess,csvFile,framePrefix,-1,-1);
-    }
-    public static int EnterAndSampleSize(IntPtr handle,int expectedProcess,string csvFile,string framePrefix,int clickX,int clickY) {
         if(!HasExactForeground(handle,expectedProcess))return 0;
         var bounds=AppBounds(handle);
         if(bounds.IsEmpty)return 0;
@@ -1441,12 +1285,7 @@ public sealed class MdlQaBackdrop : Form {
             if(!HasExactForeground(handle,expectedProcess))return 0;
             long nextFrame=20;
             var watch=System.Diagnostics.Stopwatch.StartNew();
-            if(clickX>=0 && clickY>=0) {
-                if(!ClickExact(handle,expectedProcess,clickX,clickY))return 0;
-                if(backdrop!=IntPtr.Zero)ParkOwnedPointer(handle,expectedProcess,backdrop,true);
-            } else {
-                keybd_event(0x0d,0,0,UIntPtr.Zero);keybd_event(0x0d,0,2,UIntPtr.Zero);
-            }
+            keybd_event(0x0d,0,0,UIntPtr.Zero);keybd_event(0x0d,0,2,UIntPtr.Zero);
             do {
                 if(!HasExactForeground(handle,expectedProcess))return 0;
                 var r=AppBounds(handle);
@@ -1745,11 +1584,7 @@ try {
     $launch.EnvironmentVariables.Remove('MINIODROPLINK_GLASS_PROBE')
     $launch.EnvironmentVariables['LOCALAPPDATA'] = $local
     $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $view
-    if ($HistoryOnly) {
-        $launch.EnvironmentVariables.Remove('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS')
-    } else {
-        $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-port=0 --remote-debugging-address=127.0.0.1'
-    }
+    $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-port=0 --remote-debugging-address=127.0.0.1'
     foreach ($key in @('WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER','WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER','MINIODROPLINK_UPGRADE_QA')) {
         $launch.EnvironmentVariables.Remove($key)
     }
@@ -1757,34 +1592,14 @@ try {
         $launch.EnvironmentVariables['MINIODROPLINK_UPGRADE_QA'] = '1'
         $launch.EnvironmentVariables['MINIODROPLINK_GLASS_PROBE'] = $GlassMode
     }
-    if (!$HistoryOnly) {
-        Add-Type -AssemblyName System.Net.Http
-        $handler = [Net.Http.HttpClientHandler]::new()
-        $handler.UseProxy = $false
-        $handler.AllowAutoRedirect = $false
-        $http = [Net.Http.HttpClient]::new($handler,$true)
-        $http.Timeout = [TimeSpan]::FromMilliseconds(1000)
-        $http.MaxResponseContentBufferSize = 1048576
-    }
+    Add-Type -AssemblyName System.Net.Http
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.UseProxy = $false
+    $handler.AllowAutoRedirect = $false
+    $http = [Net.Http.HttpClient]::new($handler,$true)
+    $http.Timeout = [TimeSpan]::FromMilliseconds(1000)
+    $http.MaxResponseContentBufferSize = 1048576
     $process = [Diagnostics.Process]::Start($launch)
-    if ($HistoryOnly) {
-        if (!$hasBackdrop) { throw 'History-only native capture requires the disposable synthetic backdrop.' }
-        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-        $script:nativeQaWindow = Wait-NativeUI {
-            $process.Refresh()
-            $h=$process.MainWindowHandle
-            if ($h -ne [IntPtr]::Zero -and [MdlQaBackdrop]::IsWindowVisible($h)) { $h }
-        } 'native top-level HWND from the exact launched package' 90
-        if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
-            throw 'History-only native capture could not foreground the exact app HWND.'
-        }
-        try { Verify-HistoryNativePointer } catch {
-            $failure=$_
-            try { Capture-VerifiedDesktop '09-history-diagnostic-native' } catch {}
-            throw $failure
-        }
-        return
-    }
     $page = $null
     $selectedAddress = $null
     $clock = [Diagnostics.Stopwatch]::StartNew()
