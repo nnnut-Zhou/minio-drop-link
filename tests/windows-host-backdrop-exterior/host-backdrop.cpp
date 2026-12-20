@@ -181,13 +181,18 @@ int wmain(int argc,wchar_t** argv) try {
     cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     if(!RegisterClassW(&cls)) winrt::throw_last_error();
     State s{}; s.fixture=fixture;
-    s.background=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,L"Synthetic backdrop",WS_POPUP,70,75,580,350,nullptr,nullptr,instance,&s);
+    // Only the explicit synthetic capture uses a topmost, non-activating
+    // owned pair. It cannot set styles on any window outside this process.
+    const DWORD probeStyles=fixture ? WS_EX_TOPMOST|WS_EX_NOACTIVATE : 0;
+    const DWORD backgroundStyles=WS_EX_TOOLWINDOW|probeStyles;
+    s.background=CreateWindowExW(backgroundStyles,cls.lpszClassName,L"Synthetic backdrop",WS_POPUP,70,75,580,350,nullptr,nullptr,instance,&s);
     if(!s.background) winrt::throw_last_error();
     cls.lpszClassName=L"MdlDisposableHostBrushOverlay";
     if(!RegisterClassW(&cls)) winrt::throw_last_error();
-    HWND pane=CreateWindowExW(redirected?WS_EX_TOOLWINDOW:WS_EX_TOOLWINDOW|WS_EX_NOREDIRECTIONBITMAP,
+    const DWORD overlayStyles=backgroundStyles|(redirected ? 0 : WS_EX_NOREDIRECTIONBITMAP);
+    HWND pane=CreateWindowExW(overlayStyles,
         cls.lpszClassName,L"HostBrush probe: 1 solid / 2 raw / 3 blur / Space background / Esc quit",WS_POPUP,
-        130,145,432,196,nullptr,nullptr,instance,&s);
+        130,145,432,196,fixture ? s.background : nullptr,nullptr,instance,&s);
     if(!pane){DestroyWindow(s.background);winrt::throw_last_error();}
     s.overlay=pane;
     const BOOL yes=TRUE;
@@ -231,7 +236,8 @@ int wmain(int argc,wchar_t** argv) try {
     s.pane.Brush(s.blurred);
     std::puts("Probe initialized. 1 solid, 2 host sample, 3 host + Gaussian, Space changes synthetic background, Esc closes. No capture API.");
     ShowWindow(s.background,SW_SHOWNOACTIVATE); UpdateWindow(s.background);
-    ShowWindow(pane,SW_SHOW); SetForegroundWindow(pane);
+    if(fixture) ShowWindow(pane,SW_SHOWNOACTIVATE);
+    else { ShowWindow(pane,SW_SHOW); SetForegroundWindow(pane); }
     MSG m{}; int hr=0;
     while((hr=GetMessageW(&m,nullptr,0,0))>0) { TranslateMessage(&m); DispatchMessageW(&m); }
     target.Root(nullptr);

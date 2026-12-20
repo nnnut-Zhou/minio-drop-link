@@ -65,8 +65,9 @@ public static class NativeHostGlassQA {
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd,StringBuilder text,int n);
   [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd,out Rect rect);
   [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
-  [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
-  [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow(); // classification only
+  [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd,uint command);
+  [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(IntPtr hwnd,int index);
   [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd,uint kind);
   [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(P p);
   [DllImport("user32.dll")] private static extern IntPtr WindowFromPhysicalPoint(P p);
@@ -93,6 +94,7 @@ public static class NativeHostGlassQA {
   }
   private static Rectangle Bounds(IntPtr h) {Rect r;if(!GetWindowRect(h,out r))throw new InvalidOperationException("Cannot read owned HWND bounds.");return Rectangle.FromLTRB(r.l,r.t,r.r,r.b);}
   private static IntPtr Hit(int x,int y) {return GetAncestor(WindowFromPoint(new P{x=x,y=y}),2);}
+  private static IntPtr PhysicalHit(int x,int y) {return GetAncestor(WindowFromPhysicalPoint(new P{x=x,y=y}),2);}
   private static void Command(IntPtr hwnd,int pid,uint id,uint n) {
     UIntPtr result;
     if(!Own(hwnd,pid) || SendMessageTimeout(hwnd,id,new UIntPtr(n),IntPtr.Zero,2,1600,out result)==IntPtr.Zero || result.ToUInt64()!=1)
@@ -112,20 +114,28 @@ public static class NativeHostGlassQA {
       ", overlayVisible="+IsWindowVisible(pane)+", bgVisible="+IsWindowVisible(bg)+
       ", dpi="+GetDpiForWindow(pane)+"/"+GetDpiForWindow(bg);
   }
+  private const int TopmostNoActivate=0x08000008;
+  private static bool OwnPair(IntPtr pane,IntPtr bg,int pid) {
+    // GW_OWNER=4. GA_ROOT on hit tests deliberately does not follow that owner.
+    return OwnHandle(pane,pid)&&Own(bg,pid)&&GetWindow(pane,4)==bg&&
+      (GetWindowLong(pane,-20)&TopmostNoActivate)==TopmostNoActivate&&
+      (GetWindowLong(bg,-20)&TopmostNoActivate)==TopmostNoActivate;
+  }
   private static void BringOwnLayer(IntPtr h,int pid) {
-    // HWND_TOP only, never topmost. No move, resize, activation of a foreign
-    // window, or persistent desktop settings. Do not reorder any unowned HWND.
-    if(!Own(h,pid)||!SetWindowPos(h,IntPtr.Zero,0,0,0,0,0x0013))
-      throw new InvalidOperationException("Could not place the exact synthetic layer above the previous desktop stack.");
+    // HWND_TOPMOST with NOACTIVATE/NOMOVE/NOSIZE only on the probe process's
+    // own test windows; their styles disappear when those windows are destroyed.
+    if(!Own(h,pid)||!SetWindowPos(h,new IntPtr(-1),0,0,0,0,0x0013))
+      throw new InvalidOperationException("Could not order the exact synthetic topmost layer without activation.");
   }
   private static bool FixtureStationary(IntPtr pane,IntPtr bg,int pid,Rectangle bounds,Rectangle area,bool visible) {
-    return OwnHandle(pane,pid)&&Own(bg,pid)&&IsWindowVisible(pane)==visible&&Bounds(pane)==bounds&&Bounds(bg).Contains(area);
+    return OwnPair(pane,bg,pid)&&IsWindowVisible(pane)==visible&&Bounds(pane)==bounds&&Bounds(bg).Contains(area);
   }
+  private static bool BothHits(int x,int y,IntPtr expected) {return Hit(x,y)==expected&&PhysicalHit(x,y)==expected;}
   private static bool ExpectedHits(IntPtr pane,IntPtr bg,Rectangle bounds,Rectangle area,bool visible) {
-    var expected=visible?pane:bg;
-    return (!visible||GetAncestor(GetForegroundWindow(),2)==pane)&&
-      Hit(bounds.Left+bounds.Width/2,bounds.Top+bounds.Height/2)==expected&&
-      Hit(area.Left+1,area.Top+1)==bg&&Hit(area.Right-2,area.Bottom-2)==bg;
+    // The foreground is logged, not solicited. A correct center and margins
+    // in both coordinate APIs plus the per-pixel sweep below prove attribution.
+    return BothHits(bounds.Left+bounds.Width/2,bounds.Top+bounds.Height/2,visible?pane:bg)&&
+      BothHits(area.Left+1,area.Top+1,bg)&&BothHits(area.Right-2,area.Bottom-2,bg);
   }
   private static void WaitForOwnedStack(IntPtr pane,IntPtr bg,int pid,Rectangle bounds,Rectangle area,bool visible,string stage) {
     for(int attempt=0;attempt<=6;attempt++) {
@@ -138,12 +148,7 @@ public static class NativeHostGlassQA {
       if(attempt==0)Console.WriteLine(stage+": initial stack "+Layout(pane,bg,bounds,area,visible));
       if(attempt==6)break;
       BringOwnLayer(bg,pid);
-      if(visible) {
-        BringOwnLayer(pane,pid);
-        SetForegroundWindow(pane);
-      } else {
-        SetForegroundWindow(bg);
-      }
+      if(visible) BringOwnLayer(pane,pid);
       if(DwmFlush()<0)throw new InvalidOperationException(stage+": DWM did not settle the fixture order.");
       Thread.Sleep(110);
     }
@@ -195,15 +200,15 @@ public static class NativeHostGlassQA {
       BringOwnLayer(bg,pid);
       ShowWindow(pane,4);
       BringOwnLayer(pane,pid);
-      SetForegroundWindow(pane);
     }
   }
   public static void Run(int pid,IntPtr pane,IntPtr bg,string dir) {
     IntPtr old=SetThreadDpiAwarenessContext(new IntPtr(-4));
     if(old==IntPtr.Zero)throw new InvalidOperationException("Per-monitor native coordinates unavailable.");
     try {
-      if(!Own(pane,pid)||!Own(bg,pid))throw new InvalidOperationException("Owned native fixture HWNDs disappeared.");
-      BringOwnLayer(bg,pid); BringOwnLayer(pane,pid); SetForegroundWindow(pane);
+      if(!OwnPair(pane,bg,pid)||!Own(pane,pid))throw new InvalidOperationException("The exact topmost/no-activate owned-popup relationship was not present.");
+      BringOwnLayer(bg,pid); BringOwnLayer(pane,pid);
+      Console.WriteLine("Owned popup and topmost/no-activate fixture styles verified. No foreground window will be requested.");
       var bounds=Bounds(pane); var area=Rectangle.Inflate(bounds,Margin,Margin);
       uint dpi=GetDpiForWindow(pane);
       if(bounds.Width<200||bounds.Width>1000||bounds.Height<90||bounds.Height>500||dpi<96||dpi>480)
