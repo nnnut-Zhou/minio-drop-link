@@ -117,7 +117,26 @@ button {
   color: var(--ink);
   padding: 6px 11px;
   cursor: pointer;
-  transition: background-color var(--quick), border-color var(--quick), color var(--quick);
+  --hover-halo: var(--accent-stroke);
+  box-shadow: 0 0 0 1px transparent, 0 0 8px transparent;
+  transition: background-color var(--quick), border-color var(--quick), color var(--quick), box-shadow var(--quick);
+}
+.history-source > summary, .popup-option {
+  --hover-halo: var(--accent-stroke);
+  box-shadow: 0 0 0 1px transparent, 0 0 8px transparent;
+  transition: box-shadow var(--quick);
+}
+@media (hover: hover) {
+  button:not(:disabled):hover,
+  .history-source > summary:hover,
+  .popup-option:not([aria-disabled="true"]):hover {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--hover-halo) 18%, transparent),
+                0 0 8px color-mix(in srgb, var(--hover-halo) 27%, transparent);
+  }
+}
+@media (forced-colors: active) {
+  button, button:not(:disabled):hover,
+  .history-source > summary:hover, .popup-option:not([aria-disabled="true"]):hover { box-shadow: none; }
 }
 button:not(:disabled):hover { background: var(--hover); }
 button:not(:disabled):active { background: var(--press); }
@@ -175,6 +194,7 @@ button:focus-visible, input:focus-visible {
   color: var(--selected-ink);
 }
 .tool.pin.on svg path { fill: currentColor; }
+button.tool.close { --hover-halo: var(--danger); }
 .tool.close:not(:disabled):hover, .tool.close:not(:disabled):active {
   background: var(--danger);
   border-color: var(--danger);
