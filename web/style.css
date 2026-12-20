@@ -558,6 +558,7 @@ button.tool.close { --hover-halo: var(--danger); }
 }
 
 .settings-actions { display:flex; flex-wrap:wrap; gap:4px; min-width:0; }
+.settings-about-link { padding-inline-end:31px; }
 .history-page { display:grid; align-content:start; gap:8px; }
 .history-filters { display:grid; grid-template-columns:1fr 1fr; gap:var(--base-gap); padding-bottom:6px; }
 .history-filters>label,.history-template { min-width:0; display:grid; gap:4px; font-size:12px; color:var(--muted); }

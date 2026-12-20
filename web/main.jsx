@@ -575,7 +575,7 @@ function App(){
        <button type="button" className="quiet" onClick={()=>setPage('general')}>通用<span aria-hidden="true">›</span></button>
      </div>
        <div className="settings-actions">
-         <button type="button" className="quiet" ref={aboutButton} onClick={openAbout}><Icon name="info"/>关于</button>
+         <button type="button" className="quiet settings-about-link" ref={aboutButton} onClick={openAbout}>关于</button>
        </div>
    </div>:page==='general'?<div>
      <label className="field"><span>关闭界面时</span><Choice label="关闭界面时" value={prefs.closeBehavior} options={['ask','exit','background'].map(v=>({value:v,label:strings[v]}))} change={v=>execute('set_close',apply,{value:v})}/></label>
