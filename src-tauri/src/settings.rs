@@ -23,7 +23,7 @@ use windows_sys::Win32::{
         GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
     },
     Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN},
-    Storage::FileSystem::{CreateDirectoryW, MoveFileExW, ReplaceFileW, FILE_ATTRIBUTE_REPARSE_POINT,
+    Storage::FileSystem::{CreateDirectoryW, GetDriveTypeW, MoveFileExW, ReplaceFileW, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_WRITE_THROUGH},
     System::Registry::{RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
         HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_SZ},
@@ -37,6 +37,8 @@ const MAX_TEMPLATES: usize = 50;
 const TEMPLATES_FILE: &str = "templates.dat";
 const LEGACY_FILE: &str = "settings.json";
 const INSTALL_KEY: &str = r"Software\MinioDropLink";
+const INNO_INSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{E084215C-7B2B-4681-9D43-EA36D19456F1}_is1";
+const INSTALL_EXE: &str = "MinioDropLink.exe";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "MinioDropLink";
 const INSTALL_MUTEX: &str = r"Local\MinioDropLinkInstallBlock";
@@ -841,10 +843,6 @@ pub(crate) fn replace_file(root: &Path, name: &str, data: &[u8]) -> io::Result<(
     Ok(())
 }
 
-fn expected_install() -> Result<PathBuf, String> {
-    Ok(local_appdata()?.join("Programs").join("MinioDropLink").join("MinioDropLink.exe"))
-}
-
 fn registry_value(key: &str, name: &str) -> io::Result<Option<OsString>> {
     let key = wide(key);
     let name = wide(name);
@@ -870,18 +868,61 @@ fn registry_value(key: &str, name: &str) -> io::Result<Option<OsString>> {
     Ok(Some(OsString::from_wide(&value)))
 }
 
-fn installed_path() -> Option<PathBuf> {
-    let executable = env::current_exe().ok()?;
-    let expected = expected_install().ok()?;
-    let registered = registry_value(INSTALL_KEY, "InstalledExe").ok()??;
+// Check the original spelling before Path normalizes separators or dot segments.
+// Allow an optional final backslash for Inno's InstallLocation registry value.
+fn plain_install_path(path: &Path, directory: bool) -> Option<PathBuf> {
+    const SLASH: u16 = b'\\' as u16;
+    let mut units = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    if units.len() < 3
+        || !matches!(units[0], 0x41..=0x5a | 0x61..=0x7a)
+        || units[1] != b':' as u16 || units[2] != SLASH
+    {
+        return None; // No UNC, device paths, or drive-relative paths.
+    }
+    if directory && units.len() > 3 && units.last() == Some(&SLASH) {
+        units.pop();
+    }
+    if units.len() == 3 || units[3..].split(|&u| u == SLASH).any(|part| {
+        part.is_empty() || matches!(part.last().copied(), Some(0x20 | 0x2e))
+            || part.iter().any(|&u| u < 0x20 || matches!(u, 0x22 | 0x2a | 0x2f | 0x3a | 0x3c | 0x3e | 0x3f | 0x7c))
+    }) {
+        return None; // No ambiguous path fragments, alternate streams or quotes.
+    }
+    Some(PathBuf::from(OsString::from_wide(&units)))
+}
+
+fn recognize_install(executable: &Path, registered: &OsStr, install_location: &OsStr) -> Option<PathBuf> {
+    let executable = plain_install_path(executable, false)?;
+    let registered = plain_install_path(Path::new(registered), false)?;
+    let install_dir = plain_install_path(Path::new(install_location), true)?;
+    let expected = install_dir.join(INSTALL_EXE);
     if !ordinal_equal(executable.as_os_str(), expected.as_os_str())
-        || !ordinal_equal(executable.as_os_str(), &registered)
-        || !ensure_file(&expected).ok()?
-        || !verify_optional_directory(expected.parent()?).ok()?
+        || !ordinal_equal(registered.as_os_str(), expected.as_os_str())
     {
         return None;
     }
-    Some(expected)
+
+    // GetDriveTypeW checks the drive itself, so a mapped network drive cannot
+    // bypass the UNC spelling guard. DRIVE_FIXED = 3 in the Windows SDK.
+    let parents = install_dir.ancestors().collect::<Vec<_>>();
+    const DRIVE_FIXED: u32 = 3;
+    if unsafe { GetDriveTypeW(wide(*parents.last()?).as_ptr()) } != DRIVE_FIXED {
+        return None;
+    }
+    // Walk root-to-leaf with no traversal through a reparse-point directory.
+    for parent in parents.into_iter().rev() {
+        if !verify_optional_directory(parent).ok()? {
+            return None;
+        }
+    }
+    ensure_file(&expected).ok()?.then_some(expected)
+}
+
+fn installed_path() -> Option<PathBuf> {
+    let executable = env::current_exe().ok()?;
+    let registered = registry_value(INSTALL_KEY, "InstalledExe").ok()??;
+    let location = registry_value(INNO_INSTALL_KEY, "InstallLocation").ok()??;
+    recognize_install(&executable, &registered, &location)
 }
 
 fn startup_command(executable: &Path) -> OsString {
@@ -1316,6 +1357,45 @@ mod tests {
         settings.set_always_on_top_at(false, &root).unwrap();
         assert!(!Settings::load_at(&root).unwrap().always_on_top);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn installed_path_requires_two_matching_markers_and_an_ordinary_local_file() {
+        let root = env::temp_dir().join(format!("mdl-custom-install-{}", Uuid::new_v4().simple()));
+        let install = root.join("工具 Apps");
+        let portable = root.join("portable");
+        fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(&portable).unwrap();
+        let actual = install.join(INSTALL_EXE);
+        let portable_exe = portable.join(INSTALL_EXE);
+        fs::write(&actual, b"synthetic file identity").unwrap();
+        fs::write(&portable_exe, b"synthetic portable copy").unwrap();
+        let mut trail = install.as_os_str().to_owned();
+        trail.push(r"\");
+        assert_eq!(recognize_install(&actual, actual.as_os_str(), &trail).as_deref(), Some(actual.as_path()));
+        assert!(recognize_install(&portable_exe, actual.as_os_str(), &trail).is_none());
+        assert!(recognize_install(&portable_exe, portable_exe.as_os_str(), &trail).is_none());
+        assert!(recognize_install(&actual, portable_exe.as_os_str(), &trail).is_none());
+        assert!(recognize_install(&actual, actual.as_os_str(), portable.as_os_str()).is_none());
+        assert!(recognize_install(&actual, actual.as_os_str(), OsStr::new("")).is_none());
+        fs::remove_file(&actual).unwrap();
+        fs::create_dir(&actual).unwrap();
+        assert!(recognize_install(&actual, actual.as_os_str(), &trail).is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn install_path_does_not_normalize_untrusted_ambiguous_syntax() {
+        for path in [
+            r"\\server\share\MinioDropLink.exe", r"\\?\C:\MinioDropLink.exe", r"C:MinioDropLink.exe",
+            r"C:\tools\..\MinioDropLink.exe", r"C:\tools\.\MinioDropLink.exe", r"C:\tools.\MinioDropLink.exe",
+            r"C:\tools \MinioDropLink.exe", r"C:\tools\MinioDropLink.exe:stream", r"C:/tools/MinioDropLink.exe",
+            r#"C:\tools\bad"name\MinioDropLink.exe"#, r"C:\tools\\MinioDropLink.exe",
+        ] {
+            assert!(plain_install_path(Path::new(path), false).is_none());
+        }
+        assert!(plain_install_path(Path::new(r"d:\工具 Apps\MinioDropLink.exe"), false).is_some());
+        assert!(plain_install_path(Path::new(r"d:\工具 Apps\"), true).is_some());
     }
 
     #[test]

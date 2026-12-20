@@ -28,6 +28,9 @@ $expectedExplorerIcon = '"' + $app + '",0'
 $uninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $expectedKeyId = '{E084215C-7B2B-4681-9D43-EA36D19456F1}_is1'
 $startMenu = [Environment]::GetFolderPath('Programs')
+$desktopRoot = [Environment]::GetFolderPath('DesktopDirectory')
+if (!$desktopRoot -or ![IO.Path]::IsPathRooted($desktopRoot)) { throw 'This fixture requires a user desktop directory.' }
+$desktopShortcut = Join-Path $desktopRoot 'MinioDropLink.lnk'
 $correctCommand = '"' + $app + '" --startup'
 $legacyHash = 'd6ff4efcc633b14ac14175d13756b728916dbff838b2d0bcf00266b01d0829bb'
 $temp = Join-Path $env:RUNNER_TEMP ('mdl-real-upgrade-' + [Guid]::NewGuid().ToString('N'))
@@ -141,6 +144,45 @@ function Verify-Sidecar([string]$File) {
 function Start-MenuLinks {
     Get-ChildItem -LiteralPath $startMenu -File -Filter 'MinioDropLink.lnk' -Recurse
 }
+function Assert-NoDesktopShortcut {
+    if ((Test-Path -LiteralPath $desktopShortcut) -or
+        (Read-RegistryValue $markerKey 'DesktopShortcutFile') -or
+        (Read-RegistryValue $markerKey 'DesktopShortcutSha256')) {
+        throw 'A desktop shortcut or its ownership record exists without opt-in.'
+    }
+}
+function Assert-OwnDesktopShortcut {
+    if (!(Test-Path -LiteralPath $desktopShortcut -PathType Leaf) -or
+        (Read-RegistryValue $markerKey 'DesktopShortcutFile') -ine $desktopShortcut -or
+        (Read-RegistryValue $markerKey 'DesktopShortcutSha256') -ine (Hash $desktopShortcut)) {
+        throw 'The selected desktop shortcut is missing or was not marked as owned.'
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $shortcut = $shell.CreateShortcut($desktopShortcut)
+        try {
+            if ($shortcut.TargetPath -ine $app -or $shortcut.WorkingDirectory -ine $directory -or $shortcut.Arguments) {
+                throw 'The installed desktop shortcut did not target the exact selected local path.'
+            }
+        } finally { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) }
+    } finally { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+}
+function Seed-UnownedDesktopShortcut {
+    if ((Test-Path -LiteralPath $desktopShortcut) -or !(Test-Path -LiteralPath $desktopRoot -PathType Container)) {
+        throw 'The test requires a clean synthetic user desktop.'
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $shortcut = $shell.CreateShortcut($desktopShortcut)
+        try {
+            $shortcut.TargetPath = Join-Path $env:SystemRoot 'System32\notepad.exe'
+            $shortcut.WorkingDirectory = $desktopRoot
+            $shortcut.Description = 'Disposable unrelated shortcut that setup must preserve'
+            $shortcut.Save()
+        } finally { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) }
+    } finally { $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+    return Hash $desktopShortcut
+}
 function Uninstall-Entries {
     # HKCU\Software is shared between WOW64 logical views. Read its physical key
     # once; check an explicitly written HKCU WOW6432Node as a distinct location.
@@ -194,7 +236,7 @@ function Assert-Identity([string]$RunCommand,[string]$Phase) {
     $entries = @(Uninstall-Entries)
     Registry-Diagnostic $Phase $entries
     if ((Read-RegistryValue $markerKey 'InstalledExe') -ne $app) {
-        throw 'Installation marker does not point to the original v0.4.0 executable path.'
+        throw 'Installation marker does not point to the exact expected executable path.'
     }
     if ([string](Read-RegistryValue $runKey $appName) -cne $RunCommand) {
         throw 'Setup did not preserve the original Run preference and exactly quoted command.'
@@ -272,6 +314,7 @@ function Write-FakeSettings {
 Verify-Sidecar $installer
 Verify-Sidecar $portable
 Assert-NoExplorerRegistration
+Assert-NoDesktopShortcut
 if ((Test-Path -LiteralPath $directory) -or (Test-Path -LiteralPath $settingsDir) -or (Test-Path -LiteralPath $markerKey) -or
     (Read-RegistryValue $runKey $appName) -or @(Uninstall-Entries).Count -or @(Start-MenuLinks).Count) {
     throw 'Unsafe to run: this test requires a completely clean disposable Windows user.'
@@ -319,6 +362,17 @@ try {
             Assert-Identity $runCommand 'after running-instance refusal'
             Stop-TestApp $process
             $process = $null
+            $newTarget = Join-Path $temp 'forbidden move destination'
+            $moveLog = Join-Path $temp 'refused-path-change.log'
+            $moveFlags = $installFlags + ('/DIR="' + $newTarget + '"') + ('/LOG="' + $moveLog + '"')
+            if ((Run-Setup $installer $moveFlags 35) -ne 7 -or
+                !(Test-Path -LiteralPath $moveLog -PathType Leaf) -or
+                !(Select-String -LiteralPath $moveLog -SimpleMatch 'refusing to write a second installed executable path' -Quiet) -or
+                (Test-Path -LiteralPath (Join-Path $newTarget 'MinioDropLink.exe')) -or
+                (Hash $app) -ne $oldHash -or (Hash $state) -ne $profileHash) {
+                throw 'Upgrade to a second install path was not safely refused.'
+            }
+            Assert-Identity $runCommand 'after attempted move refusal'
 
             $log = Join-Path $temp 'webview2-probe.log'
             $probeCode = Run-Setup $probe ($installFlags + ('/LOG="' + $log + '"')) 35
@@ -341,6 +395,7 @@ try {
         Assert-OK $installer $installFlags
         Assert-Identity $runCommand "after overlay; startup=$startupEnabled"
         Assert-ExplorerRegistration
+        Assert-NoDesktopShortcut
         if ((Hash $app) -ne $expectedExe -or (Hash (Join-Path $directory 'mc.exe')) -ne $expectedMc -or
             (Hash $state) -ne $profileHash) { throw 'Overlay produced an unexpected executable, mc, or changed the DPAPI file.' }
         $env:MINIODROPLINK_UPGRADE_QA = '1'
@@ -381,6 +436,7 @@ try {
         Assert-Identity $runCommand "before uninstall; startup=$startupEnabled"
         Assert-OK (Current-TestUninstaller) $uninstallFlags
         Assert-NoExplorerRegistration
+        Assert-NoDesktopShortcut
         $remainingEntries = @(Uninstall-Entries)
         Registry-Diagnostic "after uninstall; startup=$startupEnabled" $remainingEntries
         if ((Test-Path -LiteralPath $app) -or (Read-RegistryValue $markerKey 'InstalledExe') -or
@@ -395,7 +451,9 @@ try {
 
     # Exercise an existing registration customized between install and reinstall.
     # The owner marker alone must not grant permission to reset or remove it.
-    Assert-OK $installer $installFlags
+    $foreignDeskHash = Seed-UnownedDesktopShortcut
+    $desktopFlags = $installFlags + '/TASKS=desktopicon'
+    Assert-OK $installer $desktopFlags
     Assert-ExplorerRegistration
     $differentCommand = '"C:\synthetic fixture\another.exe" "%1"'
     $customized = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($explorerCommandSubkey,$true)
@@ -404,15 +462,18 @@ try {
         $customized.SetValue('FixtureOwnedValue', 'preserve', [Microsoft.Win32.RegistryValueKind]::String)
     } finally { $customized.Dispose() }
     try {
-        Assert-OK $installer $installFlags
+        Assert-OK $installer $desktopFlags
         if ((Read-ExplorerValue $explorerCommandSubkey '') -cne $differentCommand -or
-            (Read-ExplorerValue $explorerCommandSubkey 'FixtureOwnedValue') -cne 'preserve') {
+            (Read-ExplorerValue $explorerCommandSubkey 'FixtureOwnedValue') -cne 'preserve' -or
+            (Hash $desktopShortcut) -cne $foreignDeskHash -or
+            (Read-RegistryValue $markerKey 'DesktopShortcutFile')) {
             throw 'Reinstall clobbered a customized Explorer association.'
         }
         Assert-OK (Current-TestUninstaller) $uninstallFlags
         if ((Read-ExplorerValue $explorerCommandSubkey '') -cne $differentCommand -or
             (Read-ExplorerValue $explorerCommandSubkey 'FixtureOwnedValue') -cne 'preserve' -or
-            (Read-ExplorerValue $explorerSubkey 'MinioDropLinkOwner') -cne $expectedExplorerOwner) {
+            (Read-ExplorerValue $explorerSubkey 'MinioDropLinkOwner') -cne $expectedExplorerOwner -or
+            (Hash $desktopShortcut) -cne $foreignDeskHash) {
             throw 'Uninstall clobbered a customized Explorer association.'
         }
     } finally {
@@ -420,8 +481,55 @@ try {
         if ((Read-ExplorerValue $explorerCommandSubkey 'FixtureOwnedValue') -ceq 'preserve') {
             Remove-Item -LiteralPath $explorerPath -Recurse -Force
         }
+        if ((Test-Path -LiteralPath $desktopShortcut -PathType Leaf) -and (Hash $desktopShortcut) -ceq $foreignDeskHash) {
+            Remove-Item -LiteralPath $desktopShortcut -Force
+        }
     }
-    'PASS: reinstall and uninstall preserved a customized Explorer command and its foreign value.'
+    'PASS: reinstall/uninstall preserved the customized Explorer entry and a foreign same-name desktop shortcut.'
+
+    # Fresh custom path, not an in-app move. Retain this exact path on overlay
+    # and preserve the opt-in across that overlay's wizard/task defaults.
+    $standardApp = $app
+    $wideName = (-join [char[]]@(0x6d4b,0x8bd5)) + ' install folder'
+    $directory = Join-Path $temp $wideName
+    $app = Join-Path $directory 'MinioDropLink.exe'
+    $correctCommand = '"' + $app + '" --startup'
+    $expectedExplorerCommand = '"' + $app + '" --explorer-upload -- "%1"'
+    $expectedExplorerIcon = '"' + $app + '",0'
+    $chosenDirectory = '/DIR="' + $directory + '"'
+    Assert-OK $installer ($installFlags + $chosenDirectory)
+    Assert-Identity '' 'fresh custom Unicode and space path without desktop opt-in'
+    Assert-ExplorerRegistration
+    Assert-NoDesktopShortcut
+    if ((Test-Path -LiteralPath $standardApp) -or (Hash $app) -ne $expectedExe) {
+        throw 'Fresh custom install created a second default-path app or used incorrect bytes.'
+    }
+    Assert-OK $installer $desktopFlags
+    Assert-Identity '' 'same custom path with desktop opt-in'
+    Assert-ExplorerRegistration
+    Assert-OwnDesktopShortcut
+    $ownedDeskHash = Hash $desktopShortcut
+    $null = New-Item -Path $runKey -Force
+    $null = New-ItemProperty -LiteralPath $runKey -PropertyType String -Name $appName -Value $correctCommand -Force
+    $env:MINIODROPLINK_UPGRADE_QA = '1'
+    try {
+        $startupCode = Run-Setup $app @('--startup-self-test') 12
+        if ($startupCode -ne 0) { throw "Custom-path installed startup identity failed (code $startupCode)." }
+    } finally { $env:MINIODROPLINK_UPGRADE_QA = $savedQa }
+    Assert-OK $installer $installFlags
+    Assert-Identity $correctCommand 'custom path and previously opted-in shortcut retained'
+    Assert-ExplorerRegistration
+    Assert-OwnDesktopShortcut
+    if ((Hash $desktopShortcut) -cne $ownedDeskHash) { throw 'Same-path overlay rewrote its unchanged desktop link.' }
+    Assert-OK (Current-TestUninstaller) $uninstallFlags
+    Assert-NoDesktopShortcut
+    Assert-NoExplorerRegistration
+    if ((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $standardApp) -or
+        (Read-RegistryValue $markerKey 'InstalledExe') -or (Read-RegistryValue $runKey $appName) -or
+        @(Uninstall-Entries).Count -or @(Start-MenuLinks).Count) {
+        throw 'Custom installation uninstall left the app, Run command or duplicate registration.'
+    }
+    'PASS: fresh custom Unicode/space path, default unchecked, desktop opt-in and persisted selection, exact same-path overlay and installed startup recognition, then removal of owned registration and desktop shortcut.'
 } finally {
     $env:MINIODROPLINK_UPGRADE_QA = $savedQa
     if ($process) { Stop-TestApp $process }
