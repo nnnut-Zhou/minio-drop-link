@@ -1,0 +1,101 @@
+name: Win11 ARM64 synthetic HostBackdrop proof
+on:
+  push:
+    branches: ['qa/windows-backdrop-proof']
+permissions:
+  contents: read
+jobs:
+  native-synthetic-only:
+    runs-on: windows-11-arm
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Read Windows client and desktop eligibility without changing settings
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $LogDir = Join-Path $env:RUNNER_TEMP 'mdl-glass-arm64-diagnostics'
+          $null = New-Item -ItemType Directory -Path $LogDir
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class GlassEligible {
+            [StructLayout(LayoutKind.Sequential)]
+            private struct HighContrast { public uint size, flags; public IntPtr scheme; }
+            [DllImport("user32.dll", EntryPoint="SystemParametersInfoW")]
+            private static extern bool SystemParametersInfo(uint action,uint size,ref HighContrast state,uint flags);
+            [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+            [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
+            [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
+            public static int HighContrastEnabled() {
+              var h = new HighContrast();
+              h.size=(uint)Marshal.SizeOf(typeof(HighContrast));
+              return !SystemParametersInfo(0x42,h.size,ref h,0) ? -1 : ((h.flags&1u)!=0 ? 1 : 0);
+            }
+          }
+          '@
+          $os = Get-CimInstance Win32_OperatingSystem
+          $session = (Get-Process -Id $PID).SessionId
+          $explorer = @(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session).Count
+          $personalize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          $transparency = Get-ItemPropertyValue -LiteralPath $personalize -Name EnableTransparency -ErrorAction SilentlyContinue
+          $highContrast = [GlassEligible]::HighContrastEnabled()
+          $remote = [GlassEligible]::GetSystemMetrics(0x1000) -ne 0
+          $checkout = (git rev-parse HEAD).Trim()
+          $result = [ordered]@{
+            windows=$os.Caption; build=[int]$os.BuildNumber; productType=[int]$os.ProductType
+            hostArchitecture=$env:PROCESSOR_ARCHITECTURE; interactive=[Environment]::UserInteractive
+            sameConsole=($session -eq [GlassEligible]::WTSGetActiveConsoleSessionId())
+            explorerInSession=($explorer -gt 0); shellWindow=([GlassEligible]::GetShellWindow() -ne [IntPtr]::Zero)
+            remote=$remote; highContrast=$highContrast; transparencyPreference=$transparency; sourceSha=$checkout
+          }
+          $result | ConvertTo-Json | Tee-Object -FilePath (Join-Path $LogDir eligibility.json)
+          if ($checkout -cne $env:GITHUB_SHA -or $result.productType -ne 1 -or $result.build -lt 22000 -or
+              $result.hostArchitecture -ne 'ARM64' -or !$result.interactive -or !$result.sameConsole -or
+              !$result.explorerInSession -or !$result.shellWindow -or $remote -or $highContrast -ne 0 -or
+              ($null -ne $transparency -and $transparency -eq 0)) {
+            throw 'INCONCLUSIVE: required native Windows client, console or current accessibility conditions are not met; no changes made.'
+          }
+      - name: Exercise two own windows and compare their synthetic pixels
+        shell: powershell
+        env:
+          PROBE_BITMAP: 'false'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $probe = Join-Path $env:GITHUB_WORKSPACE 'tests/windows-host-backdrop-exterior'
+          $logs = Join-Path $env:RUNNER_TEMP 'mdl-glass-arm64-diagnostics'
+          $capture = Join-Path $env:RUNNER_TEMP 'mdl-glass-arm64-native'
+          $python = (Get-Command python.exe -ErrorAction Stop).Source
+          & $python -c "import platform,sys; assert sys.version_info[:2]==(3,13) and platform.machine().upper()=='ARM64', (sys.version,platform.machine())"
+          if ($LASTEXITCODE -ne 0) { throw 'Runner does not provide the approved native Python 3.13.' }
+          $requirements = Join-Path $logs 'pillow-requirement.txt'
+          'Pillow==13.0.0 --hash=sha256:40a266371ece581e5de13b6635ef78d7487824af80561b6ca27694a88c19bc0f' | Set-Content -Path $requirements -Encoding Ascii
+          $pylibs = Join-Path $env:RUNNER_TEMP 'mdl-glass-arm64-pylibs'
+          & $python -m pip --isolated --disable-pip-version-check install --only-binary=:all: --index-url https://pypi.org/simple --require-hashes --no-deps --target $pylibs -r $requirements
+          if ($LASTEXITCODE -ne 0) { throw 'Could not stage the exact approved ARM64 Pillow wheel in the runner temp folder.' }
+          $env:PYTHONPATH = $pylibs
+          & $python (Join-Path $probe 'verify-exterior.py') --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic positive/negative controls failed.' }
+          $bitmap = $env:PROBE_BITMAP -eq 'true'
+          & (Join-Path $probe 'measure-host-backdrop-exterior.ps1') -OutputDirectory $capture -Redirection:$bitmap
+          $report = & $python (Join-Path $probe 'verify-exterior.py') $capture
+          $proofCode = $LASTEXITCODE
+          $report | Tee-Object -FilePath (Join-Path $logs 'proof-result.txt')
+          if ($proofCode -eq 2) { throw 'INCONCLUSIVE: uncovered references or native mask cannot establish the desktop effect.' }
+          if ($proofCode -ne 0) { throw 'FAIL: synthetic Windows desktop backdrop and/or exterior clip were not proven.' }
+      - name: Retain only owned synthetic crops and proof metadata
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: win11-arm64-glass-proof-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/mdl-glass-arm64-native/*.png
+            ${{ runner.temp }}/mdl-glass-arm64-native/proof.json
+            ${{ runner.temp }}/mdl-glass-arm64-native/clip-mask.bin
+            ${{ runner.temp }}/mdl-glass-arm64-diagnostics/eligibility.json
+            ${{ runner.temp }}/mdl-glass-arm64-diagnostics/proof-result.txt
+          if-no-files-found: warn
+          retention-days: 1
