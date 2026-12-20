@@ -152,9 +152,9 @@ pub(crate) fn normalize_expiry(raw: Option<&str>) -> Result<Option<String>, Stri
     }))
 }
 
-fn endpoint(raw: &str, https: bool) -> Result<Url, String> {
-    let error = || if https {
-        "下载链接地址必须是 HTTPS S3 入口，只填协议、域名和可选端口。".to_owned()
+fn endpoint(raw: &str, download: bool) -> Result<Url, String> {
+    let error = || if download {
+        "下载链接地址必须是 HTTP(S) S3 入口，只填协议、域名和可选端口。".to_owned()
     } else {
         "上传地址必须是 HTTP(S) S3 入口，只填协议、域名和可选端口。".to_owned()
     };
@@ -163,7 +163,7 @@ fn endpoint(raw: &str, https: bool) -> Result<Url, String> {
     let u = Url::parse(raw).map_err(|_| error())?;
     let authority = raw.split_once("://").map(|(_, suffix)| suffix).ok_or_else(error)?;
     let authority = authority.strip_suffix('/').unwrap_or(authority);
-    if (u.scheme() != "https" && (https || u.scheme() != "http"))
+    if !matches!(u.scheme(), "http" | "https")
         || authority.contains(['/', '@', '?', '#'])
         || u.host().is_none() || u.path() != "/" || u.query().is_some() || u.fragment().is_some()
     {
@@ -255,6 +255,8 @@ struct Inner {
 pub struct CompletedLink {
     pub id: String,
     pub filename: String,
+    // Native only, never part of JobView or the clipboard.
+    pub source_path: PathBuf,
     pub template_name: Option<String>,
     pub upload: String,
     pub download: String,
@@ -358,7 +360,8 @@ impl Engine {
             if meta.is_dir() && !is_reparse(&meta) { let _ = fs::remove_dir_all(entry.path()); }
         }
     }
-    /// Explicit opt-in read over the template's validated HTTPS download endpoint.
+    /// Explicit opt-in read over the template's exact configured HTTP(S) download
+    /// endpoint. Never changes schemes or relaxes TLS verification.
     /// Never returns raw policies, conditions, URLs, or credentials to the frontend.
     pub fn inspect_bucket(&self, profile: Profile) -> Result<BucketEvidence,String> {
         let p=Destination::validate(profile)?;
@@ -417,11 +420,10 @@ impl Engine {
     pub fn transfer_counts(&self) -> (usize,usize) {
         transfer_counts(self.state().jobs.iter().map(|job|job.view.phase))
     }
-    pub fn enqueue(&self, paths: Vec<PathBuf>, profile: Profile, confirm_http: bool) -> Result<usize, String> {
+    pub fn enqueue(&self, paths: Vec<PathBuf>, profile: Profile) -> Result<usize, String> {
+        // The explicit saved scheme is authoritative. There is no HTTP fallback
+        // when HTTPS fails, nor a separate confirmation for a configured HTTP URL.
         let destination = Arc::new(Destination::validate(profile)?);
-        if destination.upload.scheme() == "http" && !confirm_http {
-            return Err("上传地址使用 HTTP；请先确认这是一条可信且获准的内网连接。".into());
-        }
         let mut s = self.state();
         if s.run.is_some() { return Err("当前批次仍在运行。".into()); }
         let mut added = Vec::new();
@@ -596,7 +598,8 @@ impl Engine {
             let job = &state.jobs[i];
             let dest = job.destination.as_ref()?;
             Some(CompletedLink {
-                id: id.clone(), filename: job.view.name.clone(), template_name: dest.profile.template_name.clone(),
+                id: id.clone(), filename: job.view.name.clone(), source_path: job.path.clone(),
+                template_name: dest.profile.template_name.clone(),
                 upload: dest.upload.origin().ascii_serialization(), download: dest.download.origin().ascii_serialization(),
                 bucket: dest.profile.bucket.clone(),
                 prefix: dest.profile.prefix.clone(), object_key: job.key.clone(), signed_url: link.url.clone(),
@@ -806,9 +809,9 @@ fn valid_link(raw: &str, p: &Destination, key: &str) -> Option<(SystemTime,Syste
     let u = Url::parse(raw).ok()?;
     let exact_path = format!("/{}/{key}", p.profile.bucket);
     let raw_authority = raw.split_once("://").map(|(_, s)| s.split('/').next().unwrap_or(""));
-    if u.scheme() != "https" || u.host() != p.download.host()
-        || u.port_or_known_default() != p.download.port_or_known_default()
-        || !u.username().is_empty() || u.password().is_some() || u.fragment().is_some()
+    // An explicitly configured HTTP address is allowed, but a signing
+    // response cannot downgrade HTTPS (or switch host/port/scheme at all).
+    if u.origin() != p.download.origin() || !u.username().is_empty() || u.password().is_some() || u.fragment().is_some()
         || raw_authority.is_some_and(|s| s.contains('@'))
         || percent_decode(u.path()).as_deref() != Some(exact_path.as_str())
     { return None; }
@@ -1197,7 +1200,10 @@ mod tests {
         assert!(endpoint("https://downloads.invalid/d/..",true).is_err());
         assert!(endpoint("https://downloads.invalid:9443/?source=other",true).is_err());
         assert!(endpoint("https://downloads.invalid\\@evil.invalid",true).is_err());
-        assert!(endpoint("http://downloads.invalid",true).is_err());
+        assert!(endpoint("http://downloads.invalid",true).is_ok());
+        assert!(endpoint("ftp://downloads.invalid",true).is_err());
+        assert!(endpoint("http://downloads.invalid/s3",true).is_err());
+        assert!(endpoint("http://anonymous@downloads.invalid",true).is_err());
         assert!(endpoint("http://internal.invalid:9000",false).is_ok());
         let d = Destination::validate(p()).unwrap_or_else(|_| panic!("valid fixture"));
         assert!(d.object_key("greenhouse-001.jpg").unwrap().starts_with("南区/影像/"));
@@ -1246,6 +1252,20 @@ mod tests {
         assert!(valid_link(&format!("{good}#wrong"), &d, key).is_none());
         let object = serde_json::json!({"status":"success","share":good}).to_string();
         assert_eq!(signed_result(object.as_bytes(), &d, key).map(|x|x.url), Some(good.clone()));
+
+        let mut clear_profile=p();
+        clear_profile.download="http://downloads.invalid:9443".into();
+        let clear=Destination::validate(clear_profile).unwrap_or_else(|_|panic!("explicit HTTP"));
+        assert!(clear.host_env(true).1.to_string_lossy().starts_with("http://"));
+        assert!(clear.host_env(false).1.to_string_lossy().starts_with("https://"));
+        let clear_link=good.replacen("https://","http://",1);
+        let clear_object=serde_json::json!({"status":"success","share":clear_link}).to_string();
+        assert_eq!(signed_result(clear_object.as_bytes(), &clear, key).map(|x|x.url),Some(clear_link.clone()));
+        assert!(signed_result(clear_object.as_bytes(), &d, key).is_none());
+        assert!(signed_result(object.as_bytes(), &clear, key).is_none());
+        assert!(valid_link(&clear_link.replace(":9443",":80"), &clear, key).is_none());
+        assert!(valid_link(&clear_link.replace("downloads.invalid","relay.invalid"), &clear, key).is_none());
+
         let mut custom=p();
         custom.expiry=Some("30m".into());
         let custom=Destination::validate(custom).unwrap_or_else(|_|panic!("validated custom"));
@@ -1268,9 +1288,10 @@ mod tests {
         source.template_name=Some("按批次冻结".into());
         let frozen=Arc::new(Destination::validate(source.clone()).unwrap_or_else(|_|panic!("valid fixture")));
         let key=frozen.object_key("现场.jpg").unwrap();
+        let original_path=PathBuf::from(r"C:\成品 Private\现场.jpg");
         engine.state().jobs.push(Job {
             view:JobView { id:"prior-job".into(),name:"现场.jpg".into(),phase:Phase::Uploaded,detail:None,progress:None,action:None,archived:false },
-            original:FileIdentity { size:0,modified:SystemTime::now() },path:PathBuf::new(),destination:Some(frozen),
+            original:FileIdentity { size:0,modified:SystemTime::now() },path:original_path.clone(),destination:Some(frozen),
             key:key.clone(),link:None,
         });
         assert!(records.lock().unwrap().is_empty());
@@ -1290,6 +1311,7 @@ mod tests {
         assert_eq!(r[0].id,"prior-job");
         assert_eq!(r[0].template_name.as_deref(),Some("按批次冻结"));
         assert_eq!(r[0].filename,"现场.jpg");
+        assert_eq!(r[0].source_path,original_path);
         assert_eq!(r[0].object_key,key);
         assert_eq!(r[0].bucket,"footage-v1");
         assert_eq!(r[0].upload,"https://internal.invalid:9000");
@@ -1297,7 +1319,8 @@ mod tests {
         assert_eq!(r[0].signed_at,signed_at);
         assert_eq!(r[0].expires_at,deadline);
         assert_eq!(r[0].signed_url,url);
-        assert!(!serde_json::to_string(&engine.snapshot()).unwrap().contains("fixture-only-secret-URL"));
+        let snapshot=serde_json::to_string(&engine.snapshot()).unwrap();
+        assert!(!snapshot.contains("fixture-only-secret-URL")&&!snapshot.contains("成品 Private")&&!snapshot.contains("sourcePath"));
         let no_storage=Engine::new(PathBuf::new(),PathBuf::new()).with_completed_link_hook(|_|false);
         no_storage.state().jobs.push(Job {
             view:JobView { id:"new-job".into(),name:"源文件.jpg".into(),phase:Phase::Uploaded,detail:None,progress:None,action:None,archived:false },
@@ -1321,11 +1344,13 @@ mod tests {
         let local = root.join("synthetic fixture.txt");
         fs::write(&local, b"fixture").unwrap();
         let engine = Engine::new(root.join("mc.exe"), root.join("sessions"));
+        let mut invalid = p();
+        invalid.upload.replace_range(..5, "ftp");
+        assert!(engine.enqueue(vec![local.clone()], invalid).is_err());
+        assert!(engine.snapshot().jobs.is_empty());
         let mut http = p();
         http.upload.replace_range(..5, "http");
-        assert!(engine.enqueue(vec![local.clone()], http, false).is_err());
-        assert!(engine.snapshot().jobs.is_empty());
-        assert_eq!(engine.enqueue(vec![local], p(), false), Ok(1));
+        assert_eq!(engine.enqueue(vec![local], http), Ok(1));
         let deadline = Instant::now() + Duration::from_secs(4);
         while engine.snapshot().running {
             assert!(Instant::now() < deadline);
@@ -1366,33 +1391,39 @@ mod tests {
             let fixture: Vec<_> = (0..65536).map(|i| ((i * 29 + 7) % 251) as u8).collect();
             for _ in 0..160 { f.write_all(&fixture).unwrap(); }
         }
-        let local_lock = stable_file(&local).expect("read-share lock on the synthetic source");
-        let destination = Destination::validate(Profile {
-            upload, download: "https://127.0.0.1:9".into(), access: "fixture-key".into(),
+        let profile = Profile {
+            download: upload.clone(), upload, access: "fixture-key".into(),
             secret: "fixture-secret".into(), bucket: "test-bucket".into(), prefix: "fixture".into(), expiry: None, template_name: None,
-        }).unwrap_or_else(|_| panic!("valid test profile"));
-        let key = destination.object_key("合成 源.bin").expect("Unicode object key");
+        };
         let engine = Engine::new(mc, root.join("sessions"));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_after = Arc::clone(&cancel);
-        let (done, timer) = std::sync::mpsc::channel();
-        let watchdog = thread::spawn(move || {
-            if matches!(timer.recv_timeout(Duration::from_secs(75)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
-                cancel_after.store(true, Ordering::Release);
-            }
-        });
+        assert_eq!(engine.enqueue(vec![local], profile), Ok(1), "explicit HTTP entered the normal upload queue");
+        let deadline = Instant::now() + Duration::from_secs(75);
+        let mut revision = None;
         let mut intermediate_speed = false;
         let mut samples = 0usize;
-        let result = engine.run_mc(&destination, &key, Some(&local), &cancel, |p| {
-            if p.percent > 0.0 && p.percent < 100.0 && !p.speed.is_empty() { intermediate_speed = true; }
-            samples += 1;
-        });
-        let _ = done.send(());
-        let _ = watchdog.join();
-        drop(local_lock);
-        assert!(result.is_ok(), "the pinned mc copy did not succeed");
+        loop {
+            let snap=engine.snapshot();
+            if revision!=Some(snap.revision) {
+                revision=Some(snap.revision);
+                if let Some(progress)=snap.jobs[0].progress.as_ref() {
+                    intermediate_speed |= progress.percent>0.0 && progress.percent<100.0 && !progress.speed.is_empty();
+                    samples+=1;
+                }
+            }
+            if !snap.running {
+                assert!(snap.jobs[0].phase==Phase::Complete,"the pinned mc upload and sign did not both complete");
+                break;
+            }
+            if Instant::now()>=deadline {
+                engine.stop();
+                panic!("the real HTTP queue did not finish within the local probe deadline");
+            }
+            thread::sleep(Duration::from_millis(24));
+        }
         assert!(intermediate_speed, "no intermediate upload sample with real transfer speed");
-        println!("PASS: pinned Windows mc completed the synthetic loopback copy ({} progress samples)", samples);
+        let link=engine.batch_links().expect("the pinned mc did not sign the same queued object via configured HTTP loopback");
+        assert!(link.starts_with(&format!("{}/",u.origin().ascii_serialization())));
+        println!("PASS: normal engine queue used pinned Windows mc to upload and sign the same synthetic HTTP loopback object ({} observed progress samples)", samples);
     }
 
     #[test]

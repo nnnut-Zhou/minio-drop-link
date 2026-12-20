@@ -36,6 +36,9 @@ pub struct CompletedLink {
     pub id: String,
     pub file_name: String,
     pub template_name: String,
+    /// Optional for pre-existing records. Stored only inside the encrypted record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<PathBuf>,
     pub url: String,
     pub completed_at: i64,
     pub expires_at: Option<i64>,
@@ -145,7 +148,12 @@ impl History {
     }
     fn dir(&self) -> PathBuf { self.root.join(DIRECTORY) }
 
-    pub fn record_success(&self, link: CompletedLink) -> Result<(), String> {
+    pub fn record_success(&self, mut link: CompletedLink) -> Result<(), String> {
+        // An unsupported source shape must not discard a valid signed link.
+        // Drive and current file state are rechecked only for explicit Reveal.
+        if link.source_path.as_deref().is_some_and(|p| !valid_source_path(p, &link.file_name)) {
+            link.source_path = None;
+        }
         if !link.validate() { return Err(INVALID.into()); }
         let mut index = self.index.lock().map_err(|_| SAVE_ERROR.to_owned())?;
         if index.contains_key(&link.id) {
@@ -153,7 +161,8 @@ impl History {
             // new claim with the same ID silently replace a different signed object.
             let existing = self.read_known(&link.id)?;
             if existing.link.target==link.target && existing.link.url==link.url &&
-                existing.link.file_name==link.file_name && existing.link.template_name==link.template_name
+                existing.link.file_name==link.file_name && existing.link.template_name==link.template_name &&
+                (existing.link.source_path.is_none() || link.source_path.is_none() || existing.link.source_path==link.source_path)
             { return Ok(()); }
             return Err(INVALID.into());
         }
@@ -221,6 +230,15 @@ impl History {
         if !valid_id(id) || !index.contains_key(id) { return Err(NOT_FOUND.into()); }
         let mut entry=self.read_known(id)?;
         Ok(std::mem::take(&mut entry.link.url))
+    }
+    /// Explicit detail/reveal only; recent/list never exposes the local path.
+    /// Keep the original value (do not canonicalize to an alias or guess a moved
+    /// file). Reveal must re-check actual drive/file/reparse state and fail closed.
+    pub fn source_path(&self, id: &str) -> Result<Option<PathBuf>, String> {
+        let index=self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
+        if !valid_id(id) || !index.contains_key(id) { return Err(NOT_FOUND.into()); }
+        let mut entry=self.read_known(id)?;
+        Ok(entry.link.source_path.take())
     }
     pub fn target(&self, id: &str) -> Result<Target, String> {
         let index=self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
@@ -291,14 +309,41 @@ fn valid_template(name:&str) -> bool {
     !name.is_empty() && name.trim()==name && name.encode_utf16().count()<=40 && !name.chars().any(char::is_control)
 }
 fn valid_time(t:i64) -> bool { (0..253_402_300_800).contains(&t) }
-fn endpoint(s:&str,https_only:bool) -> Option<Url> {
+/// Cheap lexical gate used both on new and decrypted records. No filesystem
+/// activity when opening the index or reading details (old paths can be gone).
+/// Explicit Reveal uses explorer_ipc::validate_files for the stronger live gate.
+fn valid_source_path(path:&Path, name:&str) -> bool {
+    let Some(raw)=path.to_str() else { return false; };
+    if raw.encode_utf16().count()>32_767 { return false; }
+    let disk=raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    let bytes=disk.as_bytes();
+    if bytes.len()<4 || !bytes[0].is_ascii_alphabetic() || bytes[1]!=b':' || bytes[2]!=b'\\' { return false; }
+    let mut last=None;
+    for (i,part) in disk[3..].split('\\').enumerate() {
+        if i>=128 || part.is_empty() || part.ends_with([' ', '.']) ||
+            part.chars().any(|c| c.is_control() || matches!(c,'/'|':'|'<'|'>'|'"'|'|'|'?'|'*')) ||
+            reserved_dos_part(part)
+        { return false; }
+        last=Some(part);
+    }
+    last==Some(name)
+}
+fn reserved_dos_part(part:&str) -> bool {
+    let Some(stem)=part.split('.').next() else { return false; };
+    let stem=stem.trim_end_matches(' ').to_ascii_uppercase();
+    matches!(stem.as_str(),"CON"|"CONIN$"|"CONOUT$"|"PRN"|"AUX"|"NUL") ||
+        stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|tail|
+            matches!(tail,"0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³"))
+}
+
+fn endpoint(s:&str) -> Option<Url> {
     if s.len()>2048 || s.contains('\\') || s.chars().any(|c| c.is_control() || c.is_whitespace()) { return None; }
     let (_,tail)=s.split_once("://")?;
     let authority=tail.strip_suffix('/').unwrap_or(tail);
     if authority.contains(['/', '@', '?', '#']) { return None; }
     let u=Url::parse(s).ok()?;
     (u.host().is_some() && u.path()=="/" && u.query().is_none() && u.fragment().is_none() &&
-        (u.scheme()=="https" || (!https_only && u.scheme()=="http"))).then_some(u)
+        matches!(u.scheme(),"http"|"https")).then_some(u)
 }
 fn decoded_path(s:&str) -> Option<String> {
     let mut raw=s.bytes();
@@ -312,17 +357,18 @@ fn decoded_path(s:&str) -> Option<String> {
 impl CompletedLink {
     fn validate(&self) -> bool {
         let Target { upload,download,bucket,prefix,object_key }=&self.target;
-        let Some(expected)=endpoint(download,true) else { return false };
+        let Some(expected)=endpoint(download) else { return false };
         let alnum=|b:u8| b.is_ascii_lowercase() || b.is_ascii_digit();
         let Some(first)=bucket.bytes().next() else { return false };
         let name=&self.file_name;
         if !valid_id(&self.id) || !valid_template(&self.template_name) || !valid_time(self.completed_at) ||
-            self.expires_at.is_some_and(|t| !valid_time(t)) || upload.as_deref().is_some_and(|endpoint_value| endpoint(endpoint_value,false).is_none()) ||
+            self.expires_at.is_some_and(|t| !valid_time(t)) || upload.as_deref().is_some_and(|endpoint_value| endpoint(endpoint_value).is_none()) ||
             !(3..=63).contains(&bucket.len()) || !alnum(first) || !bucket.bytes().last().is_some_and(alnum) ||
             bucket.contains("..") || !bucket.bytes().all(|b| alnum(b) || matches!(b,b'-'|b'.')) ||
             prefix.len()>700 || (!prefix.is_empty() && prefix.split('/').any(|p| p.is_empty() || p=="." || p==".." ||
                 p.chars().any(|c| c.is_control() || "\\:?#".contains(c)))) ||
             name.trim().is_empty() || name=="." || name==".." || name.chars().any(|c| c.is_control() || matches!(c,'/'|'\\')) ||
+            self.source_path.as_deref().is_some_and(|p| !valid_source_path(p, name)) ||
             object_key.len()>1024 || object_key.contains('\\') || object_key.split('/').any(|p| p.is_empty() || p=="." || p=="..") ||
             object_key.rsplit('/').next()!=Some(name.as_str()) ||
             (!prefix.is_empty() && !object_key.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'))) ||
@@ -346,7 +392,7 @@ mod tests {
     impl Temp { fn new() -> Self { Self(std::env::temp_dir().join(format!("mdl-history-{}",uuid::Uuid::new_v4().simple()))) } }
     impl Drop for Temp { fn drop(&mut self) { let _=fs::remove_dir_all(&self.0); } }
     fn sample(n:usize,time:i64,template:&str) -> CompletedLink {
-        CompletedLink { id:format!("{n:032x}"), file_name:"中文 #1.jpg".into(), template_name:template.into(),
+        CompletedLink { id:format!("{n:032x}"), file_name:"中文 #1.jpg".into(), template_name:template.into(), source_path:None,
             url:"https://download.example.invalid:9443/test-bucket/jobs/unique/%E4%B8%AD%E6%96%87%20%231.jpg?X-Amz-Signature=fixture-only".into(),
             completed_at:time, expires_at:Some(time+100),
             target:Target { upload:None, download:"https://download.example.invalid:9443/".into(),
@@ -367,6 +413,8 @@ mod tests {
         // A retry may reuse a runner. Never append to, replace, or remove an existing fixture.
         fs::create_dir(&fixture).expect("refusing to seed into a pre-existing fixture directory");
         let root=fixture.join("MinioDropLink");
+        let sources=fixture.join("示例 源文件");
+        fs::create_dir(&sources).expect("could not make synthetic source directory");
         let book=History::open(&root).expect("could not initialize isolated fixture history");
         let now=i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
         for i in 1..=9 {
@@ -377,7 +425,13 @@ mod tests {
             row.target.object_key=format!("jobs/synthetic-{i}/{}",row.file_name);
             row.url=format!("https://download.example.invalid:9443/test-bucket/{}?X-Amz-Signature=fixture-only",row.target.object_key);
             row.expires_at=(i!=1 && i!=9).then_some(now+3600);
+            let path=sources.join(&row.file_name);
+            if i==8 || i==9 {
+                fs::write(&path,b"synthetic QA source only").expect("could not write synthetic source");
+                row.source_path=Some(path.clone());
+            }
             book.record_success(row).expect("could not protect synthetic checkpoint");
+            if i==8 { fs::remove_file(&path).expect("could not simulate missing original source"); }
         }
         let recent=book.recent(now).unwrap();
         assert_eq!(recent.len(),5);
@@ -413,6 +467,54 @@ mod tests {
         assert_eq!(book.inspect_url(&id).unwrap(),url);
     }
     #[test]
+    fn source_path_is_protected_explicit_and_missing_on_legacy_history() {
+        let temp=Temp::new();
+        let book=History::open(&temp.0).unwrap();
+        let legacy=sample(11,1000,"原版");
+        let legacy_id=legacy.id.clone();
+        // Deserialize exactly the old wire shape, not a null value guessed by the UI.
+        let old_shape=serde_json::to_value(&legacy).unwrap();
+        assert!(old_shape.get("sourcePath").is_none());
+        assert_eq!(serde_json::from_value::<CompletedLink>(old_shape).unwrap().source_path.as_deref(),None);
+        book.record_success(legacy).unwrap();
+        let mut current=sample(12,1001,"当前");
+        let id=current.id.clone();
+        let path=PathBuf::from(r"C:\private-local-folder-合成\中文 #1.jpg");
+        current.source_path=Some(path.clone());
+        book.record_success(current).unwrap();
+        let cipher=fs::read(temp.0.join(DIRECTORY).join(format!("{id}.dat"))).unwrap();
+        let marker="private-local-folder-".as_bytes();
+        assert!(!cipher.windows(marker.len()).any(|w| w==marker));
+        drop(book);
+        let book=History::open(&temp.0).unwrap();
+        let recent=serde_json::to_string(&book.recent(1100).unwrap()).unwrap();
+        let listing=serde_json::to_string(&book.list(HistoryQuery::default(),1100).unwrap()).unwrap();
+        for public in [&recent,&listing] {
+            assert!(!public.contains("sourcePath")&&!public.contains("private-local-folder-"));
+        }
+        assert_eq!(book.source_path(&legacy_id).unwrap(),None);
+        assert_eq!(book.source_path(&id).unwrap(),Some(path.clone()));
+        book.record_check(&id,Check{status:CheckStatus::Unknown,checked_at:1050}).unwrap();
+        assert_eq!(book.source_path(&id).unwrap(),Some(path));
+        assert!(book.source_path("../untrusted").is_err());
+    }
+    #[test]
+    fn invalid_source_shapes_do_not_discard_a_valid_link() {
+        let temp=Temp::new();
+        let book=History::open(&temp.0).unwrap();
+        for (n,bad) in [r"\\server\share\中文 #1.jpg",r"\\?\UNC\server\share\中文 #1.jpg",
+            r"relative\中文 #1.jpg",r"C:中文 #1.jpg",r"C:\..\中文 #1.jpg",
+            r"C:\suffix:stream\中文 #1.jpg",r"C:\AUX.txt\中文 #1.jpg",r"C:\folder\different.jpg"].into_iter().enumerate() {
+            let mut row=sample(n+20,1000,"模板");
+            let id=row.id.clone();
+            row.source_path=Some(PathBuf::from(bad));
+            book.record_success(row).unwrap();
+            assert_eq!(book.source_path(&id).unwrap(),None);
+            assert!(book.copyable_url(&id,1001).is_ok());
+        }
+        assert!(valid_source_path(Path::new(r"\\?\D:\本地 目录\中文 #1.jpg"),"中文 #1.jpg"));
+    }
+    #[test]
     fn paging_recent_filters_and_unknown_expiry_are_distinct() {
         let temp=Temp::new(); let book=History::open(&temp.0).unwrap();
         for i in 1..=53 {
@@ -441,6 +543,29 @@ mod tests {
         book.record_success(sample(1,1000,"模板")).unwrap();
         let ids=book.recent(1100).unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>();
         assert_eq!(ids,(1..=5).map(|i| format!("{i:032x}")).collect::<Vec<_>>());
+    }
+    #[test]
+    fn explicitly_configured_http_history_never_crosses_origin() {
+        let temp=Temp::new(); let book=History::open(&temp.0).unwrap();
+        let mut accepted=sample(51,1000,"HTTP 模板");
+        let id=accepted.id.clone();
+        accepted.url=accepted.url.replacen("https://","http://",1);
+        accepted.target.download=accepted.target.download.replacen("https://","http://",1);
+        let original=accepted.url.clone();
+        book.record_success(accepted).unwrap();
+        drop(book);
+        let reopened=History::open(&temp.0).unwrap();
+        assert_eq!(reopened.copyable_url(&id,1001).unwrap(),original);
+        let mut downgrade=sample(52,1000,"HTTPS 模板");
+        downgrade.url=downgrade.url.replacen("https://","http://",1);
+        assert!(reopened.record_success(downgrade).is_err());
+        let mut changed_scheme=sample(53,1000,"HTTP 模板");
+        changed_scheme.target.download=changed_scheme.target.download.replacen("https://","http://",1);
+        assert!(reopened.record_success(changed_scheme).is_err());
+        let mut changed_port=sample(54,1000,"HTTP 模板");
+        changed_port.target.download=changed_port.target.download.replacen("https://","http://",1);
+        changed_port.url=changed_port.url.replacen("https://","http://",1).replace(":9443",":9442");
+        assert!(reopened.record_success(changed_port).is_err());
     }
     #[test]
     fn wrong_origins_paths_and_invalid_fields_are_rejected_before_write() {

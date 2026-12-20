@@ -1,5 +1,6 @@
 import React,{useEffect,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
+import './HistorySource.css';
 
 const readableDate=(seconds)=>Number.isFinite(seconds)?new Date(seconds*1000).toLocaleString():null;
 const checkLabels={available:'检查时可读',missing:'服务器未找到',unknown:'未能确认'};
@@ -11,6 +12,46 @@ function dayBounds(day){
   const first=new Date(year,month-1,date);
   if(first.getFullYear()!==year||first.getMonth()!==month-1||first.getDate()!==date)return {};
   return {from:Math.floor(first.getTime()/1000),to:Math.floor(new Date(year,month-1,date+1).getTime()/1000)};
+}
+
+function HistorySource({id}){
+  const [open,setOpen]=useState(false);
+  const [source,setSource]=useState({loading:true,path:null,error:false});
+  const [revealing,setRevealing]=useState(false);
+  const [message,setMessage]=useState('');
+  const epoch=React.useRef(0);
+  useEffect(()=>{
+    if(!open)return;
+    let current=true;
+    invoke('history_source',{id}).then(path=>{
+      if(current)setSource({loading:false,path:typeof path==='string'&&path?path:null,error:false});
+    }).catch(()=>{
+      if(current)setSource({loading:false,path:null,error:true});
+    });
+    return()=>{current=false;epoch.current+=1;};
+  },[id,open]);
+  async function reveal(){
+    if(revealing)return;
+    const attempt=epoch.current;
+    setRevealing(true);setMessage('');
+    try{await invoke('history_reveal_source',{id});}
+    catch{if(epoch.current===attempt)setMessage('无法打开源文件位置。文件可能已移动、删除，或所在磁盘不可用。');}
+    finally{if(epoch.current===attempt)setRevealing(false);}
+  }
+  return <details className="history-source" onToggle={event=>{
+    const next=event.currentTarget.open;
+    if(!next){epoch.current+=1;setSource({loading:true,path:null,error:false});setRevealing(false);setMessage('');}
+    setOpen(next);
+  }}>
+    <summary>源文件位置</summary>
+    {open&&<div className="history-source-content">
+      {source.loading?<div role="status">正在读取位置…</div>:source.error?<div role="status">无法读取源文件位置。</div>:source.path?<>
+        <bdi className="history-source-path" dir="ltr">{source.path}</bdi>
+        <button type="button" disabled={revealing} onClick={reveal}>在文件资源管理器中显示</button>
+      </>:<div role="status">这条记录没有保存源文件位置。</div>}
+      {message&&<div role="status">{message}</div>}
+    </div>}
+  </details>;
 }
 
 function HistoryRow({IconButton,item,compact,flash,refresh}){
@@ -43,6 +84,7 @@ function HistoryRow({IconButton,item,compact,flash,refresh}){
       {expiry?<span className={expired?'expired':''}>{(expired?'已过期：':'预计最晚到期：')+expiry}</span>
         :<span role="note" aria-label="到期时间未知">到期时间未知</span>}
       {!compact&&check&&<span>{checkLabels[check.status]||checkLabels.unknown} · {readableDate(check.checkedAt)}</span>}
+      {!compact&&<HistorySource id={item.id}/>}
       {inline&&<span className="history-feedback" role="status">{inline}</span>}
     </div>
     <div className="history-tools">

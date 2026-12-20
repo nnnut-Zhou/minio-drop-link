@@ -195,8 +195,8 @@ function App(){
     try{await execute('set_always_on_top',alwaysOnTop=>setPrefs(current=>({...current,alwaysOnTop})),{value:!prefs.alwaysOnTop});}
     finally{pinChanging.current=false;}
   }
-  function receive(result){if(result==='confirm_http')setPrompt('http');if(result==='setup')setPage(true);}
-  function dismissPrompt(){if(prompt==='http')execute('resolve_http',null,{allow:false});setPrompt('');}
+  function receive(result){if(result==='setup')setPage(true);}
+  function dismissPrompt(){setPrompt('');}
   function form(t){const m=t||empty;setEdit({...empty,...m,secret:''});setFieldErrors({});}
   function openPrefs(t=target){form(t);setError('');setPage(true);}
   function closeAbout(){aboutSequence.current++;setAbout(null);}
@@ -274,8 +274,7 @@ function App(){
           if(notice.kind==='setup'){
             setHistoryOpen(false);setPage(true);setDefaultIssue(notice.detail||'文件尚未上传，请先设置默认模板。');
             flash(notice.detail||'文件尚未上传');
-          }else if(notice.kind==='confirmHttp')setPrompt('http');
-          else if(notice.kind==='notice'&&notice.detail)flash(notice.detail);
+          }else if(notice.kind==='notice'&&notice.detail)flash(notice.detail);
           else if(notice.kind==='error'&&notice.detail)setError(notice.detail);
         }
       }catch{}
@@ -365,13 +364,13 @@ function App(){
   function validate(draft){
     const errors={};
     const raw=(key)=>(draft[key]||'').trim();
-    const endpoint=(value,secure)=>{
-      if(!(secure?/^https:\/\/[^/?#@\\\s]+\/?$/i:/^https?:\/\/[^/?#@\\\s]+\/?$/i).test(value))return false;
+    const endpoint=(value)=>{
+      if(!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value))return false;
       try{return !!new URL(value).hostname;}catch{return false;}
     };
     if(!raw('name'))errors.name='请填写模板名称。';
-    if(!endpoint(raw('upload'),false))errors.upload='请填写 HTTP 或 HTTPS 地址，不含对象路径。';
-    if(!endpoint(raw('download'),true))errors.download='请填写 HTTPS 地址，不含对象路径。';
+    if(!endpoint(raw('upload')))errors.upload='请填写 HTTP 或 HTTPS 地址，不含对象路径。';
+    if(!endpoint(raw('download')))errors.download='请填写 HTTP 或 HTTPS 地址，不含对象路径。';
     if(!draft.credentialsSaved&&!raw('access'))errors.access='请填写访问密钥。';
     if((draft.access||'')&&!/^[A-Za-z0-9_.+\-]{3,128}$/.test(draft.access))errors.access='请输入有效的访问密钥，不能包含空格。';
     if(!draft.credentialsSaved&&!draft.secret)errors.secret='请填写秘密密钥。';
@@ -393,13 +392,16 @@ function App(){
   const editField=(name,title,type='text',optional=false)=>{
     const message=fieldErrors[name];
     const credential=name==='secret'||name==='access';
+    const http=/^http:\/\//i.test(edit[name]?.trim()||'');
+    const note=!message&&http&&(name==='upload'?'HTTP 上传不加密，仅在可信网络使用。':name==='download'?'HTTP 下载链接不加密，仅在可信网络使用。':null);
     return <div className="field">
       <label htmlFor={'template-'+name}>{title}</label>
       <div className="field-control">
         <input id={'template-'+name} name={name} type={type} autoComplete="off" spellCheck={false}
           value={edit[name]??''} onChange={changeInput} required={!optional}
-          aria-invalid={message?true:undefined} aria-describedby={message?'issue-'+name:undefined}
+          aria-invalid={message?true:undefined} aria-describedby={message?'issue-'+name:note?'note-'+name:undefined}
           placeholder={credential&&edit.credentialsSaved?'留空保留已有密钥':examples[name]}/>
+        {note&&<small id={'note-'+name}>{note}</small>}
         {message&&<p className="field-issue" id={'issue-'+name}>{message}</p>}
       </div>
     </div>;
@@ -502,10 +504,10 @@ function App(){
        </div>
      </section>
    </div>}
-   {prompt&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)dismissPrompt();}}><div className="modal" ref={modal} role="dialog" aria-modal="true" aria-label={prompt==='http'?'确认 HTTP 上传':'关闭界面时'}>
-      <strong>{prompt==='http'?'这个上传地址使用 HTTP':'关闭界面时'}</strong>
-      <p>{prompt==='http'?'只有在可信且获准的网络中才应继续。':'转入后台会继续当前上传；退出会停止上传。'}</p>
-      <div>{prompt==='http'?<><button autoFocus onClick={dismissPrompt}>取消</button><button className="primary" onClick={()=>{setPrompt('');execute('resolve_http',null,{allow:true});}}>继续上传</button></>:<><button autoFocus onClick={()=>setPrompt('')}>取消</button><button onClick={()=>{setPrompt('');execute('resolve_close',null,{value:'exit'});}}>退出软件</button><button className="primary" onClick={()=>{setPrompt('');execute('resolve_close',null,{value:'background'});}}>转入后台</button></>}</div>
+   {prompt&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)dismissPrompt();}}><div className="modal" ref={modal} role="dialog" aria-modal="true" aria-label="关闭界面时">
+      <strong>关闭界面时</strong>
+      <p>转入后台会继续当前上传；退出会停止上传。</p>
+      <div><button autoFocus onClick={()=>setPrompt('')}>取消</button><button onClick={()=>{setPrompt('');execute('resolve_close',null,{value:'exit'});}}>退出软件</button><button className="primary" onClick={()=>{setPrompt('');execute('resolve_close',null,{value:'background'});}}>转入后台</button></div>
    </div></div>}
   </section>
 }

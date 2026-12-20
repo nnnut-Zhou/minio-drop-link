@@ -15,6 +15,8 @@ mod explorer_ipc;
 mod tray_badge;
 #[cfg(any(windows, test))]
 mod outline;
+#[cfg(windows)]
+mod reveal_source;
 
 #[cfg(not(windows))]
 fn main() {
@@ -55,7 +57,6 @@ type Answer<T>=Result<T,String>;
 struct AppState {
     preferences:Mutex<Answer<settings::Settings>>,
     engine:engine::Engine,
-    pending:Mutex<Option<(Vec<PathBuf>,engine::Profile)>>,
     restore_lock:Mutex<()>,
     runtime:Mutex<Runtime>,
     history:Arc<OnceLock<Answer<history::History>>>,
@@ -94,15 +95,15 @@ fn has_runtime()->bool {
            .split('.').any(|v|v.parse::<u32>().unwrap_or(0)>0)
     })
 }
-// Experimental native compositor comparison. This never turns on material
-// on an installed or portable user session; the Windows QA job measures pixels.
-fn qa_accent_probe(hwnd:HWND, mode:&str)->bool {
+// Experimental native compositor comparison; normal launches stay unchanged.
+// Do not treat an accepted composition request as evidence of real desktop blur.
+fn accent_probe(hwnd:HWND, mode:&str)->bool {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW,GetProcAddress};
     #[repr(C)]
     struct Accent {state:i32,flags:u32,tint:u32,animation:u32}
     #[repr(C)]
     struct Attribute {key:i32,data:*mut std::ffi::c_void,size:usize}
-    let state=match mode {"accent"=>4,"blur"=>3,_=>return false};
+    let state=match mode {"accent"=>4,"blur"=>3,"off"=>0,_=>return false};
     let module_name=w("user32.dll");
     let module=unsafe{GetModuleHandleW(module_name.as_ptr())};
     if module.is_null(){return false;}
@@ -130,18 +131,34 @@ fn glass_effect(window:&WebviewWindow, custom_outline:bool)->bool {
     // showed this DWM material painting grey into its excluded corner pixels.
     // Prefer a correct real outline. Let Acrylic run only with the normal
     // system-geometry fallback until a clipped backdrop is independently proven.
-    let permitted=!custom_outline&&enabled!=0&&contrast_ok&&contrast.dwFlags&HCF_HIGHCONTRASTON==0&&unsafe{GetSystemMetrics(SM_REMOTESESSION)}==0;
+    // Candidate builds only: a one-run explicit flag, never saved or enabled by the installer.
+    let preview=cfg!(feature="experimental-desktop-glass")&&{
+        let mut args=std::env::args_os().skip(1);
+        args.next().is_some_and(|a|a=="--test-window-glass")&&args.next().is_none()
+    };
+    let effects_allowed=enabled!=0&&contrast_ok&&contrast.dwFlags&HCF_HIGHCONTRASTON==0&&
+        unsafe{GetSystemMetrics(SM_REMOTESESSION)}==0;
+    let permitted=!preview&&!custom_outline&&effects_allowed;
     // DWMSBT_TRANSIENTWINDOW ("Desktop Acrylic") is documented from Windows 11 22621.
     let mode=if permitted {3i32}else{1i32};
     unsafe {
         DwmSetWindowAttribute(handle,33,(&radius as *const i32).cast(),4);
         DwmSetWindowAttribute(handle,34,(&no_system_border as *const u32).cast(),4);
         let result=DwmSetWindowAttribute(handle,38,(&mode as *const i32).cast(),4);
+        if preview {
+            // The round region remains in place. Unsupported/remote/accessibility
+            // sessions, or a disabled system transparency preference, stay opaque.
+            if custom_outline&&effects_allowed&&result>=0&&accent_probe(handle,"accent") {
+                return true;
+            }
+            let _=accent_probe(handle,"off");
+            return false;
+        }
         if custom_outline&&enabled!=0&&contrast_ok&&contrast.dwFlags&HCF_HIGHCONTRASTON==0&&
            std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true")&&
            std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()==Ok("1") {
             if let Ok(probe)=std::env::var("MINIODROPLINK_GLASS_PROBE") {
-                return qa_accent_probe(handle,&probe);
+                return probe!="off"&&accent_probe(handle,&probe);
             }
         }
         permitted&&result>=0
@@ -233,17 +250,8 @@ fn explorer_profile(s:&AppState)->Answer<Option<engine::Profile>>{
 }
 fn enqueue_profile(s:&AppState,paths:Vec<PathBuf>,p:engine::Profile)->Answer<&'static str>{
     if paths.is_empty(){return Ok("empty");}
-    let needs_http=p.upload.get(..7).is_some_and(|x|x.eq_ignore_ascii_case("http://"));
-    // Other entry points may not leapfrog a displayed transport confirmation.
-    {
-        let mut pending=s.pending.lock().map_err(|_|"上传暂不可用")?;
-        if pending.is_some(){return Err("请先处理当前 HTTP 上传提示。".into());}
-        if needs_http {
-            *pending=Some((paths,p));
-            return Ok("confirm_http");
-        }
-    }
-    s.engine.enqueue(paths,p,false)?;
+    // Follow the explicitly configured transport; never retry over a different scheme.
+    s.engine.enqueue(paths,p)?;
     Ok("queued")
 }
 fn enqueue(s:&AppState,paths:Vec<PathBuf>)->Answer<&'static str>{
@@ -284,7 +292,7 @@ fn explorer_worker(app:AppHandle,listener:Option<explorer_ipc::Listener>,initial
             // Snapshot the *explicit* default before showing the UI. A later
             // change in either selector cannot redirect this accepted batch.
             let selected=explorer_profile(&s);
-            // A valid HTTPS upload can run quietly in the existing tray app.
+            // An explicitly configured upload can run quietly in the existing tray app.
             // Restore only when the user actually needs to resolve something.
             match selected {
                 Ok(Some(p)) if waiting_count.saturating_add(files.len())<=WAIT_LIMIT=>{
@@ -300,8 +308,7 @@ fn explorer_worker(app:AppHandle,listener:Option<explorer_ipc::Listener>,initial
                 Err(e)=>{restore(&app);explorer_notice(&app,&s,"setup",Some(e));},
             }
         }
-        if waiting.is_empty() || s.engine.is_running() ||
-            !s.pending.lock().is_ok_and(|p|p.is_none()){continue;}
+        if waiting.is_empty() || s.engine.is_running(){continue;}
         let Some((files,p))=waiting.pop_front() else{continue;};
         if let Err(e)=explorer_ipc::validate_files(&files){
             waiting_count=waiting_count.saturating_sub(files.len());
@@ -310,9 +317,8 @@ fn explorer_worker(app:AppHandle,listener:Option<explorer_ipc::Listener>,initial
             continue;
         }
         match enqueue_profile(&s,files.clone(),p.clone()){
-            Ok("confirm_http")=>{restore(&app);explorer_notice(&app,&s,"confirmHttp",None);},
             Ok(_)=>{},
-            Err(ref e) if e=="当前批次仍在运行。"||e=="请先处理当前 HTTP 上传提示。"=>{waiting.push_front((files,p));continue;},
+            Err(ref e) if e=="当前批次仍在运行。"=>{waiting.push_front((files,p));continue;},
             Err(e)=>{restore(&app);explorer_notice(&app,&s,"error",Some(e));},
         }
         waiting_count=waiting_count.saturating_sub(files.len());
@@ -328,11 +334,6 @@ fn explorer_worker(app:AppHandle,listener:Option<explorer_ipc::Listener>,initial
     tauri::async_runtime::spawn_blocking(move||{let s=app.state::<AppState>();enqueue(&s,paths)})
         .await.map_err(|_|"无法读取入队文件".to_owned())?
 }
-#[tauri::command] fn resolve_http(s:State<'_,AppState>,allow:bool)->Answer<()>{
-    let files=s.pending.lock().map_err(|_|"上传暂不可用")?.take();
-    if let (true,Some((files,p)))=(allow,files){s.engine.enqueue(files,p,true)?;}
-    Ok(())
-}
 #[tauri::command] fn queue_state(s:State<'_,AppState>)->engine::Snapshot{s.engine.snapshot()}
 #[tauri::command] fn stop_queue(s:State<'_,AppState>){s.engine.stop();}
 fn unix(t:SystemTime)->Option<i64>{
@@ -347,7 +348,7 @@ fn archive_link(h:&history::History,complete:engine::CompletedLink)->Answer<()>{
     let time=unix_now()?;
     let expiry=unix(complete.expires_at);
     h.record_success(history::CompletedLink{
-        id:complete.id,file_name:complete.filename,
+        id:complete.id,file_name:complete.filename,source_path:Some(complete.source_path),
         template_name:complete.template_name.unwrap_or_else(||"未命名模板".into()),
         url:complete.signed_url,completed_at:time,expires_at:expiry,
         target:history::Target{upload:Some(complete.upload),download:complete.download,bucket:complete.bucket,
@@ -368,6 +369,19 @@ fn archive_link(h:&history::History,complete:engine::CompletedLink)->Answer<()>{
     tauri::async_runtime::spawn_blocking(move|| {
         copy(history_in(app.state::<AppState>().inner())?.copyable_url(&id,unix_now()?)?)
     }).await.map_err(|_|"无法复制历史链接".to_owned())?
+}
+#[tauri::command] async fn history_source(app:AppHandle,id:String)->Answer<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move|| {
+        history_in(app.state::<AppState>().inner())?.source_path(&id)
+            .map(|path|path.and_then(|p|p.into_os_string().into_string().ok()))
+    }).await.map_err(|_|"无法读取源文件位置".to_owned())?
+}
+#[tauri::command] async fn history_reveal_source(app:AppHandle,id:String)->Answer<()> {
+    tauri::async_runtime::spawn_blocking(move|| {
+        let path=history_in(app.state::<AppState>().inner())?.source_path(&id)?
+            .ok_or_else(||"这条旧记录没有保存源文件位置。".to_owned())?;
+        super::reveal_source::open(path)
+    }).await.map_err(|_|"无法在文件资源管理器中定位".to_owned())?
 }
 #[tauri::command] async fn history_check(app:AppHandle,id:String)->Answer<link_health::LinkCheck>{
     tauri::async_runtime::spawn_blocking(move|| {
@@ -574,7 +588,7 @@ pub fn run(){
     let explorer_listener=explorer_ipc::start().ok();
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_explorer_default,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,copy_contact_email,open_project,open_updates,pick_files,resolve_http,queue_state,stop_queue,history_recent,history_list,history_copy,history_check,check_link,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
+        .invoke_handler(tauri::generate_handler![bootstrap,save_template,select_template,set_explorer_default,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,copy_contact_email,open_project,open_updates,pick_files,queue_state,stop_queue,history_recent,history_list,history_copy,history_source,history_reveal_source,history_check,check_link,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
         .setup(move |app|{
             let exe=std::env::current_exe()?;
             let sidecar=exe.with_file_name("mc.exe");
@@ -594,7 +608,7 @@ pub fn run(){
                     saved
                 });
             engine.sweep_stale_sessions();
-            app.manage(AppState{preferences:Mutex::new(settings::Settings::load()),engine,pending:Mutex::new(None),
+            app.manage(AppState{preferences:Mutex::new(settings::Settings::load()),engine,
                 restore_lock:Mutex::new(()),runtime:Mutex::new(Runtime{glass:false,dimensions:(false,165)}),
                 history,history_root:state_path,explorer_notices:Mutex::new(VecDeque::new()),explorer_waiting:AtomicUsize::new(0)});
             let handle=app.handle();

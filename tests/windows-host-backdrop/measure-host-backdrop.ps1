@@ -1,6 +1,6 @@
 # Windows PowerShell 5.1. Scoped compositor observation of only the two owned fixture windows.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$OutputDirectory,[switch]$Redirection)
+param([Parameter(Mandatory)][string]$OutputDirectory,[switch]$Redirection,[switch]$RetainExecutable)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $PSVersionTable.PSEdition -ne 'Desktop') { throw 'Use only Windows PowerShell on a disposable hosted Windows GitHub runner.' }
@@ -22,6 +22,12 @@ $cmdPath=Join-Path $build 'build-probe.cmd'
 Push-Location -LiteralPath $build
 try { & $env:ComSpec /d /c build-probe.cmd; if($LASTEXITCODE -ne 0){ throw "SDK/MSVC native compile failed ($LASTEXITCODE)." } }
 finally { Pop-Location }
+if ($RetainExecutable) {
+    $probe = Join-Path $out 'host-backdrop.exe'
+    Copy-Item -LiteralPath (Join-Path $build 'host-backdrop.exe') -Destination $probe
+    $hash = (Get-FileHash -LiteralPath $probe -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  host-backdrop.exe" | Set-Content -LiteralPath ($probe+'.sha256') -Encoding Ascii
+}
 Add-Type -ReferencedAssemblies @('System.dll','System.Drawing.dll') -TypeDefinition @'
 using System;
 using System.Drawing;

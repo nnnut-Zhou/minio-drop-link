@@ -1,0 +1,5 @@
+.history-source{min-width:0;width:100%}
+.history-source>summary{width:fit-content;max-width:100%;cursor:pointer}
+.history-source-content{display:grid;gap:6px;margin-block:4px 2px;min-width:0}
+.history-source-path{overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
+.history-source-content>button{justify-self:start;color:inherit;font:inherit}

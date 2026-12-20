@@ -77,17 +77,22 @@ class Fixture(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.records = []
         self.record_lock = threading.Lock()
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls.minimum_version = ssl.TLSVersion.TLSv1_2
-        tls.load_cert_chain(work / "leaf.pem", work / "leaf.key")
-        # Wrap accepted connections in their worker and bound handshake time.
-        self.tls = tls
+        self.tls = None
+        if work is not None:
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.minimum_version = ssl.TLSVersion.TLSv1_2
+            tls.load_cert_chain(work / "leaf.pem", work / "leaf.key")
+            # Wrap accepted connections in their worker and bound handshake time.
+            self.tls = tls
 
     def finish_request(self, request, client_address):
         try:
             request.settimeout(4)
-            with self.tls.wrap_socket(request, server_side=True) as secured:
-                self.RequestHandlerClass(secured, client_address, self)
+            if self.tls is None:
+                super().finish_request(request, client_address)
+            else:
+                with self.tls.wrap_socket(request, server_side=True) as secured:
+                    self.RequestHandlerClass(secured, client_address, self)
         except (OSError, ssl.SSLError):
             pass
 
@@ -154,6 +159,26 @@ def main():
     offline_env = {**os.environ, "CARGO_NET_OFFLINE": "true"}
     subprocess.run(cargo[:cargo.index("link_health::tests::windows_winhttp_loopback")]
                    + ["--no-run"], cwd=repo, env=offline_env, check=True, timeout=240)
+    expected = [(PARTIAL, ("bytes=0-0",), False), (REDIRECT, ("bytes=0-0",), False)]
+
+    def check(phase, origin):
+        completed = subprocess.run(cargo, cwd=repo, check=True, timeout=45, env={
+            **offline_env, "MDL_LINK_HEALTH_TEST_PHASE": phase, "MDL_LINK_HEALTH_TEST_ORIGIN": origin,
+        }, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if b"1 passed; 0 failed" not in completed.stdout:
+            raise RuntimeError(f"Expected the exact Rust test to run ({phase}).")
+
+    with Fixture(None) as fixture:
+        server = threading.Thread(target=fixture.serve_forever, daemon=True)
+        server.start()
+        try:
+            check("plain-http", f"http://127.0.0.1:{fixture.server_port}")
+            if fixture.requests() != expected:
+                raise RuntimeError("Plain HTTP did not preserve the exact range, omit private headers or block redirects.")
+        finally:
+            fixture.shutdown()
+            server.join(5)
+
     with tempfile.TemporaryDirectory(prefix="mdl-winhttp-") as tmp:
         work = Path(tmp)
         ca, fingerprint = certificates(work, openssl)
@@ -161,16 +186,8 @@ def main():
             server = threading.Thread(target=fixture.serve_forever, daemon=True)
             server.start()
             origin = f"https://127.0.0.1:{fixture.server_port}"
-            env = {**offline_env, "MDL_LINK_HEALTH_TEST_ORIGIN": origin}
             try:
-                def check(phase):
-                    completed = subprocess.run(cargo, cwd=repo, check=True, timeout=45,
-                                               env={**env, "MDL_LINK_HEALTH_TEST_PHASE": phase},
-                                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                    if b"1 passed; 0 failed" not in completed.stdout:
-                        raise RuntimeError(f"Expected the exact Rust test to run ({phase}).")
-
-                check("untrusted")
+                check("untrusted", origin)
                 if fixture.requests():
                     raise RuntimeError("An untrusted fixture received an HTTP request.")
                 if not args.check_untrusted_only:
@@ -178,8 +195,7 @@ def main():
                     # CI default verifies rejection without touching trust stores.
                     try:
                         run_quiet([str(certutil), "-f", "-user", "-addstore", "Root", str(ca)])
-                        check("trusted")
-                        expected = [(PARTIAL, ("bytes=0-0",), False), (REDIRECT, ("bytes=0-0",), False)]
+                        check("trusted", origin)
                         if fixture.requests() != expected:
                             raise RuntimeError("Unexpected raw request, range, private header, or redirect follow.")
                     finally:
@@ -187,8 +203,9 @@ def main():
             finally:
                 fixture.shutdown()
                 server.join(5)
+    print("PASS: explicitly configured plain HTTP kept the exact GET/range and did not follow the redirect.")
     if args.check_untrusted_only:
-        print("PASS: Windows WinHTTP refused a locally untrusted HTTPS certificate; zero HTTP requests and no trust-store changes.")
+        print("PASS: Windows WinHTTP refused a locally untrusted HTTPS certificate; zero requests to the HTTPS fixture and no trust-store changes.")
     else:
         print("PASS: WinHTTP refused untrusted TLS, preserved the exact HTTPS byte range and did not follow the 302.")
 

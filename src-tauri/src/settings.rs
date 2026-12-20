@@ -105,22 +105,23 @@ impl Profile {
     }
 }
 
-fn endpoint(input: &str, https_only: bool) -> Result<String, String> {
+fn endpoint(input: &str, download: bool) -> Result<String, String> {
     let bad = || {
-        if https_only {
-            "下载链接地址须为 HTTPS S3 入口，只填协议、域名和可选端口。".to_owned()
+        if download {
+            "下载链接地址须为 HTTP(S) S3 入口，只填协议、域名和可选端口。".to_owned()
         } else {
             "上传地址须为 HTTP(S) S3 入口，只填协议、域名和可选端口。".to_owned()
         }
     };
     let raw = input.trim();
     let (_, tail) = raw.split_once("://").ok_or_else(bad)?;
-    // Reject user info and backslashes even where a generic URL parser normalizes them away.
-    if tail.contains('@') || raw.contains('\\') {
+    // Reject user info, non-root paths and backslashes before URL normalization.
+    let authority = tail.strip_suffix('/').unwrap_or(tail);
+    if authority.contains(['/', '@', '?', '#']) || raw.contains('\\') || raw.chars().any(char::is_control) {
         return Err(bad());
     }
     let url = Url::parse(raw).map_err(|_| bad())?;
-    if !(url.scheme() == "https" || (!https_only && url.scheme() == "http"))
+    if !matches!(url.scheme(), "http" | "https")
         || url.host().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -854,6 +855,21 @@ mod tests {
     fn existing_fixture() -> Zeroizing<Vec<u8>> {
         // Synthetic v0.4.0 .NET serializer wire fixture: PascalCase fields, numeric enums, current-user DPAPI.
         Zeroizing::new(br#"{"Version":1,"SelectedTemplate":"UPGRADE","CloseBehavior":2,"Theme":2,"Templates":[{"Name":"upgrade","Profile":{"Upload":"http://127.0.0.1:9000","Download":"https://download.example.invalid","Access":"sample","Secret":"fixture-value","Bucket":"sample-bucket","Prefix":null}}]}"#.to_vec())
+    }
+    #[test]
+    fn explicit_http_download_profile_survives_dpapi_without_changing_origin() {
+        let mut wire:serde_json::Value=serde_json::from_slice(&existing_fixture()).unwrap();
+        wire["Templates"][0]["Profile"]["Download"]=serde_json::json!("http://download.example.invalid:9080/");
+        let clear=Zeroizing::new(serde_json::to_vec(&wire).unwrap());
+        let sealed=dpapi(&clear,true).unwrap();
+        let settings=Settings::decode(&sealed).unwrap();
+        assert_eq!(settings.active_profile().unwrap().download,"http://download.example.invalid:9080");
+        assert_eq!(settings.active_profile().unwrap().upload,"http://127.0.0.1:9000");
+        assert_eq!(endpoint("https://download.example.invalid/",true).unwrap(),"https://download.example.invalid");
+        for bad in ["ftp://download.example.invalid","http://someone@download.example.invalid",
+            "http://download.example.invalid/sub/..","http://download.example.invalid/?q=1"] {
+            assert!(endpoint(bad,true).is_err());
+        }
     }
     #[test]
     fn current_user_dpapi_roundtrip_and_public_view_are_compatible() {

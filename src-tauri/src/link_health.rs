@@ -21,8 +21,8 @@ pub enum LinkInputError {
 impl fmt::Display for LinkInputError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::InvalidUrl => "请输入完整且规范的 HTTPS 下载链接。",
-            Self::EndpointMismatch => "链接的下载域名或端口与所选模板不匹配。",
+            Self::InvalidUrl => "请输入完整且规范的 HTTP 或 HTTPS 下载链接。",
+            Self::EndpointMismatch => "链接的协议、下载域名或端口与所选模板不匹配。",
             Self::ObjectMismatch => "链接不在所选模板的 Bucket、前缀或指定对象范围内。",
             Self::InvalidSignatureFields => "链接缺少有效的 S3 签名时间或其他必需签名字段。",
             Self::ClockUnavailable => "系统时间不可用，无法判断链接有效期。",
@@ -76,6 +76,7 @@ pub struct LinkCheck {
 
 // Deliberately no Debug impl: request_target still contains the signed query.
 struct Prepared<'a> {
+    secure: bool,
     host: String,
     port: u16,
     request_target: &'a str,
@@ -163,20 +164,24 @@ fn classify_http(code: u16, valid_range:bool) -> ProbeStatus {
     }
 }
 
-fn plain_https(s: &str) -> Option<(&str, &str)> {
+fn plain_http_url(s: &str) -> Option<(bool, &str, &str)> {
     if s.len() > MAX_URL
         || !s.bytes().all(|b| (0x21..=0x7e).contains(&b))
         || s.contains(['\\', '#'])
     {
         return None;
     }
-    let tail = s.strip_prefix("https://")?;
+    let (secure, tail) = if let Some(tail) = s.strip_prefix("https://") {
+        (true, tail)
+    } else {
+        (false, s.strip_prefix("http://")?)
+    };
     let boundary = tail.find(['/', '?']).unwrap_or(tail.len());
     let (authority, target) = tail.split_at(boundary);
     if authority.is_empty() || authority.contains(['@', '%']) {
         return None;
     }
-    Some((authority, target))
+    Some((secure, authority, target))
 }
 
 fn prepare<'a>(
@@ -187,12 +192,18 @@ fn prepare<'a>(
     expected_key: Option<&str>,
 ) -> Result<Prepared<'a>, LinkInputError> {
     use LinkInputError::*;
-    let (_, configured_target) = plain_https(endpoint).ok_or(EndpointMismatch)?;
+    let (configured_secure, configured_authority, configured_target) = plain_http_url(endpoint).ok_or(EndpointMismatch)?;
     if !matches!(configured_target, "" | "/") {
         return Err(EndpointMismatch);
     }
     let configured = Url::parse(endpoint).map_err(|_| EndpointMismatch)?;
-    let (_, request_target) = plain_https(raw).ok_or(InvalidUrl)?;
+    let (secure, authority, request_target) = plain_http_url(raw).ok_or(InvalidUrl)?;
+    // The template selects the protocol; never infer it from reachability or
+    // rewrite a presigned target. Compare the written authority as well as the
+    // parsed origin so extra/changed ports cannot be normalized into a match.
+    if secure != configured_secure || !configured_authority.eq_ignore_ascii_case(authority) {
+        return Err(EndpointMismatch);
+    }
     let (raw_path, raw_query) = request_target.split_once('?').ok_or(InvalidSignatureFields)?;
     let standalone = Url::parse(raw).map_err(|_| InvalidUrl)?;
     let host = standalone.host_str().ok_or(InvalidUrl)?;
@@ -277,6 +288,7 @@ fn prepare<'a>(
         .ok_or(InvalidSignatureFields)?;
     let expiry = signed_at.checked_add(seconds).ok_or(InvalidSignatureFields)?;
     Ok(Prepared {
+        secure,
         host: host.to_owned(),
         port,
         request_target,
@@ -390,6 +402,8 @@ fn send_probe(p: &Prepared<'_>) -> Option<(u16,bool)> {
     let get = wide("GET");
     let request_target = wide(p.request_target);
     let range = wide("Range: bytes=0-0\r\n");
+    let flags = WINHTTP_FLAG_ESCAPE_DISABLE | WINHTTP_FLAG_ESCAPE_DISABLE_QUERY
+        | if p.secure { WINHTTP_FLAG_SECURE } else { 0 };
     // Do not inherit system proxies, auto credentials, a referrer or cookies.
     // Only this saved template endpoint receives the original escaped URL.
     unsafe {
@@ -402,7 +416,7 @@ fn send_probe(p: &Prepared<'_>) -> Option<(u16,bool)> {
         let connection = Handle::new(WinHttpConnect(session.0, host.as_ptr(), p.port, 0))?;
         let request = Handle::new(WinHttpOpenRequest(
             connection.0, get.as_ptr(), request_target.as_ptr(), null(), null(), null(),
-            WINHTTP_FLAG_SECURE | WINHTTP_FLAG_ESCAPE_DISABLE | WINHTTP_FLAG_ESCAPE_DISABLE_QUERY,
+            flags,
         ))?;
         let disabled = WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES
             | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_KEEP_ALIVE;
@@ -439,7 +453,7 @@ fn send_probe(p: &Prepared<'_>) -> Option<(u16,bool)> {
 
 #[cfg(not(windows))]
 fn send_probe(p: &Prepared<'_>) -> Option<(u16,bool)> {
-    let _ = (&p.host, p.port, p.request_target);
+    let _ = (p.secure, &p.host, p.port, p.request_target);
     None
 }
 
@@ -459,13 +473,18 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[ignore = "disposable Windows runner HTTPS and certificate trust fixture"]
+    #[ignore = "disposable Windows runner HTTP/HTTPS and certificate trust fixture"]
     fn windows_winhttp_loopback() {
         assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(),Ok("true"));
         assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(),Ok("github-hosted"));
         let origin=std::env::var("MDL_LINK_HEALTH_TEST_ORIGIN").unwrap();
-        assert!(origin.strip_prefix("https://127.0.0.1:").and_then(|p|p.parse::<u16>().ok()).is_some_and(|p|p>1024));
         let phase=std::env::var("MDL_LINK_HEALTH_TEST_PHASE").unwrap();
+        let origin_prefix = match phase.as_str() {
+            "plain-http" => "http://127.0.0.1:",
+            "trusted" | "untrusted" => "https://127.0.0.1:",
+            _ => panic!("Unexpected fixture phase"),
+        };
+        assert!(origin.strip_prefix(origin_prefix).and_then(|p|p.parse::<u16>().ok()).is_some_and(|p|p>1024));
         let at=parse_utc("20261219T040511Z").unwrap();
         let check_fixture=|path:&str| {
             let raw=link(path,"20261219T040510Z","3600").replacen(WEB,&origin,1);
@@ -475,7 +494,6 @@ mod tests {
         if phase=="untrusted" {
             assert_eq!((initial.status,initial.http_status),(ProbeStatus::Unavailable,None));
         } else {
-            assert_eq!(phase,"trusted");
             assert_eq!((initial.status,initial.http_status),(ProbeStatus::PartialContent,Some(206)));
             let redirect=check_fixture("surveys/redirect.mp4");
             assert_eq!((redirect.status,redirect.http_status),(ProbeStatus::RedirectNotFollowed,Some(302)));
@@ -552,6 +570,44 @@ mod tests {
         }
         assert!(prepare(&good, WEB, BUCKET, "surveys", Some("surveys/another.mp4")).is_err());
         assert!(prepare(&good, WEB, BUCKET, "surveys/child", None).is_err());
+    }
+
+    #[test]
+    fn http_is_only_allowed_for_the_matching_http_authority_and_object() {
+        let raw = link("surveys/target.mp4", "20261219T040510Z", "3600");
+        let origin = WEB.replacen("https://", "http://", 1);
+        let raw_http = raw.replacen(WEB, &origin, 1);
+        let object = Some("surveys/target.mp4");
+        let now = parse_utc("20261219T040510Z").unwrap();
+        let offline = check_at(&raw_http, &origin, BUCKET, "surveys", object, false, now, |_| panic!("must not probe")).unwrap();
+        assert_eq!(offline.probe.status, ProbeStatus::NotRequested);
+        let online = check_at(&raw_http, &origin, BUCKET, "surveys", object, true, now, |p| {
+            assert!(!p.secure);
+            assert_eq!(p.request_target, &raw_http[origin.len()..]);
+            Some((206, true))
+        }).unwrap();
+        assert_eq!(online.probe.status, ProbeStatus::PartialContent);
+        for (input, endpoint) in [
+            (raw_http.as_str(), WEB),
+            (raw.as_str(), origin.as_str()),
+            (raw_http.as_str(), "http://downloads.example.invalid:80"),
+        ] {
+            assert!(matches!(
+                check_at(input, endpoint, BUCKET, "surveys", object, true, now, |_| panic!("must not probe")),
+                Err(LinkInputError::EndpointMismatch)
+            ));
+        }
+        let default_port = "http://downloads.example.invalid";
+        assert!(matches!(
+            prepare(&raw_http.replacen(&origin, "http://downloads.example.invalid:80", 1),
+                default_port, BUCKET, "surveys", object),
+            Err(LinkInputError::EndpointMismatch)
+        ));
+        assert!(matches!(
+            prepare(&raw_http, &origin, BUCKET, "surveys", Some("surveys/other.mp4")),
+            Err(LinkInputError::ObjectMismatch)
+        ));
+        assert!(prepare(&raw, WEB, BUCKET, "surveys", object).unwrap().secure);
     }
 
     #[test]
