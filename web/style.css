@@ -523,9 +523,11 @@ button.tool.close { --hover-halo: var(--danger); }
 .drop-zone .drop{display:grid;place-items:center}
 .choice.template-quick{position:absolute;z-index:1;inset-block-start:5px;inset-inline-start:5px;width:28px;height:28px;min-height:28px;justify-content:center;padding:0;background:var(--surface)}
 .choice.template-quick svg,.choice.template-quick[aria-expanded="true"] svg{transform:none}
-.popup{--menu-inset:4px}
+/* Match the rounded trigger by giving the larger panel a visibly softer
+   outside profile and keeping the selection inset on the same curve family. */
+.popup{--menu-inset:5px;--menu-radius:18px;border-radius:var(--menu-radius)}
 .popup-items{padding:var(--menu-inset)}
-.popup-option{border-radius:max(3px,calc(var(--control-radius) - var(--menu-inset) - 1px));corner-shape:squircle}
+.popup-option{border-radius:max(4px,calc(var(--menu-radius) - var(--menu-inset) - 1px));corner-shape:squircle}
 .titlebar strong{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .history-row .history-details{min-width:0}
 .history-list.recent .history-details>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
