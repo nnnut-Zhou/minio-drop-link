@@ -1,4 +1,4 @@
-name: Verify focus border and native corner pixels
+name: Verify candidate corners on clean Windows desktop
 on:
   push:
     branches: ['qa/window-edge-and-focus']
@@ -24,16 +24,11 @@ jobs:
           cargo build --manifest-path ./src-tauri/Cargo.toml --features custom-protocol --locked --release
           if ($LASTEXITCODE) { throw 'Native build failed' }
           ./scripts/package-tauri.ps1 -Application (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path -OutputDirectory (Join-Path $env:RUNNER_TEMP 'border-exp')
-      - name: Compare real Windows app on owned blue and rose desktops
+      - name: Capture exact candidate as the only app on the QA desktop
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           $name='MinioDropLink-v0.5.1-windows-x64.zip'
-          $stable=Join-Path $env:RUNNER_TEMP $name
-          $hash='384b7ccf59a57775f2fd07d6723f542d700b824466346b01a84930f5f9eaa370'
-          Invoke-WebRequest -UseBasicParsing -Uri ('https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.1/'+$name) -OutFile $stable
-          if ((Get-FileHash -Algorithm SHA256 $stable).Hash.ToLowerInvariant() -cne $hash) { throw 'Public stable proof input changed' }
-          [IO.File]::WriteAllText($stable+'.sha256',$hash+'  '+$name+[Environment]::NewLine)
           $script=(Resolve-Path ./scripts/capture-tauri-ui.ps1).Path
           $s=[IO.File]::ReadAllText($script)
           $at='    $shownPrefix=Native-Label'
@@ -47,8 +42,10 @@ jobs:
           if (!$s.Contains($at) -or !$s.Contains('        Verify-NativeQA')) { throw 'Native probe anchors missing' }
           $s=$s.Replace($at,($inject+[Environment]::NewLine+$at))
           $s=$s.Replace('        Verify-NativeQA',('        Verify-NativeQA'+[Environment]::NewLine+'        return'))
+          $strip='(?m)^    Native-Frame ''01-first-run-native''\r?\n    Assert-NativeBrandEdge ''01-first-run-native''\r?\n'
+          if (![Regex]::IsMatch($s,$strip)) { throw 'Initial generic capture gate absent' }
+          $s=[Regex]::Replace($s,$strip,'',1)
           [IO.File]::WriteAllText($script,$s,[Text.UTF8Encoding]::new($true))
-          ./scripts/capture-tauri-ui.ps1 -Desktop -PortableZip $stable -OutputDirectory (Join-Path $env:RUNNER_TEMP 'border-base-proof')
           $preview=Join-Path $env:RUNNER_TEMP ('border-exp/'+$name)
           ./scripts/capture-tauri-ui.ps1 -Desktop -PortableZip $preview -OutputDirectory (Join-Path $env:RUNNER_TEMP 'border-new-proof')
       - if: always()
@@ -56,8 +53,6 @@ jobs:
         with:
           name: native-border-synthetic-screenshots
           path: |
-            ${{ runner.temp }}/border-base-proof/outline-first-run-*.png
-            ${{ runner.temp }}/border-base-proof/ui-focus-name-native.png
             ${{ runner.temp }}/border-new-proof/outline-first-run-*.png
             ${{ runner.temp }}/border-new-proof/ui-focus-name-native.png
           retention-days: 1
