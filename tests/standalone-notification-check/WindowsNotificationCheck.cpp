@@ -10,7 +10,6 @@
 #include <propsys.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
-#include <winrt/Windows.Data.Xml.Dom.h>
 #include <winrt/Windows.UI.Notifications.h>
 #include <chrono>
 #include <cstring>
@@ -215,74 +214,16 @@ const char* setting_name(NotificationSetting v) {
     }
 }
 
-void report_history(const winrt::hstring& tag, const winrt::hstring& group) {
-    // Search only this AUMID and compare unique test tag/group; never fetch XML/body.
-    const ULONGLONG start = GetTickCount64();
-    try {
-        const auto history = ToastNotificationManager::History();
-        do {
-            for (const auto& item : history.GetHistory(kAppId)) {
-                if (item.Group() == group && item.Tag() == tag) {
-                    hrline("history_hr", S_OK);
-                    line("diagnostic_in_history", "yes");
-                    return;
-                }
-            }
-            Sleep(200);
-        } while (GetTickCount64() - start < 3000);
-        hrline("history_hr", S_OK);
-        line("diagnostic_in_history", "not-observed");
-    } catch (const winrt::hresult_error& e) {
-        hrline("history_hr", e.code());
-        line("diagnostic_in_history", "unavailable");
-    }
-}
-
-int show_test(const ToastNotifier& notifier) {
-    GUID guid{};
-    const HRESULT guid_hr = CoCreateGuid(&guid);
-    if (FAILED(guid_hr)) {
-        hrline("diagnostic_tag_hr", guid_hr);
-        line("show", "not-submitted");
-        return 4;
-    }
-    wchar_t chars[20]{};
-    swprintf_s(chars, _countof(chars), L"%08lX%04X%04X", guid.Data1, static_cast<unsigned>(guid.Data2), static_cast<unsigned>(guid.Data3));
-    const winrt::hstring tag(chars), group(L"MDLProbe");
-    const char* stage = "toast_create_hr";
-    try {
-        winrt::Windows::Data::Xml::Dom::XmlDocument doc;
-        doc.LoadXml(L"<toast><visual><binding template=\"ToastGeneric\"><text>MinioDropLink &#x901A;&#x77E5;&#x6D4B;&#x8BD5;</text><text>1 &#x6761;&#x8BCA;&#x65AD;&#x901A;&#x77E5;</text></binding></visual></toast>");
-        const ToastNotification toast(doc);
-        toast.Tag(tag);
-        toast.Group(group);
-        // Limit this diagnostic's lifetime. Never clear existing app notifications.
-        const auto expires = winrt::box_value(winrt::clock::now() + std::chrono::minutes(2))
-            .as<winrt::Windows::Foundation::IReference<winrt::Windows::Foundation::DateTime>>();
-        toast.ExpirationTime(expires);
-        hrline(stage, S_OK);
-        stage = "show_hr";
-        notifier.Show(toast);
-        hrline(stage, S_OK);
-        line("show", "submitted-not-proof-of-banner");
-    } catch (const winrt::hresult_error& e) {
-        hrline(stage, e.code());
-        line("show", "failed");
-        return 4;
-    }
-    report_history(tag, group);
-    return 0;
-}
 } // namespace
 
 static int run_probe(int argc, wchar_t* argv[]) try {
-    const bool show = argc == 2 && std::wcscmp(argv[1], L"--show") == 0;
-    if (argc != 1 && !show) {
-        std::puts("usage=MinioDropLink-NotificationCheck.exe [--show]");
+    (void)argv;
+    if (argc != 1) {
+        std::puts("usage=MinioDropLink-NotificationCheck.exe");
         return 2;
     }
     line("probe", "standalone-not-the-running-app");
-    line("mode", show ? "explicit-one-toast" : "read-only");
+    line("mode", "read-only");
     report_os();
     const bool installed = report_install();
     report_app_class();
@@ -294,8 +235,7 @@ static int run_probe(int argc, wchar_t* argv[]) try {
     hrline("ro_initialize_hr", initialized);
     if (FAILED(initialized)) {
         line("notifier", "not-checked");
-        if (show) line("show", "not-submitted");
-        return show ? 4 : 0;
+        return 0;
     }
     struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
     const bool shortcut = report_shortcut();
@@ -307,8 +247,7 @@ static int run_probe(int argc, wchar_t* argv[]) try {
         hrline("notifier_hr", e.code());
     }
     if (!notifier) {
-        if (show) line("show", "not-submitted");
-        return show ? 4 : 0;
+        return 0;
     }
     NotificationSetting setting{};
     try {
@@ -318,13 +257,11 @@ static int run_probe(int argc, wchar_t* argv[]) try {
         std::printf("setting_raw=%d\n", static_cast<int>(setting));
     } catch (const winrt::hresult_error& e) {
         hrline("setting_hr", e.code());
-        if (show) line("show", "not-submitted");
-        return show ? 4 : 0;
+        return 0;
     }
-    if (!show) return 0;
-    if (setting != NotificationSetting::Enabled) { line("show", "blocked-by-notification-setting"); return 3; }
-    if (!installed || !shortcut) { line("show", "blocked-by-install-or-shortcut-check"); return 3; }
-    return show_test(notifier);
+    (void)installed;
+    (void)shortcut;
+    return 0;
 } catch (...) {
     line("probe_error", "unexpected-error");
     return 4;
