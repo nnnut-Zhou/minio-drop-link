@@ -1754,6 +1754,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "url",
  "uuid",
+ "windows",
  "windows-sys 0.59.0",
  "zeroize",
 ]

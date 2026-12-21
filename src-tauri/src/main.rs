@@ -13,6 +13,8 @@ mod history;
 mod explorer_ipc;
 #[cfg(windows)]
 mod tray_badge;
+#[cfg(windows)]
+mod desktop_notification;
 #[cfg(any(windows, test))]
 mod outline;
 #[cfg(windows)]
@@ -208,7 +210,7 @@ mod window_geometry {
 
 #[cfg(windows)]
 mod app {
-use super::{engine,explorer_ipc,history,link_health,settings,tray_badge};
+use super::{desktop_notification,engine,explorer_ipc,history,link_health,settings,tray_badge};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc,Mutex,OnceLock};
@@ -811,6 +813,7 @@ fn restore(app:&AppHandle){
     }
 }
 fn quit(app:&AppHandle){
+    desktop_notification::begin_exit();
     if let Some(s)=app.try_state::<AppState>(){s.engine.stop();}
     app.exit(0);
 }
@@ -897,6 +900,12 @@ fn upgrade_test()->bool{
             p.bucket==["first-probe","second-probe"][i]&&p.prefix==["probe-one","probe-two"][i]))
 }
 pub fn run(){
+    // Explicitly requested, synthetic one-shot; never run as a startup action.
+    if std::env::args_os().len()==2 && std::env::args_os().nth(1).is_some_and(|arg|arg=="--test-notification") {
+        let result=if settings::is_installed() { desktop_notification::test_installed() } else { "请从新版安装目录运行通知测试。便携版不注册系统通知。".into() };
+        let _=native_message("MinioDropLink 通知测试",&result,MB_OK);
+        return;
+    }
     // Automated same-user upgrade compatibility: no UI, no user data or values written to stdout.
     if std::env::args().any(|arg|arg=="--upgrade-self-test") {
         let allowed=std::env::var("MINIODROPLINK_UPGRADE_QA").as_deref()==Ok("1")&&std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true");
@@ -929,6 +938,9 @@ pub fn run(){
         if native_message("MinioDropLink","缺少 Microsoft Edge WebView2 Runtime。可在微软网页下载 x64 Evergreen 独立安装程序，装好后再打开。现在打开微软下载页吗？",MB_YESNO|MB_ICONWARNING)==IDYES{let _=open(RUNTIME_HELP);}
         return;
     }
+    if settings::is_installed() {
+        desktop_notification::register_process_identity();
+    }
     let explorer_listener=explorer_ipc::start().ok();
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -951,6 +963,9 @@ pub fn run(){
                     }
                     saved
                 });
+            let engine=if settings::is_installed() {
+                engine.with_queue_finished_hook(desktop_notification::send)
+            }else{engine};
             engine.sweep_stale_sessions();
             app.manage(AppState{preferences:Mutex::new(settings::Settings::load()),engine,
                 restore_lock:Mutex::new(()),runtime:Mutex::new(Runtime{glass:false,fit:FitControl::default()}),

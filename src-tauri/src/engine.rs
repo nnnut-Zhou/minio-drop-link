@@ -253,11 +253,13 @@ impl State {
             self.tick();
         }
     }
-    fn finish_run(&mut self,notice:Option<&'static str>,skip_queued:bool) {
+    fn finish_run(&mut self,notice:Option<&'static str>,skip_queued:bool)->usize {
+        let mut skipped=0;
         if skip_queued {
             for i in 0..self.jobs.len(){
                 if self.jobs[i].view.phase==Phase::Queued {
                     self.set(i,Phase::Skipped,Some("未上传。需要时重新拖入该文件。"));
+                    skipped+=1;
                 }
             }
         }
@@ -265,6 +267,7 @@ impl State {
         self.run=None;
         self.trim_history(MAX_HISTORY);
         self.tick();
+        skipped
     }
     fn set(&mut self, index: usize, phase: Phase, detail: Option<&'static str>) {
         let j = &mut self.jobs[index];
@@ -299,6 +302,33 @@ pub struct CompletedLink {
     pub expires_at: SystemTime,
 }
 type CompletedLinkHook = Arc<dyn Fn(CompletedLink) -> bool + Send + Sync>;
+
+/// Count-only, process-local result of one continuous queue run. It is
+/// separate from clipboard URLs, encrypted history, and the retained job list.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct QueueSummary {
+    pub ready:usize,
+    pub unsigned:usize,
+    pub unconfirmed:usize,
+    pub skipped:usize,
+    pub stopped:bool,
+}
+impl QueueSummary {
+    pub fn total(&self)->usize {
+        self.ready.saturating_add(self.unsigned).saturating_add(self.unconfirmed).saturating_add(self.skipped)
+    }
+    fn record(&mut self,outcome:TurnOutcome){
+        let count=match outcome{
+            TurnOutcome::Ready=>&mut self.ready,
+            TurnOutcome::Unsigned=>&mut self.unsigned,
+            TurnOutcome::Unconfirmed=>&mut self.unconfirmed,
+            TurnOutcome::Skipped=>&mut self.skipped,
+        };
+        *count=count.saturating_add(1);
+    }
+}
+enum TurnOutcome { Ready,Unsigned,Unconfirmed,Skipped }
+type QueueFinishedHook=Arc<dyn Fn(QueueSummary)+Send+Sync>;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -364,13 +394,18 @@ fn lifecycle_summary(raw: &[u8], expected: &str) -> Option<LifecycleSummary> {
 pub struct Engine {
     inner: Arc<Inner>,
     completed_link_hook: Option<CompletedLinkHook>,
+    queue_finished_hook: Option<QueueFinishedHook>,
 }
 impl Engine {
     pub fn new(executable: PathBuf, session_root: PathBuf) -> Self {
         Self { inner: Arc::new(Inner {
             executable, session_root,
             state: Mutex::new(State { jobs: Vec::new(), run: None, revision: 0, notice: None, recent_batch: Vec::new() }),
-        }), completed_link_hook: None }
+        }), completed_link_hook: None, queue_finished_hook:None }
+    }
+    pub fn with_queue_finished_hook(mut self,hook:impl Fn(QueueSummary)+Send+Sync+'static)->Self{
+        self.queue_finished_hook=Some(Arc::new(hook));
+        self
     }
     pub fn with_completed_link_hook(mut self, hook: impl Fn(CompletedLink) -> bool + Send + Sync + 'static) -> Self {
         self.completed_link_hook = Some(Arc::new(hook));
@@ -562,35 +597,53 @@ impl Engine {
     fn valid_link(job: &Job) -> Option<&str> {
         job.link.as_ref().and_then(|(s, expiry)| (*expiry > Instant::now()).then_some(s.as_str()))
     }
+    fn finish_queue(&self,mut state:MutexGuard<'_,State>,notice:Option<&'static str>,
+        skip_queued:bool,mut summary:QueueSummary)
+    {
+        let Some(token)=state.run.as_ref() else{return;};
+        summary.stopped=cancelled(token);
+        summary.skipped=summary.skipped.saturating_add(state.finish_run(notice,skip_queued));
+        // The no-next-job decision and run reset are under the same lock as
+        // enqueue. Do not call a notification sink while holding this lock.
+        drop(state);
+        if summary.total()!=0 {
+            if let Some(hook)=self.queue_finished_hook.as_ref(){
+                let _=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||hook(summary)));
+            }
+        }
+    }
     fn launch(&self, cancel: Arc<AtomicBool>, retry: Option<usize>) -> Result<(), String> {
         let worker=self.clone();
         if thread::Builder::new().name("miniodroplink-mc".into()).spawn(move||worker.process(&cancel,retry)).is_err(){
-            self.state().finish_run(Some("不能启动上传工作线程。"),true);
+            let summary=QueueSummary{unsigned:usize::from(retry.is_some()),..QueueSummary::default()};
+            self.finish_queue(self.state(),Some("不能启动上传工作线程。"),true,summary);
             return Err("不能启动上传工作线程。".into());
         }
         Ok(())
     }
     fn process(&self, cancel: &AtomicBool, retry: Option<usize>) {
+        let mut summary=QueueSummary::default();
         let _pinned_file=match verify_mc(&self.inner.executable) {
             Ok(file)=>file,
             Err(_)=>{
-                self.state().finish_run(Some("随包的 mc.exe 丢失或校验不一致，请重新解压或安装完整软件。"),true);
+                if retry.is_some(){summary.record(TurnOutcome::Unsigned);}
+                self.finish_queue(self.state(),Some("随包的 mc.exe 丢失或校验不一致，请重新解压或安装完整软件。"),true,summary);
                 return;
             }
         };
         if let Some(i)=retry {
-            if !cancelled(cancel){self.sign_at(i,cancel);}
+            summary.record(if cancelled(cancel){TurnOutcome::Unsigned}else{self.sign_at(i,cancel)});
             // New uploads may have joined while this single retry was signing.
         }
         loop {
             let (i,path,key,p)={
                 let mut s=self.state();
-                if cancelled(cancel){s.finish_run(None,true);return;}
+                if cancelled(cancel){self.finish_queue(s,None,true,summary);return;}
                 s.trim_history(MAX_HISTORY);
                 let Some(i)=s.jobs.iter().position(|j|j.view.phase==Phase::Queued) else {
                     // Check for work and relinquish ownership under the same
                     // lock appenders use. No queued job can be stranded here.
-                    s.finish_run(None,false);
+                    self.finish_queue(s,None,false,summary);
                     return;
                 };
                 let job=&s.jobs[i];
@@ -607,12 +660,13 @@ impl Engine {
                 Ok(file)=>file,
                 Err(_)=>{
                     self.state().set(i,Phase::SourceChanged,Some("原文件有变动或无法读取。可重新拖入。"));
+                    summary.record(TurnOutcome::Skipped);
                     continue;
                 }
             };
             {
                 let mut s=self.state();
-                if cancelled(cancel){s.finish_run(None,true);return;}
+                if cancelled(cancel){self.finish_queue(s,None,true,summary);return;}
                 s.set(i,Phase::Uploading,None);
             }
             let mut last_tick=None;
@@ -625,17 +679,24 @@ impl Engine {
                 s.tick();
             });
             drop(source_lock);
-            match result {
+            let outcome=match result {
                 Ok(_)=>{
                     self.state().set(i,Phase::Uploaded,None);
-                    if !cancelled(cancel){self.sign_at(i,cancel);}
+                    if cancelled(cancel){TurnOutcome::Unsigned}else{self.sign_at(i,cancel)}
                 }
-                Err(RunError::Cancelled)=>self.state().set(i,Phase::Uncertain,Some("上传已取消，远端结果未确认。")),
-                Err(_)=>self.state().set(i,Phase::Uncertain,Some("上传未能确认成功，请检查上传地址、Bucket 和写入权限。")),
-            }
+                Err(RunError::Cancelled)=>{
+                    self.state().set(i,Phase::Uncertain,Some("上传已取消，远端结果未确认。"));
+                    TurnOutcome::Unconfirmed
+                }
+                Err(_)=>{
+                    self.state().set(i,Phase::Uncertain,Some("上传未能确认成功，请检查上传地址、Bucket 和写入权限。"));
+                    TurnOutcome::Unconfirmed
+                }
+            };
+            summary.record(outcome);
         }
     }
-    fn sign_at(&self, i: usize, cancel: &AtomicBool) {
+    fn sign_at(&self, i: usize, cancel: &AtomicBool)->TurnOutcome {
         let (key, p) = {
             let mut s = self.state();
             let j = &s.jobs[i];
@@ -651,13 +712,19 @@ impl Engine {
             Ok((link, Instant::now()+remaining))
         });
         match result {
-            Ok((link, until)) => self.commit_signed(i, link, until),
-            Err(err) => self.state().set(i, Phase::Uploaded, Some(match err {
-                RunError::Cancelled => "已上传，签名取消。可只重试签名。",
-                RunError::InvalidLink => "已上传，但返回的签名地址、对象或有效时长不匹配。可重试签名。",
-                RunError::Expired => "已上传，但链接返回时已过期。可重试签名；后续批次建议用更长时长。",
-                _ => "已上传，但签名失败，请检查下载链接地址和读取权限。可重试签名。",
-            })),
+            Ok((link, until))=>{
+                self.commit_signed(i,link,until);
+                TurnOutcome::Ready
+            }
+            Err(err)=>{
+                self.state().set(i,Phase::Uploaded,Some(match err {
+                    RunError::Cancelled => "已上传，签名取消。可只重试签名。",
+                    RunError::InvalidLink => "已上传，但返回的签名地址、对象或有效时长不匹配。可重试签名。",
+                    RunError::Expired => "已上传，但链接返回时已过期。可重试签名；后续批次建议用更长时长。",
+                    _ => "已上传，但签名失败，请检查下载链接地址和读取权限。可重试签名。",
+                }));
+                TurnOutcome::Unsigned
+            }
         }
     }
     fn commit_signed(&self, i: usize, link: SignedDownload, until: Instant) {
@@ -1455,7 +1522,14 @@ mod tests {
         let _cleanup=Cleanup(root.clone());
         let one=root.join("first.txt");let two=root.join("second.txt");
         fs::write(&one,b"first").unwrap();fs::write(&two,b"second").unwrap();
-        let e=Engine::new(root.join("mc.exe"),root.join("sessions"));
+        let (tx,rx)=std::sync::mpsc::channel();
+        let engine=Engine::new(root.join("mc.exe"),root.join("sessions"));
+        let observe=engine.clone();
+        let e=engine.with_queue_finished_hook(move|summary|{
+            // Reenter the state to catch any callback held under the mutex.
+            assert!(!observe.is_running());
+            tx.send(summary).unwrap();
+        });
         let lock=Arc::new(AtomicBool::new(false));
         e.state().run=Some(lock.clone()); // deterministic stand-in for the sole worker
         assert_eq!(e.enqueue(vec![one],p()),Ok(1));
@@ -1478,12 +1552,16 @@ mod tests {
         assert_eq!(e.state().jobs.len(),2);
         e.stop();
         assert!(e.enqueue(vec![two],p()).is_err());
-        {
-            let mut s=e.state();
-            s.set(0,Phase::Uncertain,None);
-            s.finish_run(None,true);
-            assert!(s.jobs[1].view.phase==Phase::Skipped&&s.run.is_none());
-        }
+        let mut s=e.state();
+        s.set(0,Phase::Uncertain,None);
+        let summary=QueueSummary{unconfirmed:1,..QueueSummary::default()};
+        e.finish_queue(s,None,true,summary);
+        assert!(e.state().jobs[1].view.phase==Phase::Skipped);
+        let result=rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(result,QueueSummary{unconfirmed:1,skipped:1,stopped:true,..QueueSummary::default()});
+        assert_eq!(result.total(),2);
+        e.finish_queue(e.state(),None,true,summary);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
@@ -1497,7 +1575,9 @@ mod tests {
         let _cleanup = Cleanup(root.clone());
         let local = root.join("synthetic fixture.txt");
         fs::write(&local, b"fixture").unwrap();
-        let engine = Engine::new(root.join("mc.exe"), root.join("sessions"));
+        let (tx,rx)=std::sync::mpsc::channel();
+        let engine=Engine::new(root.join("mc.exe"),root.join("sessions"))
+            .with_queue_finished_hook(move|item|{let _=tx.send(item);});
         let mut invalid = p();
         invalid.upload.replace_range(..5, "ftp");
         assert!(engine.enqueue(vec![local.clone()], invalid).is_err());
@@ -1516,6 +1596,9 @@ mod tests {
         assert!(snapshot.notice.is_some_and(|v| v.contains("mc.exe")));
         assert!(!data.to_string().contains("synthetic+#@"));
         assert!(engine.batch_links().is_none());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            QueueSummary{skipped:1,..QueueSummary::default()});
+        assert!(rx.try_recv().is_err());
     }
 
     #[cfg(windows)]
@@ -1594,7 +1677,9 @@ mod tests {
         next_profile.prefix="other-prefix".into();
         next_profile.template_name=Some("second destination".into());
         let mut next=Some((second,next_profile));
-        let engine = Engine::new(mc, root.join("sessions"));
+        let (finish_tx,finish_rx)=std::sync::mpsc::channel();
+        let engine=Engine::new(mc,root.join("sessions"))
+            .with_queue_finished_hook(move|summary|{let _=finish_tx.send(summary);});
         assert_eq!(engine.enqueue(vec![local], profile), Ok(1), "explicit HTTP entered the normal upload queue");
         let deadline = Instant::now() + Duration::from_secs(75);
         let mut revision = None;
@@ -1609,6 +1694,7 @@ mod tests {
                     intermediate_speed|=genuine;
                     if genuine&&progress.percent<95.0&&snap.jobs[0].phase==Phase::Uploading {
                         if let Some((second,profile))=next.take(){
+                            assert!(finish_rx.try_recv().is_err(),"do not publish during active upload");
                             assert_eq!(engine.enqueue(vec![second],profile),Ok(1),"second submit while uploading");
                             assert_eq!(engine.transfer_counts(),(1,1),"the second file waits behind the active upload");
                         }
@@ -1635,7 +1721,11 @@ mod tests {
         assert!(links[0].starts_with(&format!("{origin}/test-bucket/fixture/")));
         assert!(links[1].starts_with(&format!("{origin}/second-fixture/other-prefix/")));
         assert!(engine.batch_links().is_none(),"links are still consumed once after the queue drains");
-        println!("PASS: pinned Windows mc uploaded two separate submits serially, each to its original bucket ({} progress observations).",samples);
+        let finished=finish_rx.recv_timeout(Duration::from_secs(2)).expect("one native notification payload for the drained queue");
+        assert_eq!(finished,QueueSummary{ready:2,..QueueSummary::default()});
+        assert_eq!(finished.total(),2);
+        assert!(finish_rx.try_recv().is_err(),"appended submissions must not produce individual queue notifications");
+        println!("PASS: pinned Windows mc uploaded two separate submits serially, each to its original bucket; one count-only queue result ({} progress observations).",samples);
     }
 
     #[test]
