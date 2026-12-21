@@ -1,0 +1,59 @@
+name: Standalone Windows 11 synthetic glass self-check
+on:
+  push:
+    branches: ['qa/win11-glass-self-check']
+permissions:
+  contents: read
+jobs:
+  selfcheck:
+    runs-on: windows-2025
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile native x64 synthetic windows and stock Framework verifier
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $src=Join-Path $env:GITHUB_WORKSPACE 'tests/standalone-glass-check'
+          $out=Join-Path $env:RUNNER_TEMP 'glass-local-tool'
+          New-Item -ItemType Directory $out | Out-Null
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs=& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 absent' }
+          $vc=Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          $cmd=Join-Path $out 'build.cmd'
+          @('@echo off',('call "'+$vc+'" x64 10.0.26100.0'),'if errorlevel 1 exit /b %errorlevel%',
+            'if /I not "%VSCMD_ARG_TGT_ARCH%"=="x64" exit /b 9',
+            ('cl /nologo /std:c++20 /EHsc /W4 /utf-8 /DUNICODE /D_UNICODE /MT /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" "'+(Join-Path $src 'host-backdrop.cpp')+'" /Fe:host-backdrop.exe /link /subsystem:console windowsapp.lib CoreMessaging.lib dwmapi.lib d2d1.lib dxguid.lib user32.lib gdi32.lib')) | Set-Content -Encoding Ascii -LiteralPath $cmd
+          Push-Location $out
+          try { & $env:ComSpec /d /c build.cmd; if ($LASTEXITCODE) { throw 'Native x64 build failed' } } finally { Pop-Location }
+          $probe=Join-Path $out 'host-backdrop.exe'
+          $hash=(Get-FileHash -Algorithm SHA256 -LiteralPath $probe).Hash.ToLowerInvariant()
+          $original=Get-Content -Raw -LiteralPath (Join-Path $src 'WindowsGlassCheck.cs')
+          if (!$original.Contains('GLASS_PROBE_SHA_PLACEHOLDER')) { throw 'Compile-time probe hash placeholder missing' }
+          $csharp=Join-Path $out 'WindowsGlassCheck.compiled.cs'
+          [IO.File]::WriteAllText($csharp,$original.Replace('GLASS_PROBE_SHA_PLACEHOLDER',$hash),[Text.UTF8Encoding]::new($true))
+          $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $app=Join-Path $out 'MinioDropLink-GlassCheck.exe'
+          & $csc /nologo /target:exe /platform:x64 /optimize+ /reference:System.Drawing.dll "/out:$app" $csharp
+          if ($LASTEXITCODE) { throw 'Compiled launcher check failed' }
+          & $app --self-test
+          if ($LASTEXITCODE) { throw 'Pure synthetic detector controls failed' }
+          Copy-Item -LiteralPath (Join-Path $src 'README.txt') -Destination $out
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'LICENSE') -Destination $out
+          $ship=Join-Path $env:RUNNER_TEMP 'glass-local-tool-artifact'
+          New-Item -ItemType Directory $ship | Out-Null
+          $name='MinioDropLink-GlassCheck-Win11-x64.zip'
+          $bundle=Join-Path $ship $name
+          Compress-Archive -LiteralPath @($app,$probe,(Join-Path $out 'README.txt'),(Join-Path $out 'LICENSE')) -DestinationPath $bundle
+          $sum=(Get-FileHash -Algorithm SHA256 $bundle).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText($bundle+'.sha256',$sum+'  '+$name+[Environment]::NewLine)
+          Write-Host "GLASS_SELF_CHECK_SHA256=$sum"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows11-glass-self-check-portable
+          path: ${{ runner.temp }}/glass-local-tool-artifact/*
+          if-no-files-found: error
+          retention-days: 3
