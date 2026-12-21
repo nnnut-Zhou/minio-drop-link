@@ -35,6 +35,7 @@
   --scrim: rgba(29, 24, 35, .38);
   --elevation: 0 4px 12px rgba(43, 30, 53, .12), 0 10px 26px rgba(43, 30, 53, .07);
   --shell-radius: 24px;
+  --edge-aa-radius-guard: 6px;
   --surface-radius: 15px;
   --control-radius: 11px;
   --row-radius: 8px;
@@ -44,6 +45,10 @@
   color: var(--ink);
   background: transparent;
 }
+/* Keep the visible antialias band just inside the native binary clip. */
+@media (min-resolution: 1.25dppx) { :root { --edge-aa-radius-guard: 5px; } }
+@media (min-resolution: 1.5dppx) { :root { --edge-aa-radius-guard: 4px; } }
+@media (min-resolution: 2dppx) { :root { --edge-aa-radius-guard: 3px; } }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
@@ -152,7 +157,7 @@ button {
 button:not(:disabled):hover { background: var(--hover); }
 button:not(:disabled):active { background: var(--press); }
 button:disabled { cursor: default; color: var(--muted); opacity: .68; }
-button:focus-visible, input:focus-visible {
+button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -169,6 +174,11 @@ button:focus-visible, input:focus-visible {
   corner-shape: squircle;
   background: var(--paper);
   background-clip: padding-box;
+}
+@supports (corner-shape: squircle) {
+  :root:not([data-glass="true"]) .shell {
+    border-radius: calc(var(--shell-radius) + var(--edge-aa-radius-guard));
+  }
 }
 :root[data-glass="true"] .shell {
   background-color: var(--wash);
@@ -449,6 +459,7 @@ button.tool.close { --hover-halo: var(--danger); }
 }
 .field-control { min-width: 0; }
 .field input {
+  --field-end-padding: 10px;
   width: 100%;
   min-width: 0;
   height: var(--control-height);
@@ -456,10 +467,11 @@ button.tool.close { --hover-halo: var(--danger); }
   border-radius: var(--control-radius);
   background: var(--surface);
   color: var(--ink);
-  padding: 0 10px;
+  padding-block: 0;
+  padding-inline: 10px var(--field-end-padding);
 }
 .credential-input { position:relative; }
-.credential-input input { padding-inline-end:40px; }
+.credential-input input { --field-end-padding: 40px; }
 .credential-input input::-ms-reveal, .credential-input input::-ms-clear { display:none; }
 .credential-input .reveal-key {
   position:absolute; inset-inline-end:4px; inset-block-start:50%; transform:translateY(-50%);
@@ -468,8 +480,18 @@ button.tool.close { --hover-halo: var(--danger); }
 .credential-input .reveal-key:focus-visible { outline-offset:-1px; }
 .credential-input .reveal-key[aria-pressed="true"] { border-color:var(--quiet-line); background:var(--selected); color:var(--selected-ink); }
 .field input::placeholder { opacity: 1; color: var(--placeholder); opacity: 1; }
-.field input:focus { border-color: var(--accent-stroke); }
-.field input[aria-invalid="true"] { border-color: var(--error-line); }
+.field input:focus {
+  border: 2px solid var(--field-focus-edge, var(--accent));
+  outline: none;
+  padding-inline: 9px calc(var(--field-end-padding) - 1px);
+}
+.field input[aria-invalid="true"] {
+  --field-focus-edge: var(--error-line);
+  border-color: var(--error-line);
+}
+@media (forced-colors: active) {
+  .field input:focus { border-color: Highlight; forced-color-adjust: none; color: FieldText; background: Field; }
+}
 .field-issue { margin: 4px 1px 1px; font-size: 11px; color: var(--error); }
 .settings-footer {
   display: flex;
