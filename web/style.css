@@ -398,7 +398,7 @@ button.tool.close { --hover-halo: var(--danger); }
 .queue li strong, .queue li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue li strong { font-size: 12px; font-weight: 630; }
 .queue li span { font-size: 11px; color: var(--muted); }
-.queue .tool { margin-left: auto; }
+.queue li .queue-actions { display: flex; flex: none; align-items: center; gap: 2px; }
 .transfer-trigger { position:relative; }
 .transfer-trigger[data-running="true"]:not(.on)::after {
   content:""; position:absolute; right:4px; top:4px; width:5px; height:5px; border-radius:50%; background:var(--accent);
