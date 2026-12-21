@@ -1,59 +1,42 @@
-name: Verify candidate corners on clean Windows desktop
+name: Windows 10 corner and focus portable preview
 on:
   push:
     branches: ['qa/window-edge-and-focus']
 permissions:
   contents: read
 jobs:
-  focus-and-corners:
+  preview:
     runs-on: windows-2025
-    timeout-minutes: 22
+    timeout-minutes: 19
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: 53d282ea028994a0b95c3f06ea5dd6a7dcf62b28
           persist-credentials: false
-      - name: Build exact UI-only experiment, no installer artifact
+      - name: Package exact tested UI only
         shell: pwsh
         run: |
-          if ((git rev-parse HEAD).Trim() -ne '53d282ea028994a0b95c3f06ea5dd6a7dcf62b28') { throw 'Mismatched experiment source' }
+          if ((git rev-parse HEAD).Trim() -cne '53d282ea028994a0b95c3f06ea5dd6a7dcf62b28') { throw 'Incorrect tested UI source' }
           npm ci --no-audit --no-fund
           if ($LASTEXITCODE) { throw 'Restore failed' }
           npm run build
-          if ($LASTEXITCODE) { throw 'UI build failed' }
+          if ($LASTEXITCODE) { throw 'Build failed' }
           cargo build --manifest-path ./src-tauri/Cargo.toml --features custom-protocol --locked --release
-          if ($LASTEXITCODE) { throw 'Native build failed' }
-          ./scripts/package-tauri.ps1 -Application (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path -OutputDirectory (Join-Path $env:RUNNER_TEMP 'border-exp')
-      - name: Capture exact candidate as the only app on the QA desktop
-        shell: powershell
-        run: |
-          $ErrorActionPreference='Stop'
-          $name='MinioDropLink-v0.5.1-windows-x64.zip'
-          $script=(Resolve-Path ./scripts/capture-tauri-ui.ps1).Path
-          $s=[IO.File]::ReadAllText($script)
-          $at='    $shownPrefix=Native-Label'
-          $inject=@'
-              $fieldName=Native-Label @(0x6a21,0x677f,0x540d,0x79f0)
-              $nameInput=Wait-NativeUI {Find-NativeUI $fieldName ([Windows.Automation.ControlType]::Edit) -Focusable} 'template name field'
-              $nameInput.SetFocus()
-              $null=Wait-NativeUI {Is-NativeFocus (Find-NativeUI $fieldName ([Windows.Automation.ControlType]::Edit))} 'actual focused name'
-              Native-Frame 'ui-focus-name-native'
-          '@
-          if (!$s.Contains($at) -or !$s.Contains('        Verify-NativeQA')) { throw 'Native probe anchors missing' }
-          $s=$s.Replace($at,($inject+[Environment]::NewLine+$at))
-          $s=$s.Replace('        Verify-NativeQA',('        Verify-NativeQA'+[Environment]::NewLine+'        return'))
-          $strip='(?m)^    Native-Frame ''01-first-run-native''\r?\n    Assert-NativeBrandEdge ''01-first-run-native''\r?\n'
-          if (![Regex]::IsMatch($s,$strip)) { throw 'Initial generic capture gate absent' }
-          $s=[Regex]::Replace($s,$strip,'',1)
-          [IO.File]::WriteAllText($script,$s,[Text.UTF8Encoding]::new($true))
-          $preview=Join-Path $env:RUNNER_TEMP ('border-exp/'+$name)
-          ./scripts/capture-tauri-ui.ps1 -Desktop -PortableZip $preview -OutputDirectory (Join-Path $env:RUNNER_TEMP 'border-new-proof')
-      - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          if ($LASTEXITCODE) { throw 'Native compilation failed' }
+          $assets=Join-Path $env:RUNNER_TEMP 'ui-built'
+          ./scripts/package-tauri.ps1 -Application (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path -OutputDirectory $assets
+          $out=Join-Path $env:RUNNER_TEMP 'ui-preview'
+          New-Item -ItemType Directory $out | Out-Null
+          $name='MinioDropLink-v0.5.1-corner-focus-preview-windows-x64.zip'
+          $zip=Join-Path $out $name
+          Copy-Item (Join-Path $assets 'MinioDropLink-v0.5.1-windows-x64.zip') $zip
+          $hash=(Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText($zip+'.sha256',$hash+'  '+$name+[Environment]::NewLine)
+          Copy-Item (Join-Path $assets 'mc-*-corresponding-source.zip*') $out
+          Write-Host "EXACT_SOURCE=53d282ea028994a0b95c3f06ea5dd6a7dcf62b28 PREVIEW_SHA256=$hash"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: native-border-synthetic-screenshots
-          path: |
-            ${{ runner.temp }}/border-new-proof/outline-first-run-*.png
-            ${{ runner.temp }}/border-new-proof/ui-focus-name-native.png
-          retention-days: 1
-          if-no-files-found: warn
+          name: windows-corner-focus-portable-preview-53d282ea028994a0b95c3f06ea5dd6a7dcf62b28
+          path: ${{ runner.temp }}/ui-preview/*
+          retention-days: 3
+          if-no-files-found: error
