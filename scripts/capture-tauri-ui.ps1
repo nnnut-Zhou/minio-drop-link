@@ -6,6 +6,7 @@ param(
     [switch]$HistoryFixture,
     [switch]$HistoryOnly,
     [switch]$FocusedPolish,
+    [switch]$ConnectionOnly,
     [switch]$GlassProbe,
     [ValidateSet('off','accent','blur','preview')][string]$GlassMode = 'off'
 )
@@ -22,6 +23,9 @@ $temporaryRoot = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
 $out = [IO.Path]::GetFullPath($OutputDirectory)
 if (!$out.StartsWith($temporaryRoot,[StringComparison]::OrdinalIgnoreCase)) {
     throw 'QA screenshots must stay under RUNNER_TEMP.'
+}
+if ($ConnectionOnly -and (!$Desktop -or $HistoryOnly -or $HistoryFixture -or $FocusedPolish -or $GlassProbe -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:MDL_CONN_UPLOAD -notmatch '^http://127\.0\.0\.1:[0-9]+$' -or $env:MDL_CONN_DOWNLOAD -notmatch '^http://127\.0\.0\.1:[0-9]+$' -or $env:MDL_CONN_UPLOAD -eq $env:MDL_CONN_DOWNLOAD)) {
+    throw 'Connection-only requires GitHub-hosted Windows, desktop mode and isolated loopback fixtures.'
 }
 # Verify the fixed native route without opening a browser or contacting GitHub.
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -390,6 +394,65 @@ function Check-NativePickerGeometry($picker,[string]$themeName) {
     }
     Write-Output "Verified aligned, fully in-viewport $themeName native listbox with three visible options."
 }
+function Verify-NativeConnectionModal {
+    if (!$hasBackdrop) { throw 'A disposable test backdrop is required.' }
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    $script:nativeQaWindow = Wait-NativeUI {
+        $process.Refresh()
+        $h = $process.MainWindowHandle
+        if ($h -ne [IntPtr]::Zero -and [MdlQaBackdrop]::IsWindowVisible($h)) { $h }
+    } 'packaged HWND' 90
+    if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) {
+        throw 'Cannot foreground the exact portable client for connection QA.'
+    }
+    $button = [Windows.Automation.ControlType]::Button
+    $add = Native-Label @(0x6dfb,0x52a0,0x4e0a,0x4f20,0x6a21,0x677f)
+    $upload = Native-Label @(0x4e0a,0x4f20,0x5730,0x5740)
+    $download = Native-Label @(0x4e0b,0x8f7d,0x94fe,0x63a5,0x5730,0x5740)
+    $connect = Native-Label @(0x6d4b,0x8bd5,0x8fde,0x63a5)
+    $dialog = Native-Label @(0x8fde,0x63a5,0x6d4b,0x8bd5,0x7ed3,0x679c)
+    $accept = Native-Label @(0x786e,0x5b9a)
+    $passText = Native-Label @(0x4e0a,0x4f20,0x5730,0x5740,0x5df2,0x8fde,0x901a,0xff0c,0x5df2,0x786e,0x8ba4,0x6876,0x5b58,0x5728,0x3002)
+    $denyText = Native-Label @(0x670d,0x52a1,0x5668,0x5df2,0x54cd,0x5e94,0xff0c,0x5f53,0x524d,0x8d26,0x53f7,0x65e0,0x6743,0x786e,0x8ba4,0x6307,0x5b9a,0x6876,0x3002)
+    $settings = Native-Label @(0x8bbe,0x7f6e)
+    $manage = Native-Label @(0x6a21,0x677f,0x7ba1,0x7406)
+    $settingsButton = Wait-NativeUI { Find-NativeUI $settings $button } 'settings gear from seeded Home' 180
+    Click-ExactNativeControl $settingsButton 'opening settings from seeded Home'
+    $manager = Wait-NativeUI { Find-NativeUI $manage $button } 'template management category' 120
+    Click-ExactNativeControl $manager 'opening template management'
+    $row = Wait-NativeUI { Find-NativeUI 'MDL QA Seed' $button } 'one seeded synthetic template' 120
+    Click-ExactNativeControl $row 'opening the seeded editor'
+    Wait-NativeFixedSettings 'connection editor'
+    foreach ($bucket in @('exists-fixture','denied-fixture')) {
+        Set-QANativeTemplateField 'Bucket' $bucket
+        $trigger = Wait-NativeUI { Find-NativeUI $connect $button -Focusable } 'template connection trigger'
+        Optional-ScrollNative $trigger
+        $trigger.SetFocus()
+        $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $connect $button) } 'connection trigger focus'
+        Send-NativeKey '{ENTER}'
+        $null = Wait-NativeUI { Find-NativeUI $dialog $null } 'connection result dialog opens' 25
+        $resultText = if ($bucket -eq 'exists-fixture') { $passText } else { $denyText }
+        $null = Wait-NativeUI { Find-NativeUI $resultText $null } 'correct redacted modal result' 25
+        $ackButton = Wait-NativeUI { Find-NativeUI $accept $button -Focusable } 'result acknowledgement'
+        if (!(Is-NativeVisibleRect $ackButton)) { throw 'The modal confirmation was clipped.' }
+        $null = Wait-NativeUI { Is-NativeFocus (Find-NativeUI $accept $button) } 'focus moves to modal'
+        Wait-NativeFixedSettings 'connection modal has not resized Settings'
+        Native-Frame "connection-$bucket"
+        if ($bucket -eq 'exists-fixture') { Send-NativeKey '{ESC}' }
+        else { Send-NativeKey '{ENTER}' }
+        $null = Wait-NativeUI { !(Find-NativeUI $dialog $null) -and (Is-NativeFocus (Find-NativeUI $connect $button)) } 'dialog closes and returns keyboard focus'
+        $editKind=[Windows.Automation.ControlType]::Edit
+        $null=Wait-NativeUI {
+            $field=Find-NativeUI 'Bucket' $editKind
+            if (!$field) { return $false }
+            $value=$null
+            $field.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -and $value.Current.Value -ceq $bucket
+        } 'unsaved draft bucket unchanged after dismissal'
+    }
+    if ((Get-FileHash -LiteralPath (Join-Path $local 'MinioDropLink\templates.dat')).Hash -cne $script:connectionSeedHash) { throw 'Testing a draft unexpectedly rewrote the stored template.' }
+    Write-Output 'PASS: real packaged Windows app ran native success and denied modal paths via the pinned mc worker, preserved window size, restored focus, and never saved the draft.'
+}
+
 function Verify-NativeQA {
     if (!$hasBackdrop) { throw 'Native UIA fallback requires the disposable QA compositor backdrop.' }
     $process.Refresh()
@@ -2327,7 +2390,7 @@ try {
     $launch.EnvironmentVariables.Remove('MINIODROPLINK_GLASS_PROBE')
     $launch.EnvironmentVariables['LOCALAPPDATA'] = $local
     $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $view
-    if ($HistoryOnly) {
+    if ($HistoryOnly -or $ConnectionOnly) {
         $launch.EnvironmentVariables.Remove('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS')
     } else {
         $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-port=0 --remote-debugging-address=127.0.0.1'
@@ -2341,7 +2404,7 @@ try {
         $launch.EnvironmentVariables['MINIODROPLINK_UPGRADE_QA'] = '1'
         $launch.EnvironmentVariables['MINIODROPLINK_GLASS_PROBE'] = $GlassMode
     }
-    if (!$HistoryOnly) {
+    if (!$HistoryOnly -and !$ConnectionOnly) {
         Add-Type -AssemblyName System.Net.Http
         $handler = [Net.Http.HttpClientHandler]::new()
         $handler.UseProxy = $false
@@ -2350,7 +2413,25 @@ try {
         $http.Timeout = [TimeSpan]::FromMilliseconds(1000)
         $http.MaxResponseContentBufferSize = 1048576
     }
+    if ($ConnectionOnly) {
+        Add-Type -AssemblyName System.Security
+        $dir=Join-Path $local 'MinioDropLink'
+        $null=New-Item -ItemType Directory -Path $dir -Force
+        $book=@{Version=1; SelectedTemplate='MDL QA Seed'; Templates=@(
+          @{TemplateId='11111111111111111111111111111111'; Name='MDL QA Seed'; Profile=@{
+            Upload=$env:MDL_CONN_UPLOAD; Download=$env:MDL_CONN_DOWNLOAD; Access='fixture-access'; Secret='fixture-secret';
+            Bucket='seed-fixture'; Prefix=$null
+          }}
+        )}
+        $clear=[Text.Encoding]::UTF8.GetBytes(($book|ConvertTo-Json -Depth 6 -Compress))
+        $sealed=[Security.Cryptography.ProtectedData]::Protect($clear,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $file=Join-Path $dir 'templates.dat'
+        [IO.File]::WriteAllBytes($file,$sealed)
+        $script:connectionSeedHash=(Get-FileHash -LiteralPath $file).Hash
+        [Array]::Clear($clear,0,$clear.Length)
+    }
     $process = [Diagnostics.Process]::Start($launch)
+    if ($ConnectionOnly) { Verify-NativeConnectionModal; return }
     if ($HistoryOnly) {
         if (!$hasBackdrop) { throw 'History-only native capture requires the disposable synthetic backdrop.' }
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
