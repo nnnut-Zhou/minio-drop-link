@@ -13,7 +13,7 @@ const initial={selectedTemplate:null,explorerDefaultTemplateId:null,alwaysOnTop:
 const empty={templateId:null,name:'',upload:'',download:'',access:'',secret:'',bucket:'',prefix:''};
 
 const rails={queued:'等待上传',uploading:'正在上传',uploaded:'已上传',signing:'正在生成链接',complete:'已生成链接',uncertain:'上传结果未确认',sourceChanged:'源文件已更改',skipped:'未上传',failed:'上传失败'};
-const drawn={eye:'M2 12s3.7-5 10-5 10 5 10 5-3.7 5-10 5-10-5-10-5Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',eyeOff:'M3 4l18 16M9 7.4A11.8 11.8 0 0 1 12 7c6.3 0 10 5 10 5a14 14 0 0 1-2.5 2.7M15 16.6A11.8 11.8 0 0 1 12 17c-6.3 0-10-5-10-5a14 14 0 0 1 3.6-3.5',template:"M3 7h7l2 2h9v10H3zM3 7V5h7l2 2h7",pin:'M16 3l5 5-2 2-2-1-4 4 1 3-2 2-3-3-5 5m5-5-3-3 2-2 3 1 4-4-1-2z',upload:'M12 16V4m-5 5 5-5 5 5M5 14v5h14v-5',activity:'M12 15V5m-4 4 4-4 4 4M4 16v3h16v-3m-12 0h2m2 0h2m2 0h1',settings:'M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z',minus:'M5 12h14',close:'m6 6 12 12m0-12L6 18',down:'m6 9 6 6 6-6',back:'m13 6-6 6 6 6m-5-6h11',copy:'M8 8h11v12H8zM5 16V4h10',retry:'M19 10a7 7 0 1 0-2 8m-2-8h4V6',check:'m5 12 4 4L19 6',stop:'M7 7h10v10H7z',link:'M11 6h7v7m0-7-8 8m7 1v4H5V7h4',info:'M12 11v5m0-8h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',history:'M21 12a9 9 0 1 1-2.7-6.4M21 4v5h-5m-4-2v5l3 2',verify:'M12 3l7 3v5c0 4-3 7-7 9-4-2-7-5-7-9V6zm-3 8 2 2 4-4'};
+const drawn={eye:'M2 12s3.7-5 10-5 10 5 10 5-3.7 5-10 5-10-5-10-5Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',eyeOff:'M3 4l18 16M9 7.4A11.8 11.8 0 0 1 12 7c6.3 0 10 5 10 5a14 14 0 0 1-2.5 2.7M15 16.6A11.8 11.8 0 0 1 12 17c-6.3 0-10-5-10-5a14 14 0 0 1 3.6-3.5',template:"M3 7h7l2 2h9v10H3zM3 7V5h7l2 2h7",pin:'M16 3l5 5-2 2-2-1-4 4 1 3-2 2-3-3-5 5m5-5-3-3 2-2 3 1 4-4-1-2z',upload:'M12 16V4m-5 5 5-5 5 5M5 14v5h14v-5',activity:'M12 15V5m-4 4 4-4 4 4M4 16v3h16v-3m-12 0h2m2 0h2m2 0h1',settings:'M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z',minus:'M5 12h14',close:'m6 6 12 12m0-12L6 18',down:'m6 9 6 6 6-6',back:'m13 6-6 6 6 6m-5-6h11',copy:'M8 8h11v12H8zM5 16V4h10',retry:'M19 10a7 7 0 1 0-2 8m-2-8h4V6',trash:'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5',check:'m5 12 4 4L19 6',stop:'M7 7h10v10H7z',link:'M11 6h7v7m0-7-8 8m7 1v4H5V7h4',info:'M12 11v5m0-8h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',history:'M21 12a9 9 0 1 1-2.7-6.4M21 4v5h-5m-4-2v5l3 2',verify:'M12 3l7 3v5c0 4-3 7-7 9-4-2-7-5-7-9V6zm-3 8 2 2 4-4'};
 const Icon=({name})=><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d={drawn[name]}/></svg>;
 const IconButton=({label,icon,onClick,...props})=><button {...props} type="button" title={props.title??label} aria-label={props['aria-label']??label} onClick={onClick}><Icon name={icon}/></button>;
 
@@ -164,7 +164,7 @@ const connectionResult={
   missing:'上传地址已连通，但指定桶不存在。',
   denied:'服务器已响应，当前账号无权确认指定桶。',
   unreachable:'无法连接上传地址，请核对地址、网络或证书。',
-  unknown:'服务器未能确认桶是否存在。'
+  unknown:'未能确认连接或桶状态，请检查配置后重试。'
 };
 const connectionFields=['upload','access','secret','bucket'];
 
@@ -233,7 +233,8 @@ function App(){
     }
     setPageRaw(next);
   }
-  const dialogKind=prompt||(about?'about':'');
+  const connectionButton=useRef(null),connectionTitle=useId(),connectionDescription=useId();
+  const dialogKind=prompt||(about?'about':page==='template'&&connection?'connection':'');
   const target=prefs.templates.find(t=>t.name===prefs.selectedTemplate);
   function apply(x){setPrefs(x);setReady(true);}
   function flash(n,duration=1250){clearTimeout(flashTimer.current);setNotice(n);flashTimer.current=setTimeout(()=>setNotice(''),duration);}
@@ -325,7 +326,7 @@ function App(){
     connectionRunning.current=true;setConnectionBusy(true);setConnection(null);
     try{
       const result=await invoke('test_template_connection',{template:{upload,access,secret,bucket}});
-      if(revision===connectionRevision.current)setConnection(result?.status||'unknown');
+      if(revision===connectionRevision.current)setConnection(Object.hasOwn(connectionResult,result?.status)?result.status:'unknown');
     }catch{
       if(revision===connectionRevision.current)setConnection('unknown');
     }finally{
@@ -366,12 +367,12 @@ function App(){
   useEffect(()=>{if(page)settingsFocus.current?.focus();},[page]);
   useEffect(()=>{
     if(!dialogKind)return;
-    const previous=dialogKind==='about'?aboutButton.current:document.activeElement;
+    const previous=dialogKind==='about'?aboutButton.current:dialogKind==='connection'?connectionButton.current:document.activeElement;
     modal.current?.querySelector('button')?.focus({preventScroll:true});
     function modalKey(e){
       if(e.key==='Escape'){
         e.preventDefault();e.stopPropagation();
-        if(dialogKind==='about')closeAbout();else dismissPrompt();
+        if(dialogKind==='about')closeAbout();else if(dialogKind==='connection')setConnection(null);else dismissPrompt();
         return;
       }
       if(e.key!=='Tab')return;
@@ -401,7 +402,7 @@ function App(){
     document.addEventListener('pointerdown',dismissOutside,true);
     return()=>document.removeEventListener('pointerdown',dismissOutside,true);
   },[transferOpen,page,historyOpen]);
-  const active=jobs.running?(jobs.jobs.find(j=>j.phase==='uploading'||j.phase==='signing')||jobs.jobs.find(j=>j.phase==='uploaded'||j.phase==='queued')):null;
+  const active=jobs.running?(jobs.jobs.find(j=>j.phase==='uploading'||j.phase==='signing')||jobs.jobs.find(j=>j.phase==='uploaded'&&!j.detail||j.phase==='queued')):null;
   const queuedCount=jobs.jobs.filter(j=>j.phase==='queued').length;
   const visibleJobs=jobs.jobs.filter(j=>j.id!==active?.id&&(j.phase!=='complete'||!j.archived));
   const settingsSized=Boolean(page||historyOpen);
@@ -576,8 +577,12 @@ function App(){
       <div className="transfer-heading"><h2>上传进度</h2><span className="transfer-queued" aria-live="polite">排队 {queuedCount}</span></div>
       {!jobs.running&&!visibleJobs.length&&<p className="transfer-empty">暂无上传</p>}
       {jobs.running&&<TransferLine job={active} onCancel={()=>execute('stop_queue')}/>}
-      {!!visibleJobs.length&&<ul className="queue" aria-label="传输队列">{visibleJobs.map(j=><li key={j.id}><div><strong title={j.name}>{j.name}</strong><span>{j.detail||rails[j.phase]||j.phase}</span></div>{j.action==='copy'&&<IconButton className="tool" icon="copy" label="复制链接" onClick={()=>execute('copy_link',()=>flash('已复制'),{id:j.id})}/>}
-       {j.action==='retry'&&<IconButton className="tool" icon="retry" label="重新签名" onClick={()=>execute('retry_sign',null,{id:j.id})}/>}</li>)}</ul>}
+      {!!visibleJobs.length&&<ul className="queue" aria-label="传输队列">{visibleJobs.map(j=><li key={j.id}><div><strong title={j.name}>{j.name}</strong><span>{j.detail||rails[j.phase]||j.phase}</span></div><div className="queue-actions">{j.action==='copy'&&<IconButton className="tool" icon="copy" label="复制链接" onClick={()=>execute('copy_link',()=>flash('已复制'),{id:j.id})}/>}
+       {j.action==='retry'&&<IconButton className="tool" icon="retry" label="重新签名" onClick={()=>execute('retry_sign',null,{id:j.id})}/>}
+       {j.dismissible&&<IconButton className="tool" icon="trash" label="移除此失败记录" aria-label={"移除失败记录："+j.name} onClick={async e=>{
+         const button=e.currentTarget;
+         await execute('dismiss_failed_transfer',removed=>{if(removed&&document.activeElement===button)transferButton.current?.focus({preventScroll:true});},{id:j.id});
+       }}/>}</div></li>)}</ul>}
    </section>}
    <main ref={fitMain} className={page?'content settings':historyOpen?'content history':drawerOpen?'content recent-wide':'content'} inert={dialogKind?true:undefined}>
    {page&&<div className="section settings-fixed-heading">
@@ -607,13 +612,12 @@ function App(){
      <footer className="settings-footer">
        <div className="settings-actions">
          {!deleteConfirm&&<button type="button" className="quiet" disabled={connectionBusy||!!edit.templateId&&credentials?.status!=='ready'}
-           onClick={testTemplateConnection}><Icon name="link"/>{connectionBusy?'测试中…':'测试连接'}</button>}
+           ref={connectionButton} onClick={testTemplateConnection}><Icon name="link"/>{connectionBusy?'测试中…':'测试连接'}</button>}
          {deleteConfirm&&<button type="button" disabled={deleting} onClick={()=>setDeleteConfirm(false)}>取消</button>}
          {edit.templateId&&<button type="button" disabled={deleting} onClick={deleteTemplate}>{deleteConfirm?'确认删除':'删除模板'}</button>}
        </div>
        <button className="primary" type="submit" disabled={deleting||!!edit.templateId&&credentials?.status!=='ready'}>保存模板</button>
      </footer>
-     <div className="connection-status" role="status">{connection?(connectionResult[connection]||connectionResult.unknown):null}</div>
    </form>:null}</div>}
    {!page&&(historyOpen?<>
      <div className="section settings-fixed-heading"><IconButton className="tool" label="返回" icon="back" onClick={closeHistory}/><h1 ref={historyHeading} tabIndex={-1}>历史记录</h1></div>
@@ -654,6 +658,13 @@ function App(){
      <span role="alert">{error}</span><IconButton className="tool" icon="close" label="关闭提示"
        onClick={()=>{setErrorPaused(false);setError('');}}/>
    </div>:notice&&(!transferOpen||notice!=='已加入队列')&&<div className="toast" role="status">{notice}</div>}
+   {dialogKind==='connection'&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)setConnection(null);}}>
+     <div className="modal" ref={modal} role="dialog" aria-modal="true" aria-labelledby={connectionTitle} aria-describedby={connectionDescription}>
+       <strong id={connectionTitle}>连接测试结果</strong>
+       <p id={connectionDescription}>{connectionResult[connection]||connectionResult.unknown}</p>
+       <div><button type="button" className="primary" onClick={()=>setConnection(null)}>确定</button></div>
+     </div>
+   </div>}
    {!prompt&&about&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)closeAbout();}}>
      <div className="modal about" ref={modal} role="dialog" aria-modal="true" aria-label="关于 MinioDropLink">
        <IconButton className="tool about-close" label="关闭关于" icon="close" onClick={closeAbout}/>

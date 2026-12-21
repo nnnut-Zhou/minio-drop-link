@@ -661,6 +661,7 @@ fn explorer_worker(app:AppHandle,listener:Option<explorer_ipc::Listener>,initial
 }
 #[tauri::command] fn queue_state(s:State<'_,AppState>)->engine::Snapshot{s.engine.snapshot()}
 #[tauri::command] fn stop_queue(s:State<'_,AppState>){s.engine.stop();}
+#[tauri::command] fn dismiss_failed_transfer(s:State<'_,AppState>,id:String)->bool{s.engine.dismiss_failed_transfer(&id)}
 fn unix(t:SystemTime)->Option<i64>{
     i64::try_from(t.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()
 }
@@ -932,7 +933,7 @@ pub fn run(){
     let explorer_listener=explorer_ipc::start().ok();
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![bootstrap,template_credentials,save_template,select_template,set_explorer_default,reorder_templates,delete_template,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,open_contact_email,open_project,open_updates,pick_files,queue_state,stop_queue,history_recent,history_list,history_copy,history_source,history_reveal_source,history_check,check_link,test_template_connection,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
+        .invoke_handler(tauri::generate_handler![bootstrap,template_credentials,save_template,select_template,set_explorer_default,reorder_templates,delete_template,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,open_contact_email,open_project,open_updates,pick_files,queue_state,stop_queue,dismiss_failed_transfer,history_recent,history_list,history_copy,history_source,history_reveal_source,history_check,check_link,test_template_connection,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
         .setup(move |app|{
             let exe=std::env::current_exe()?;
             let sidecar=exe.with_file_name("mc.exe");

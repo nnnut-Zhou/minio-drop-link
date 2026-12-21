@@ -201,6 +201,7 @@ pub struct JobView {
     pub progress: Option<Progress>,
     pub action: Option<&'static str>,
     pub archived: bool,
+    pub dismissible: bool,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -232,6 +233,7 @@ struct State {
     revision: u64,
     notice: Option<&'static str>,
     recent_batch: Vec<String>,
+    dismissed_failures: std::collections::HashSet<String>,
 }
 impl State {
     fn tick(&mut self) { self.revision = self.revision.wrapping_add(1); }
@@ -250,6 +252,7 @@ impl State {
         });
         if !removed.is_empty(){
             self.recent_batch.retain(|id|!removed.contains(id));
+            self.dismissed_failures.retain(|id|!removed.contains(id));
             self.tick();
         }
     }
@@ -369,7 +372,7 @@ impl Engine {
     pub fn new(executable: PathBuf, session_root: PathBuf) -> Self {
         Self { inner: Arc::new(Inner {
             executable, session_root,
-            state: Mutex::new(State { jobs: Vec::new(), run: None, revision: 0, notice: None, recent_batch: Vec::new() }),
+            state: Mutex::new(State { jobs: Vec::new(), run: None, revision: 0, notice: None, recent_batch: Vec::new(), dismissed_failures: Default::default() }),
         }), completed_link_hook: None }
     }
     pub fn with_completed_link_hook(mut self, hook: impl Fn(CompletedLink) -> bool + Send + Sync + 'static) -> Self {
@@ -480,14 +483,30 @@ impl Engine {
     pub fn snapshot(&self) -> Snapshot {
         let s = self.state();
         let now = Instant::now();
-        Snapshot { jobs: s.jobs.iter().map(|j| {
+        Snapshot { jobs: s.jobs.iter().filter(|j|!s.dismissed_failures.contains(&j.view.id)).map(|j| {
             let mut v = j.view.clone();
+            v.dismissible = Self::failed_record(&v,s.run.is_none());
             if s.run.is_none() {
                 if j.link.as_ref().is_some_and(|(_, expiry)| *expiry > now) { v.action = Some("copy"); }
                 else if v.phase == Phase::Uploaded { v.action = Some("retry"); }
             }
             v
         }).collect(), running: s.run.is_some(), revision: s.revision, notice: s.notice }
+    }
+    fn failed_record(view: &JobView, idle: bool)->bool {
+        // Uploaded with detail is a sign failure. While a worker owns the
+        // queue, an uploaded job may be about to retry, so do not hide it.
+        matches!(view.phase,Phase::Uncertain|Phase::SourceChanged) ||
+            idle && view.phase==Phase::Uploaded && view.detail.is_some()
+    }
+    pub fn dismiss_failed_transfer(&self,id:&str)->bool {
+        let mut s=self.state();
+        if !s.jobs.iter().any(|j|j.view.id==id&&Self::failed_record(&j.view,s.run.is_none())) { return false; }
+        // Do not remove a vector element while a worker holds a numeric
+        // index. Ordinary history compaction reaps the tombstone later.
+        if !s.dismissed_failures.insert(id.to_owned()){return false;}
+        s.tick();
+        true
     }
     pub fn is_running(&self) -> bool { self.state().run.is_some() }
     pub fn transfer_counts(&self) -> (usize,usize) {
@@ -535,7 +554,7 @@ impl Engine {
     pub fn retry_sign(&self, id: &str) -> Result<(), String> {
         let mut s = self.state();
         if s.run.is_some() { return Err("当前批次仍在运行。".into()); }
-        let i = s.jobs.iter().position(|j| j.view.id == id && j.view.phase == Phase::Uploaded && j.destination.is_some())
+        let i = s.jobs.iter().position(|j| j.view.id == id && !s.dismissed_failures.contains(id) && j.view.phase == Phase::Uploaded && j.destination.is_some())
             .ok_or_else(|| "没有可重试签名的对象。".to_owned())?;
         s.recent_batch.clear();
         s.notice = None;
@@ -761,7 +780,7 @@ fn prepare_job(path: PathBuf, destination: Arc<Destination>) -> Result<Job, Stri
     if is_reparse(&meta) { return Err("不支持作为链接的文件。".into()); }
     let original = FileIdentity::new(meta).map_err(|_| "不能访问文件。")?;
     let view = JobView { id: Uuid::new_v4().simple().to_string(), name, phase: Phase::Queued,
-        detail: None, progress: None, action: None, archived: false };
+        detail: None, progress: None, action: None, archived: false, dismissible: false };
     Ok(Job { view, original, path, destination: Some(destination), key, link: None })
 }
 fn is_reparse(meta: &Metadata) -> bool {
@@ -1404,7 +1423,7 @@ mod tests {
         let key=frozen.object_key("现场.jpg").unwrap();
         let original_path=PathBuf::from(r"C:\成品 Private\现场.jpg");
         engine.state().jobs.push(Job {
-            view:JobView { id:"prior-job".into(),name:"现场.jpg".into(),phase:Phase::Uploaded,detail:None,progress:None,action:None,archived:false },
+            view:JobView { id:"prior-job".into(),name:"现场.jpg".into(),phase:Phase::Uploaded,detail:None,progress:None,action:None,archived: false, dismissible: false },
             original:FileIdentity { size:0,modified:SystemTime::now() },path:original_path.clone(),destination:Some(frozen),
             key:key.clone(),link:None,
         });
@@ -1437,7 +1456,7 @@ mod tests {
         assert!(!snapshot.contains("fixture-only-secret-URL")&&!snapshot.contains("成品 Private")&&!snapshot.contains("sourcePath"));
         let no_storage=Engine::new(PathBuf::new(),PathBuf::new()).with_completed_link_hook(|_|false);
         no_storage.state().jobs.push(Job {
-            view:JobView { id:"new-job".into(),name:"源文件.jpg".into(),phase:Phase::Uploaded,detail:None,progress:None,action:None,archived:false },
+            view:JobView { id:"new-job".into(),name:"源文件.jpg".into(),phase:Phase::Uploaded,detail:None,progress:None,action:None,archived: false, dismissible: false },
             original:FileIdentity { size:0,modified:SystemTime::now() },path:PathBuf::new(),
             destination:Some(Arc::new(current)), key,link:None,
         });
@@ -1519,6 +1538,41 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn dismissing_failed_progress_keeps_worker_indices_counts_and_completed_history() {
+        let engine=Engine::new(PathBuf::new(),PathBuf::new());
+        let row=|id:&str,phase,detail| Job {
+            view:JobView {id:id.into(),name:format!("{id}.txt"),phase,detail,progress:None,action:None,archived:phase==Phase::Complete,dismissible:false},
+            original:FileIdentity{size:0,modified:SystemTime::UNIX_EPOCH},path:PathBuf::from("synthetic.txt"),
+            destination:None,key:String::new(),link:None,
+        };
+        let mut s=engine.state();
+        s.jobs=vec![row("done",Phase::Complete,None),row("fail",Phase::Uncertain,Some("synthetic failed")),
+            row("active",Phase::Uploading,None),row("next",Phase::Queued,None),
+            row("sign",Phase::Uploaded,Some("synthetic sign failed"))];
+        s.run=Some(Arc::new(AtomicBool::new(false)));
+        let revision=s.revision;
+        drop(s);
+        assert!(!engine.dismiss_failed_transfer("done"));
+        assert!(!engine.dismiss_failed_transfer("active"));
+        assert!(!engine.dismiss_failed_transfer("next"));
+        assert!(!engine.dismiss_failed_transfer("sign"));
+        assert!(engine.dismiss_failed_transfer("fail"));
+        assert!(!engine.dismiss_failed_transfer("fail"));
+        assert_eq!(engine.transfer_counts(),(1,1));
+        let snapshot=engine.snapshot();
+        assert!(snapshot.running);
+        assert_ne!(snapshot.revision,revision);
+        assert_eq!(snapshot.jobs.iter().map(|j|j.id.as_str()).collect::<Vec<_>>(),["done","active","next","sign"]);
+        let mut s=engine.state();
+        assert_eq!(s.jobs[2].view.id,"active");
+        assert!(s.jobs[0].view.archived);
+        s.run=None;
+        drop(s);
+        assert!(engine.dismiss_failed_transfer("sign"));
+        assert!(!engine.snapshot().jobs.iter().any(|j|j.id=="sign"));
+    }
+
     #[test]
     #[ignore = "uses the verified packaged mc.exe and the dedicated local S3 fixtures"]
     fn pinned_mc_tests_connection_against_read_only_loopback() {
