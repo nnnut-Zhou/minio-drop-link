@@ -12,6 +12,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 2
           ref: 426de0ee449f070184c632e99dc84d1a8ff17a4e
       - name: Verify exact source excludes deferred systems
         shell: pwsh
