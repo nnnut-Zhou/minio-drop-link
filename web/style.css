@@ -438,8 +438,6 @@ button.tool.close { --hover-halo: var(--danger); }
 .transfer-progress.indeterminate>span { width:24%; opacity:.55; transform:translateX(-100%); animation:transfer-sweep 1.55s ease-in-out infinite; }
 @keyframes transfer-sweep { 0%{transform:translateX(-100%)} 100%{transform:translateX(420%)} }
 @media (prefers-reduced-motion:reduce){ .transfer-progress.indeterminate>span { transform:none; } }
-.connection-status { color:var(--muted); font-size:12px; }
-.connection-status:empty { display:none; }
 .settings form { display: grid; gap: 7px; }
 .section { display: flex; align-items: center; gap: 8px; padding-bottom: 3px; }
 .section h1 { margin: 0; font-size: 17px; font-weight: 670; }

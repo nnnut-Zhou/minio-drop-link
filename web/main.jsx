@@ -164,7 +164,7 @@ const connectionResult={
   missing:'上传地址已连通，但指定桶不存在。',
   denied:'服务器已响应，当前账号无权确认指定桶。',
   unreachable:'无法连接上传地址，请核对地址、网络或证书。',
-  unknown:'服务器未能确认桶是否存在。'
+  unknown:'未能确认连接或桶状态，请检查配置后重试。'
 };
 const connectionFields=['upload','access','secret','bucket'];
 
@@ -233,7 +233,8 @@ function App(){
     }
     setPageRaw(next);
   }
-  const dialogKind=prompt||(about?'about':'');
+  const connectionButton=useRef(null),connectionTitle=useId(),connectionDescription=useId();
+  const dialogKind=prompt||(about?'about':page==='template'&&connection?'connection':'');
   const target=prefs.templates.find(t=>t.name===prefs.selectedTemplate);
   function apply(x){setPrefs(x);setReady(true);}
   function flash(n,duration=1250){clearTimeout(flashTimer.current);setNotice(n);flashTimer.current=setTimeout(()=>setNotice(''),duration);}
@@ -325,7 +326,7 @@ function App(){
     connectionRunning.current=true;setConnectionBusy(true);setConnection(null);
     try{
       const result=await invoke('test_template_connection',{template:{upload,access,secret,bucket}});
-      if(revision===connectionRevision.current)setConnection(result?.status||'unknown');
+      if(revision===connectionRevision.current)setConnection(Object.hasOwn(connectionResult,result?.status)?result.status:'unknown');
     }catch{
       if(revision===connectionRevision.current)setConnection('unknown');
     }finally{
@@ -366,12 +367,12 @@ function App(){
   useEffect(()=>{if(page)settingsFocus.current?.focus();},[page]);
   useEffect(()=>{
     if(!dialogKind)return;
-    const previous=dialogKind==='about'?aboutButton.current:document.activeElement;
+    const previous=dialogKind==='about'?aboutButton.current:dialogKind==='connection'?connectionButton.current:document.activeElement;
     modal.current?.querySelector('button')?.focus({preventScroll:true});
     function modalKey(e){
       if(e.key==='Escape'){
         e.preventDefault();e.stopPropagation();
-        if(dialogKind==='about')closeAbout();else dismissPrompt();
+        if(dialogKind==='about')closeAbout();else if(dialogKind==='connection')setConnection(null);else dismissPrompt();
         return;
       }
       if(e.key!=='Tab')return;
@@ -607,13 +608,12 @@ function App(){
      <footer className="settings-footer">
        <div className="settings-actions">
          {!deleteConfirm&&<button type="button" className="quiet" disabled={connectionBusy||!!edit.templateId&&credentials?.status!=='ready'}
-           onClick={testTemplateConnection}><Icon name="link"/>{connectionBusy?'测试中…':'测试连接'}</button>}
+           ref={connectionButton} onClick={testTemplateConnection}><Icon name="link"/>{connectionBusy?'测试中…':'测试连接'}</button>}
          {deleteConfirm&&<button type="button" disabled={deleting} onClick={()=>setDeleteConfirm(false)}>取消</button>}
          {edit.templateId&&<button type="button" disabled={deleting} onClick={deleteTemplate}>{deleteConfirm?'确认删除':'删除模板'}</button>}
        </div>
        <button className="primary" type="submit" disabled={deleting||!!edit.templateId&&credentials?.status!=='ready'}>保存模板</button>
      </footer>
-     <div className="connection-status" role="status">{connection?(connectionResult[connection]||connectionResult.unknown):null}</div>
    </form>:null}</div>}
    {!page&&(historyOpen?<>
      <div className="section settings-fixed-heading"><IconButton className="tool" label="返回" icon="back" onClick={closeHistory}/><h1 ref={historyHeading} tabIndex={-1}>历史记录</h1></div>
@@ -654,6 +654,13 @@ function App(){
      <span role="alert">{error}</span><IconButton className="tool" icon="close" label="关闭提示"
        onClick={()=>{setErrorPaused(false);setError('');}}/>
    </div>:notice&&(!transferOpen||notice!=='已加入队列')&&<div className="toast" role="status">{notice}</div>}
+   {dialogKind==='connection'&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)setConnection(null);}}>
+     <div className="modal" ref={modal} role="dialog" aria-modal="true" aria-labelledby={connectionTitle} aria-describedby={connectionDescription}>
+       <strong id={connectionTitle}>连接测试结果</strong>
+       <p id={connectionDescription}>{connectionResult[connection]||connectionResult.unknown}</p>
+       <div><button type="button" className="primary" onClick={()=>setConnection(null)}>确定</button></div>
+     </div>
+   </div>}
    {!prompt&&about&&<div className="scrim" onClick={e=>{if(e.target===e.currentTarget)closeAbout();}}>
      <div className="modal about" ref={modal} role="dialog" aria-modal="true" aria-label="关于 MinioDropLink">
        <IconButton className="tool about-close" label="关闭关于" icon="close" onClick={closeAbout}/>
