@@ -4,7 +4,7 @@
 
 Windows 上拖放上传到 MinIO，并从另一地址生成同一文件的下载链接。
 
-**v0.5.1 · Windows x64：** [安装版](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.1/MinioDropLink-v0.5.1-windows-x64-setup.exe) · [便携版](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.1/MinioDropLink-v0.5.1-windows-x64.zip) · [发布说明与 SHA-256](https://github.com/nnnut-Zhou/minio-drop-link/releases/tag/v0.5.1)
+**v0.5.2 · Windows x64：** [安装版](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.2/MinioDropLink-v0.5.2-windows-x64-setup.exe) · [便携版](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.2/MinioDropLink-v0.5.2-windows-x64.zip) · [发布说明与 SHA-256](https://github.com/nnnut-Zhou/minio-drop-link/releases/tag/v0.5.2)
 
 ![MinioDropLink v0.5.0：浅色迷你窗口和暗色展开历史（合成示例）](docs/images/miniodroplink-v0.5.0-ui.png)
 

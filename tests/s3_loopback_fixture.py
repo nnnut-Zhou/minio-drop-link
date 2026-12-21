@@ -1,12 +1,8 @@
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+"""Shared localhost S3 fixture; no app or subprocess entry point."""
 from email.utils import formatdate
-from urllib.parse import urlsplit, parse_qs, unquote
-import argparse
-import hashlib
-import pathlib
-import subprocess
-import threading
+from http.server import BaseHTTPRequestHandler
 import time
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 class S3(BaseHTTPRequestHandler):
@@ -75,25 +71,3 @@ class S3(BaseHTTPRequestHandler):
         self.objects[path] = (size, marker)
         self._reply(200, headers={"ETag": '"77ea0c2a31f3f019b1b127a1cc2a200a"'})
 
-
-def test():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("smoke", type=pathlib.Path)
-    ap.add_argument("mc", type=pathlib.Path)
-    args = ap.parse_args()
-    expected = "c8db13ebeda31497f354c0e950809db0ae9b2a2a69b8afee68c128c37300c157"
-    assert hashlib.sha256(args.mc.read_bytes()).hexdigest() == expected
-    with ThreadingHTTPServer(("127.0.0.1", 0), S3) as server:
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
-        worker.start()
-        try:
-            subprocess.run([str(args.smoke.resolve()), "--real", str(args.mc.resolve()),
-                            "http://127.0.0.1:%d" % server.server_port], check=True, timeout=120)
-        finally:
-            server.shutdown()
-            worker.join()
-        assert len(S3.objects) == 1, "retry wrote duplicate objects"
-
-
-if __name__ == "__main__":
-    test()
