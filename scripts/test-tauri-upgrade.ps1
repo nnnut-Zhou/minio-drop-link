@@ -229,6 +229,14 @@ function Assert-StartToastIdentity {
             throw 'The installed Start link does not identify the native notification sender.'
         }
         Write-Host 'PASS: packaged Start link exposes the exact Windows notification sender identity.'
+        if (!$env:MDL_DIRECT_IDENTITY_PROBE) { throw 'The independent direct-read identity test is required.' }
+        $stat=@(& $env:MDL_DIRECT_IDENTITY_PROBE | ForEach-Object { $_ })
+        $stat | Write-Host
+        if ($LASTEXITCODE -ne 0 -or 'install_registration=consistent' -cnotin $stat -or
+            'aumid_user_class=present' -cnotin $stat -or 'shortcut_aumid=match' -cnotin $stat) {
+            throw 'Direct Shell Link property store or per-user notification identity failed after a real overlay.'
+        }
+        Write-Host 'PASS: independent direct .lnk IPropertyStore and per-user application identity matched after overlay.'
     } finally {
         foreach ($obj in @($entry,$folder,$shell)) {
             if ($null -ne $obj -and [Runtime.InteropServices.Marshal]::IsComObject($obj)) {
