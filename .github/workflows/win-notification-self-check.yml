@@ -26,7 +26,7 @@ jobs:
           $cmd=Join-Path $out 'build.cmd'
           @('@echo off',('call "'+$vc+'" x64 10.0.26100.0'),'if errorlevel 1 exit /b %errorlevel%',
             'if /I not "%VSCMD_ARG_TGT_ARCH%"=="x64" exit /b 9',
-            ('cl /nologo /std:c++17 /EHsc /W4 /O2 /utf-8 /DUNICODE /D_UNICODE /MT /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" "'+(Join-Path $src 'WindowsNotificationCheck.cpp')+'" /Fe:MinioDropLink-NotificationCheck.exe /link /subsystem:console')) | Set-Content -Encoding Ascii -LiteralPath $cmd
+            ('cl /nologo /std:c++20 /EHsc /W4 /O2 /utf-8 /DUNICODE /D_UNICODE /MT /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" "'+(Join-Path $src 'WindowsNotificationCheck.cpp')+'" /Fe:MinioDropLink-NotificationCheck.exe /link /subsystem:console')) | Set-Content -Encoding Ascii -LiteralPath $cmd
           Push-Location $out
           try { & $env:ComSpec /d /c build.cmd; if ($LASTEXITCODE) { throw 'Win32 x64 build failed' } } finally { Pop-Location }
           $app=Join-Path $out 'MinioDropLink-NotificationCheck.exe'

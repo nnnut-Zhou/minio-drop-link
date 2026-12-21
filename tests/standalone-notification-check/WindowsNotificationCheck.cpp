@@ -239,6 +239,14 @@ static int run_probe(int argc, wchar_t* argv[]) try {
     }
     struct Apartment { ~Apartment() { RoUninitialize(); } } apartment;
     const bool shortcut = report_shortcut();
+    try {
+        const auto history=ToastNotificationManager::History().GetHistory(kAppId);
+        hrline("app_history_hr", S_OK);
+        line("app_history", history.Size() == 0 ? "empty" : "present");
+    } catch (const winrt::hresult_error& e) {
+        hrline("app_history_hr",e.code());
+        line("app_history","query-failed");
+    }
     ToastNotifier notifier{nullptr};
     try {
         notifier = ToastNotificationManager::CreateToastNotifier(kAppId);
