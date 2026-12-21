@@ -12,7 +12,7 @@ import time
 from http.server import ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 
-from real_mc_loopback import S3
+from s3_loopback_fixture import S3
 
 
 MC_SHA256 = "c8db13ebeda31497f354c0e950809db0ae9b2a2a69b8afee68c128c37300c157"

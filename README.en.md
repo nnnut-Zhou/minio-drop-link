@@ -4,7 +4,7 @@
 
 Drag files into this Windows app to upload them to MinIO and create download links through a separate address.
 
-**v0.5.1 · Windows x64:** [Installer](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.1/MinioDropLink-v0.5.1-windows-x64-setup.exe) · [Portable ZIP](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.1/MinioDropLink-v0.5.1-windows-x64.zip) · [Release notes and SHA-256](https://github.com/nnnut-Zhou/minio-drop-link/releases/tag/v0.5.1)
+**v0.5.2 · Windows x64:** [Installer](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.2/MinioDropLink-v0.5.2-windows-x64-setup.exe) · [Portable ZIP](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.2/MinioDropLink-v0.5.2-windows-x64.zip) · [Release notes and SHA-256](https://github.com/nnnut-Zhou/minio-drop-link/releases/tag/v0.5.2)
 
 ![MinioDropLink v0.5.0: light compact window and dark expanded history (synthetic examples)](docs/images/miniodroplink-v0.5.0-ui.png)
 
