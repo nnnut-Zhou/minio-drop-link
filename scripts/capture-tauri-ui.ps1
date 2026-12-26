@@ -344,8 +344,8 @@ $script:lastHomeWidthDiagnostic = ''
 function Native-WidthMatches([int]$expectedDip) {
     if ($homeActivityMode) {
         $process.Refresh()
-        $current=$process.MainWindowHandle
-        if($current -eq [IntPtr]::Zero -or ![MdlQaBackdrop]::IsWindowVisible($current) -or ![MdlQaBackdrop]::FocusExact($current,$process.Id)){return $false}
+        $current=[MdlQaBackdrop]::FindOwnedMainWindow($process.Id)
+        if($current -eq [IntPtr]::Zero -or ![MdlQaBackdrop]::FocusExact($current,$process.Id)){return $false}
         if($script:nativeQaWindow -ne $current){
             Write-Host 'Home native top-level HWND refreshed after foreground acquisition.'
             $script:nativeQaWindow=$current
@@ -1945,6 +1945,21 @@ public sealed class MdlQaBackdrop : Form {
     }
     [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window,uint command);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr window,System.Text.StringBuilder text,int capacity);
+    public static IntPtr FindOwnedMainWindow(int processId) {
+        // A Tauri tray helper can be visible and 16x16; never focus that
+        // instead of the actual app. Only inspect our exact launched PID.
+        var seen=new System.Collections.Generic.HashSet<IntPtr>();
+        for(IntPtr h=GetTopWindow(IntPtr.Zero);h!=IntPtr.Zero&&seen.Add(h);h=GetWindow(h,2)){
+            uint owner;
+            if(GetWindowThreadProcessId(h,out owner)==0||owner!=(uint)processId||!IsWindowVisible(h))continue;
+            var title=new System.Text.StringBuilder(128);GetWindowText(h,title,title.Capacity);
+            if(!String.Equals(title.ToString(),"MinioDropLink",StringComparison.Ordinal))continue;
+            Rectangle r=AppBounds(h);
+            if(r.Width>=100&&r.Height>=100)return h;
+        }
+        return IntPtr.Zero;
+    }
     private static bool NoOtherVisibleWindow(Rectangle area,IntPtr app,IntPtr backdrop) {
         // Conservative z-order exclusion also rejects foreign windows too
         // small to be detected by the regular synthetic hit-test grid.
@@ -2473,8 +2488,8 @@ try {
         if (!$hasBackdrop) { throw 'Home Activity requires a verified disposable synthetic backdrop.' }
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
         $script:nativeQaWindow = Wait-NativeUI {
-            $process.Refresh(); $h=$process.MainWindowHandle
-            if ($h -ne [IntPtr]::Zero -and [MdlQaBackdrop]::IsWindowVisible($h)) { $h }
+            $process.Refresh(); $h=[MdlQaBackdrop]::FindOwnedMainWindow($process.Id)
+            if ($h -ne [IntPtr]::Zero) { $h }
         } 'native Home Activity HWND from exact packaged entry point' 125
         if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) { throw 'Could not foreground the exact Home Activity HWND.' }
         try { Verify-HomeActivity } catch {

@@ -22,10 +22,9 @@ permissions:
   contents: read
 jobs:
   windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.desktop_candidate || github.ref != 'refs/heads/feature/home-history-stream'
     runs-on: windows-2025
     timeout-minutes: 32
-    env:
-      SPRING_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_candidate && github.ref == 'refs/heads/feature/home-history-stream' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -92,45 +91,9 @@ jobs:
             ${{ runner.temp }}/mdl-tauri-package/*.sha256
           if-no-files-found: error
           retention-days: 1
-      - name: Verify real native spring, rapid reversal and reduced motion
-        id: spring_native
-        if: env.SPRING_PREVIEW == 'true'
-        shell: pwsh
-        run: |
-          cargo test --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml --bin MinioDropLink history::tests::seed_windows_home_fixture -- --exact --ignored --test-threads=1
-          if($LASTEXITCODE -ne 0){throw 'Synthetic Home fixture seed failed'}
-          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip'
-          $out=Join-Path $env:RUNNER_TEMP 'mdl-spring-native'
-          $failures=@()
-          foreach($theme in @('light','dark')){
-            $switches=@()
-            if($theme -eq 'dark'){$switches+= '-HomeAlignmentDark'}
-            powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeTuneOnly @switches
-            if($LASTEXITCODE -ne 0 -and !(Test-Path -LiteralPath (Join-Path $out "home-align-1-$theme.png"))){
-              Write-Host "Retrying missing startup once in $theme"
-              powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeTuneOnly @switches
-            }
-            if($LASTEXITCODE -ne 0){$failures+= $theme}
-          }
-          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeAlignmentReduced
-          if($LASTEXITCODE -ne 0 -and !(Test-Path -LiteralPath (Join-Path $out 'home-align-1-light-reduced.png'))){
-            powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeAlignmentReduced
-          }
-          if($LASTEXITCODE -ne 0){$failures+= 'reduced-motion'}
-          if($failures.Count){throw "Native resize checks incomplete: $($failures -join ', ')"}
-      - name: Retain actual native size traces and synthetic crops
-        if: always() && steps.spring_native.outcome != 'skipped'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: native-spring-evidence
-          path: |
-            ${{ runner.temp }}/mdl-spring-native/*.png
-            ${{ runner.temp }}/mdl-spring-native/*.csv
-          retention-days: 1
-          if-no-files-found: warn
       - name: Verify native Home alignment, page rails and motion
         id: home_alignment
-        if: env.SPRING_PREVIEW != 'true' && github.event_name == 'workflow_dispatch' && inputs.home_alignment
+        if: github.event_name == 'workflow_dispatch' && inputs.home_alignment
         shell: pwsh
         run: |
           cargo test --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml --bin MinioDropLink history::tests::seed_windows_home_fixture -- --exact --ignored --test-threads=1
@@ -167,7 +130,6 @@ jobs:
           if-no-files-found: warn
       - name: Verify pinned Windows mc through the Rust worker on loopback
         id: mc_loopback
-        if: env.SPRING_PREVIEW != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -178,7 +140,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Pinned mc loopback upload failed' }
       - name: Exercise v0.4.0 direct coverage and restart compatibility on Windows
         id: upgrade
-        if: env.SPRING_PREVIEW != 'true'
         continue-on-error: true
         shell: powershell
         run: |
@@ -187,7 +148,6 @@ jobs:
           ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.5.2-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.5.2-windows-x64.zip') -GateProbeInstaller $gate
       - name: Verify WinHTTP refuses an untrusted local certificate without changing trust
         id: winhttp_tls
-        if: env.SPRING_PREVIEW != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -195,13 +155,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'WinHTTP TLS loopback failed.' }
       - name: Verify single and multi-file classic Windows Shell dispatch
         id: explorer_shell
-        if: env.SPRING_PREVIEW != 'true'
         continue-on-error: true
         shell: powershell
         run: ./scripts/test-tauri-explorer.ps1
       - name: Verify packaged Explorer defaults, background queue and persisted pin
         id: explorer_app
-        if: env.SPRING_PREVIEW != 'true'
         continue-on-error: true
         shell: powershell
         run: |
@@ -209,7 +167,7 @@ jobs:
           ./scripts/test-tauri-explorer-app.ps1 -PortableZip $zip
       - name: Verify packaged Home activity, clear and persistent history
         id: home_activity
-        if: env.SPRING_PREVIEW != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -287,7 +245,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
       - name: Require all applicable acceptance checks
-        if: always() && env.SPRING_PREVIEW != 'true'
+        if: always()
         shell: pwsh
         env:
           MC_RESULT: ${{ steps.mc_loopback.outcome }}
@@ -336,3 +294,88 @@ jobs:
             ${{ runner.temp }}/mdl-host-glass-*/*.csv
           if-no-files-found: warn
           retention-days: 1
+
+  spring_qa_reuse:
+    if: github.event_name == 'workflow_dispatch' && !inputs.desktop_candidate && github.ref == 'refs/heads/feature/home-history-stream'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Download previously verified exact Windows package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51981749514
+          artifact-ids: 17925282748
+          path: ${{ runner.temp }}/mdl-tauri-package
+      - name: Validate reused package before native testing
+        shell: pwsh
+        run: |
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-21db3c70ab939d4dd602c1c766f9cd1044b444f3/MinioDropLink-v0.5.2-windows-x64.zip'
+          $hash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($hash -cne 'c5e4851ba828b34a8b82aee004bbb2da56b6344e75b3b3bc2119d4d394670191'){throw 'Exact reused portable digest mismatch'}
+          python -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); sys.exit(1 if z.testzip() else 0)" $zip
+          if($LASTEXITCODE -ne 0){throw 'Reused portable ZIP CRC check failed'}
+      - name: Seed synthetic same-user DPAPI history without recompiling
+        shell: powershell
+        run: |
+          if($env:GITHUB_ACTIONS -ne 'true'){throw 'Disposable runner only'}
+          $root=Join-Path $env:RUNNER_TEMP 'mdl-home-appdata-v1'
+          if(Test-Path -LiteralPath $root){throw 'Refusing existing synthetic fixture'}
+          $dir=New-Item -ItemType Directory -Path (Join-Path $root 'MinioDropLink\history-v1')
+          Add-Type -AssemblyName System.Security
+          $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          foreach($i in 1..56){
+            $id='{0:x32}' -f $i;$file="QA-home-$i.txt";$key="jobs/synthetic-$i/$file"
+            $data=@{document='MinioDropLinkCompletedLink';version=1;sequence=$i;link=@{id=$id;fileName=$file;templateName='QA Home';url=("https://download.example.invalid:9443/test-bucket/"+$key+"?X-Amz-Signature=fixture-only");completedAt=$now;expiresAt=$now+3600;target=@{download='https://download.example.invalid:9443/';bucket='test-bucket';prefix='jobs';objectKey=$key}};check=$null}
+            $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($data|ConvertTo-Json -Compress -Depth 6))
+            try{[IO.File]::WriteAllBytes((Join-Path $dir.FullName "$id.dat"),[Security.Cryptography.ProtectedData]::Protect($bytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))}finally{[Array]::Clear($bytes,0,$bytes.Length)}
+          }
+      - name: Sample exact native spring and actual reverse clicks
+        shell: pwsh
+        run: |
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-21db3c70ab939d4dd602c1c766f9cd1044b444f3/MinioDropLink-v0.5.2-windows-x64.zip'
+          $out=Join-Path $env:RUNNER_TEMP 'mdl-spring-qa'
+          $failures=@()
+          foreach($theme in @('dark','light')){
+            $switches=@()
+            if($theme -eq 'dark'){$switches+= '-HomeAlignmentDark'}
+            powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeTuneOnly @switches
+            if($LASTEXITCODE -ne 0){$failures+=$theme}
+          }
+          if($failures.Count){throw "Native spring checks incomplete: $($failures -join ', ')"}
+      - name: Focused native Home interaction on the identical portable byte stream
+        shell: pwsh
+        run: |
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-21db3c70ab939d4dd602c1c766f9cd1044b444f3/MinioDropLink-v0.5.2-windows-x64.zip'
+          $out=Join-Path $env:RUNNER_TEMP 'mdl-home-qa'
+          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity
+          if($LASTEXITCODE -ne 0){throw 'Home activity failed'}
+          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivityResume
+          if($LASTEXITCODE -ne 0){throw 'Home reopen/upload failed'}
+          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivityFirstRun
+          if($LASTEXITCODE -ne 0){throw 'Home first-run failed'}
+      - name: Retain native spring paths and crops
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: spring-reused-native-evidence
+          path: |
+            ${{ runner.temp }}/mdl-spring-qa/*.png
+            ${{ runner.temp }}/mdl-spring-qa/*.csv
+          retention-days: 1
+          if-no-files-found: warn
+      - name: Retain only synthetic compositor screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: home-activity-reused-native-ui
+          path: ${{ runner.temp }}/mdl-home-qa/*.png
+          retention-days: 1
+          if-no-files-found: warn
