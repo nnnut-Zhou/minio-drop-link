@@ -305,7 +305,7 @@ function Verify-HomeActivity {
                 Click-ExactNativeControl (Get-QAHomeButton '模板管理') 'polish templates'
                 Wait-NativeFixedSettings 'Polish Template manager'
                 Native-Frame "rails-templates-$theme"
-                Click-ExactNativeControl (Get-QAHomeButton '返回') 'Template manager back'
+                Click-ExactNativeControl (Get-QAHomeButton '返回设置') 'Template manager back'
                 Wait-NativeFixedSettings 'Polish settings'
                 Click-ExactNativeControl (Get-QAHomeButton '设置') 'return Home'
                 $null=Wait-NativeUI { (Native-WidthMatches 232) -and [Math]::Abs((Home-VisualHeight)-$homeBounds.Height/$scale) -le 2 } 'Home settled after rails' 100
