@@ -9,6 +9,10 @@ const DIRECTORY: &str = "history-v1";
 const PAGE_SIZE: usize = 50;
 const RECENT_SIZE: usize = 5;
 const MAX_RECORD: usize = 128 * 1024;
+const HOME_MARK: &str = "home-cleared.dat";
+const HOME_DOCUMENT: &str = "MinioDropLinkHomeVisibility";
+const HOME_LOAD_ERROR: &str = "无法读取首页显示状态。完整历史记录未更改。";
+const HOME_SAVE_ERROR: &str = "无法清空首页显示。完整历史记录未更改。";
 const DOCUMENT: &str = "MinioDropLinkCompletedLink";
 const LOAD_ERROR: &str = "历史记录无法读取或不属于当前 Windows 用户。原文件未更改。";
 const SAVE_ERROR: &str = "无法保存到本地历史记录，已有记录未更改。";
@@ -89,6 +93,20 @@ pub struct HistoryPage {
     pub templates: Vec<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomePage {
+    pub records: Vec<RecordView>,
+    pub next_cursor: Option<String>,
+    pub cleared_through: String,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeClear { pub cleared_through: String }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct HomeMarker { document: String, version: u8, cleared_through: u64 }
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Stored {
@@ -112,9 +130,15 @@ impl Stored {
 
 /// One user-scoped encrypted file per completed link. Per-record writes avoid rewriting
 /// prior credentials or enlarging a shared index; only sanitized view data stays cached.
+struct HistoryIndex {
+    rows: BTreeMap<String, RecordView>,
+    // Native success sequence; ID breaks ties for legacy records without dropping either.
+    home_order: BTreeSet<(u64,String)>,
+    home_mark: Result<u64,String>,
+}
 pub struct History {
     root: PathBuf,
-    index: Mutex<BTreeMap<String, RecordView>>,
+    index: Mutex<HistoryIndex>,
     last_sequence: AtomicU64,
 }
 impl History {
@@ -144,7 +168,12 @@ impl History {
             // a backup name. Never hide it and start writing replacements as if it were lost.
             if backup_ids.iter().any(|id| !index.contains_key(id)) { return Err(load()); }
         }
-        Ok(Self { root: root.to_owned(), index: Mutex::new(index), last_sequence: AtomicU64::new(last_sequence) })
+        // A damaged home visibility file must not prevent access to full history.
+        let home_mark=read_home_mark(&dir);
+        if let Ok(mark)=&home_mark { last_sequence=last_sequence.max(*mark); }
+        let home_order=index.values().map(|r| (r.sequence,r.id.clone())).collect();
+        Ok(Self { root: root.to_owned(), index: Mutex::new(HistoryIndex{rows:index,home_order,home_mark}),
+            last_sequence: AtomicU64::new(last_sequence) })
     }
     fn dir(&self) -> PathBuf { self.root.join(DIRECTORY) }
 
@@ -156,7 +185,7 @@ impl History {
         }
         if !link.validate() { return Err(INVALID.into()); }
         let mut index = self.index.lock().map_err(|_| SAVE_ERROR.to_owned())?;
-        if index.contains_key(&link.id) {
+        if index.rows.contains_key(&link.id) {
             // Stable job ID makes duplicate success notifications harmless. Never let a
             // new claim with the same ID silently replace a different signed object.
             let existing = self.read_known(&link.id)?;
@@ -177,7 +206,8 @@ impl History {
         // Reject an unexpected existing record instead of editing history outside the index.
         if read(&dir,&stored.link.id)?.is_some() { return Err(SAVE_ERROR.into()); }
         write(&dir,&stored)?;
-        index.insert(stored.link.id.clone(),stored.index_entry());
+        index.home_order.insert((sequence,stored.link.id.clone()));
+        index.rows.insert(stored.link.id.clone(),stored.index_entry());
         self.last_sequence.store(sequence,Ordering::Relaxed);
         Ok(())
     }
@@ -185,7 +215,7 @@ impl History {
     pub fn recent(&self, now: i64) -> Result<Vec<RecordView>, String> {
         let index = self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
         let mut latest: Vec<&RecordView> = Vec::with_capacity(RECENT_SIZE+1);
-        for row in index.values() {
+        for row in index.rows.values() {
             let i = latest.partition_point(|other| newest(other,row).is_le());
             if i < RECENT_SIZE {
                 latest.insert(i,row);
@@ -195,15 +225,60 @@ impl History {
         Ok(latest.into_iter().map(|r| at_time(r,now)).collect())
     }
 
+    /// Cursor paging is stable across new successes, including clock changes.
+    /// The watermark is returned on every page so stale browser reads can be discarded.
+    pub fn home_page(&self, cursor: Option<&str>, now: i64) -> Result<HomePage,String> {
+        use std::ops::Bound::{Excluded,Unbounded};
+        let index=self.index.lock().map_err(|_|HOME_LOAD_ERROR.to_owned())?;
+        let mark=*index.home_mark.as_ref().map_err(Clone::clone)?;
+        let lower=(mark,"~".to_owned()); // valid IDs contain only lowercase hex
+        let upper=cursor.map(home_cursor).transpose()?;
+        if upper.as_ref().is_some_and(|key| key<=&lower) {
+            return Ok(HomePage{records:Vec::new(),next_cursor:None,cleared_through:mark.to_string()});
+        }
+        let mut ranks=index.home_order.range((Excluded(lower),upper.map(Excluded).unwrap_or(Unbounded)))
+            .rev().take(PAGE_SIZE+1).collect::<Vec<_>>();
+        let next_cursor=if ranks.len()>PAGE_SIZE {
+            ranks.pop();
+            ranks.last().map(|key|format!("{}:{}",key.0,key.1))
+        } else {None};
+        let records=ranks.into_iter().map(|key|
+            index.rows.get(&key.1).map(|row|at_time(row,now)).ok_or_else(||HOME_LOAD_ERROR.to_owned()))
+            .collect::<Result<Vec<_>,_>>()?;
+        Ok(HomePage{records,next_cursor,cleared_through:mark.to_string()})
+    }
+    /// Serialize with native success writes, advance a durable visibility watermark,
+    /// keep all history files, paths and links untouched.
+    pub fn clear_home(&self) -> Result<HomeClear,String> {
+        let mut index=self.index.lock().map_err(|_|HOME_SAVE_ERROR.to_owned())?;
+        let previous=*index.home_mark.as_ref().map_err(Clone::clone)?;
+        let mark=self.last_sequence.load(Ordering::Relaxed);
+        if mark==previous {return Ok(HomeClear{cleared_through:mark.to_string()});}
+        let dir=self.dir();
+        for path in [&self.root,&dir] {
+            crate::settings::private_directory(path).map_err(|_|HOME_SAVE_ERROR.to_owned())?;
+        }
+        // Detect unexpected external changes rather than overwriting them.
+        if read_home_mark(&dir).ok()!=Some(previous) { index.home_mark=Err(HOME_LOAD_ERROR.into()); return Err(HOME_SAVE_ERROR.into()); }
+        if let Err(error)=write_home_mark(&dir,mark) {
+            // A failed replacement can have moved the marker. Re-read the final
+            // state (or fail closed on an orphan backup) before the next home view.
+            index.home_mark=read_home_mark(&dir).and_then(|value| if (previous..=mark).contains(&value) {Ok(value)} else {Err(HOME_LOAD_ERROR.into())});
+            return Err(error);
+        }
+        index.home_mark=Ok(mark);
+        Ok(HomeClear{cleared_through:mark.to_string()})
+    }
+
     pub fn list(&self, query: HistoryQuery, now: i64) -> Result<HistoryPage, String> {
         if query.from.is_some_and(|v| !valid_time(v)) || query.to.is_some_and(|v| !valid_time(v)) ||
             matches!((query.from,query.to),(Some(a),Some(b)) if a>=b) ||
             query.template_name.as_deref().is_some_and(|v| !valid_template(v))
         { return Err(INVALID.into()); }
         let index=self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
-        let templates=index.values().map(|r| r.template_name.as_str()).collect::<BTreeSet<_>>()
+        let templates=index.rows.values().map(|r| r.template_name.as_str()).collect::<BTreeSet<_>>()
             .into_iter().map(str::to_owned).collect();
-        let mut matching=index.values().filter(|r|
+        let mut matching=index.rows.values().filter(|r|
             query.from.is_none_or(|from| r.completed_at>=from) && query.to.is_none_or(|to| r.completed_at<to) &&
             query.template_name.as_ref().is_none_or(|name| &r.template_name==name)).collect::<Vec<_>>();
         matching.sort_unstable_by(|a,b| newest(a,b));
@@ -216,7 +291,7 @@ impl History {
     /// Native clipboard use only. Unknown expiry is not represented as known/not expired in UI.
     pub fn copyable_url(&self, id: &str, now: i64) -> Result<String, String> {
         let index = self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
-        if !valid_id(id) || !index.contains_key(id) { return Err(NOT_FOUND.into()); }
+        if !valid_id(id) || !index.rows.contains_key(id) { return Err(NOT_FOUND.into()); }
         let mut entry=self.read_known(id)?;
         if entry.link.expires_at.is_some_and(|expires| expires<=now) { return Err(EXPIRED.into()); }
         // No extra in-memory clone. The caller should send straight to the clipboard.
@@ -227,7 +302,7 @@ impl History {
     /// from the native verifier, which can classify expiry without sending a request.
     pub fn inspect_url(&self, id: &str) -> Result<String, String> {
         let index=self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
-        if !valid_id(id) || !index.contains_key(id) { return Err(NOT_FOUND.into()); }
+        if !valid_id(id) || !index.rows.contains_key(id) { return Err(NOT_FOUND.into()); }
         let mut entry=self.read_known(id)?;
         Ok(std::mem::take(&mut entry.link.url))
     }
@@ -236,24 +311,24 @@ impl History {
     /// file). Reveal must re-check actual drive/file/reparse state and fail closed.
     pub fn source_path(&self, id: &str) -> Result<Option<PathBuf>, String> {
         let index=self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
-        if !valid_id(id) || !index.contains_key(id) { return Err(NOT_FOUND.into()); }
+        if !valid_id(id) || !index.rows.contains_key(id) { return Err(NOT_FOUND.into()); }
         let mut entry=self.read_known(id)?;
         Ok(entry.link.source_path.take())
     }
     pub fn target(&self, id: &str) -> Result<Target, String> {
         let index=self.index.lock().map_err(|_| LOAD_ERROR.to_owned())?;
-        if !valid_id(id) || !index.contains_key(id) { return Err(NOT_FOUND.into()); }
+        if !valid_id(id) || !index.rows.contains_key(id) { return Err(NOT_FOUND.into()); }
         Ok(self.read_known(id)?.link.target.clone())
     }
     pub fn record_check(&self, id: &str, check: Check) -> Result<(), String> {
         if !valid_time(check.checked_at) { return Err(INVALID.into()); }
         let mut index=self.index.lock().map_err(|_| SAVE_ERROR.to_owned())?;
-        if !valid_id(id) || !index.contains_key(id) { return Err(NOT_FOUND.into()); }
+        if !valid_id(id) || !index.rows.contains_key(id) { return Err(NOT_FOUND.into()); }
         let mut entry=self.read_known(id)?;
         if entry.check.is_some_and(|prior| prior.checked_at>check.checked_at) || entry.check==Some(check) { return Ok(()); }
         entry.check=Some(check);
         write(&self.dir(),&entry)?;
-        index.insert(id.to_owned(),entry.index_entry());
+        index.rows.insert(id.to_owned(),entry.index_entry());
         Ok(())
     }
     fn read_known(&self,id: &str) -> Result<Stored,String> {
@@ -293,6 +368,42 @@ fn write(dir:&Path,value:&Stored) -> Result<(),String> {
     let cipher=crate::settings::dpapi(&plain,true).map_err(|_| save())?;
     if cipher.len()>MAX_RECORD { return Err(save()); }
     crate::settings::replace_file(dir,&format!("{}.dat",value.link.id),&cipher).map_err(|_| save())
+}
+fn home_cursor(value:&str) -> Result<(u64,String),String> {
+    let (seq,id)=value.split_once(':').ok_or_else(||INVALID.to_owned())?;
+    if seq.is_empty() || seq.len()>20 || !seq.bytes().all(|c|c.is_ascii_digit()) || !valid_id(id) {
+        return Err(INVALID.into());
+    }
+    let seq=seq.parse::<u64>().ok().filter(|v|*v>0).ok_or_else(||INVALID.to_owned())?;
+    Ok((seq,id.to_owned()))
+}
+fn read_home_mark(dir:&Path) -> Result<u64,String> {
+    let load=||HOME_LOAD_ERROR.to_owned();
+    if !real_dir(dir).map_err(|_|load())? {return Ok(0);}
+    let Some(cipher)=crate::settings::read_optional(&dir.join(HOME_MARK),MAX_RECORD).map_err(|_|load())? else {
+        // If a failed/interrupted replacement left only a backup, do not silently
+        // treat it as a never-cleared home page.
+        for entry in fs::read_dir(dir).map_err(|_|load())? {
+            let name=entry.map_err(|_|load())?.file_name();
+            if name.to_str().and_then(|s|s.strip_prefix("home-cleared.dat."))
+                .and_then(|s|s.strip_suffix(".backup")).is_some_and(valid_id) {
+                return Err(load());
+            }
+        }
+        return Ok(0);
+    };
+    let plain=Zeroizing::new(crate::settings::dpapi(&cipher,false).map_err(|_|load())?);
+    if plain.len()>MAX_RECORD {return Err(load());}
+    let value:HomeMarker=serde_json::from_slice(&plain).map_err(|_|load())?;
+    if value.document!=HOME_DOCUMENT || value.version!=1 {return Err(load());}
+    Ok(value.cleared_through)
+}
+fn write_home_mark(dir:&Path,mark:u64) -> Result<(),String> {
+    let save=||HOME_SAVE_ERROR.to_owned();
+    let value=HomeMarker{document:HOME_DOCUMENT.into(),version:1,cleared_through:mark};
+    let plain=Zeroizing::new(serde_json::to_vec(&value).map_err(|_|save())?);
+    let cipher=crate::settings::dpapi(&plain,true).map_err(|_|save())?;
+    crate::settings::replace_file(dir,HOME_MARK,&cipher).map_err(|_|save())
 }
 fn newest(a:&RecordView,b:&RecordView) -> std::cmp::Ordering {
     b.completed_at.cmp(&a.completed_at).then_with(|| b.sequence.cmp(&a.sequence)).then_with(|| b.id.cmp(&a.id))
@@ -437,6 +548,120 @@ mod tests {
         assert_eq!(recent.len(),5);
         assert_eq!(recent[0].file_name,"QA-link-9.txt");
         assert_eq!(book.list(HistoryQuery::default(),now).unwrap().total,9);
+    }
+    /// Dedicated disposable fixture for the unbounded homepage. Do not reuse
+    /// the nine-record history fixture or write to a real user profile.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "creates synthetic DPAPI-protected homepage history for Windows UI runner"]
+    fn seed_windows_home_fixture() {
+        use std::time::{SystemTime,UNIX_EPOCH};
+        assert_eq!(std::env::var("GITHUB_ACTIONS").ok().as_deref(),Some("true"));
+        let runner=std::env::var_os("RUNNER_TEMP").map(PathBuf::from).expect("RUNNER_TEMP must be set");
+        assert!(runner.is_absolute() && !runner.components().any(|c| matches!(c,std::path::Component::ParentDir)) &&
+            real_dir(&runner).unwrap_or(false));
+        let fixture=runner.join("mdl-home-appdata-v1");
+        fs::create_dir(&fixture).expect("refusing to seed into a pre-existing fixture directory");
+        let book=History::open(&fixture.join("MinioDropLink")).unwrap();
+        let now=i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
+        for i in 1..=56 {
+            let mut row=sample(i,now,"首页合成模板");
+            row.file_name=format!("QA-home-{i}.txt");
+            row.target.object_key=format!("jobs/synthetic-{i}/{}",row.file_name);
+            row.url=format!("https://download.example.invalid:9443/test-bucket/{}?X-Amz-Signature=fixture-only",row.target.object_key);
+            row.expires_at=Some(now+3600);
+            book.record_success(row).unwrap();
+        }
+        let page=book.home_page(None,now).unwrap();
+        assert_eq!(page.records.len(),50);
+        assert_eq!(page.records[0].file_name,"QA-home-56.txt");
+        assert_eq!(book.home_page(page.next_cursor.as_deref(),now).unwrap().records.len(),6);
+    }
+    #[test]
+    fn homepage_cursor_and_clear_preserve_full_history_across_reopen() {
+        let temp=Temp::new();
+        let book=History::open(&temp.0).unwrap();
+        assert_eq!(book.clear_home().unwrap().cleared_through,"0");
+        assert!(!temp.0.exists());
+        for i in 1..=105 {book.record_success(sample(i,1000,"模板")).unwrap();}
+        let first=book.home_page(None,1001).unwrap();
+        assert_eq!(first.records.len(),50);
+        let id=|n:usize|format!("{n:032x}");
+        assert_eq!(first.records[0].id,id(105));
+        let cursor=first.next_cursor.clone().unwrap();
+        // A new success in the same session (or during a backward wall-clock
+        // adjustment) belongs at the top but cannot shift an existing cursor.
+        book.record_success(sample(106,999,"模板")).unwrap();
+        assert_eq!(book.home_page(None,1001).unwrap().records[0].id,id(106));
+        let second=book.home_page(Some(&cursor),1001).unwrap();
+        let third=book.home_page(second.next_cursor.as_deref(),1001).unwrap();
+        assert_eq!((second.records.len(),third.records.len()),(50,5));
+        assert!(third.next_cursor.is_none());
+        let all=first.records.into_iter().chain(second.records).chain(third.records).map(|r|r.id).collect::<Vec<_>>();
+        assert_eq!(all,(1..=105).rev().map(id).collect::<Vec<_>>());
+        assert!(book.home_page(Some("broken"),1001).is_err());
+        let full_before=fs::read(temp.0.join(DIRECTORY).join(format!("{}.dat",id(1)))).unwrap();
+        assert_eq!(book.clear_home().unwrap().cleared_through,"106");
+        assert_eq!(book.clear_home().unwrap().cleared_through,"106");
+        assert!(book.home_page(None,1001).unwrap().records.is_empty());
+        assert!(book.home_page(Some(&cursor),1001).unwrap().records.is_empty());
+        assert_eq!(book.list(HistoryQuery::default(),1001).unwrap().total,106);
+        assert!(book.copyable_url(&id(1),1001).is_ok());
+        assert_eq!(fs::read(temp.0.join(DIRECTORY).join(format!("{}.dat",id(1)))).unwrap(),full_before);
+        let cipher=fs::read(temp.0.join(DIRECTORY).join(HOME_MARK)).unwrap();
+        assert!(serde_json::from_slice::<HomeMarker>(&cipher).is_err());
+        drop(book);
+        let book=History::open(&temp.0).unwrap();
+        assert!(book.home_page(None,1001).unwrap().records.is_empty());
+        // A duplicate notification for a prior success cannot make it reappear.
+        book.record_success(sample(1,1000,"模板")).unwrap();
+        book.record_success(sample(107,999,"模板")).unwrap();
+        let page=book.home_page(None,1001).unwrap();
+        assert_eq!(page.cleared_through,"106");
+        assert_eq!(page.records.iter().map(|r|r.id.clone()).collect::<Vec<_>>(),vec![id(107)]);
+        assert_eq!(book.list(HistoryQuery::default(),1001).unwrap().total,107);
+    }
+    #[test]
+    fn homepage_clear_and_success_serialize_and_survive_reopen() {
+        let temp=Temp::new();let book=History::open(&temp.0).unwrap();
+        book.record_success(sample(1,1000,"模板")).unwrap();
+        let gate=std::sync::Barrier::new(2);
+        let mark=std::thread::scope(|scope| {
+            let clearing=scope.spawn(||{gate.wait();book.clear_home().unwrap().cleared_through});
+            gate.wait();book.record_success(sample(2,1000,"模板")).unwrap();
+            clearing.join().unwrap()
+        });
+        assert!(mark=="1"||mark=="2");
+        drop(book);
+        let reopened=History::open(&temp.0).unwrap();
+        let page=reopened.home_page(None,1001).unwrap();
+        assert_eq!(page.cleared_through,mark);
+        assert_eq!(page.records.len(),if mark=="1"{1}else{0});
+        if mark=="1" {assert_eq!(page.records[0].id,format!("{:032x}",2));}
+        assert_eq!(reopened.list(HistoryQuery::default(),1001).unwrap().total,2);
+    }
+    #[test]
+    fn damaged_or_orphan_home_marker_does_not_reexpose_or_delete_history() {
+        let temp=Temp::new();let book=History::open(&temp.0).unwrap();
+        book.record_success(sample(1,1000,"模板")).unwrap();
+        book.clear_home().unwrap();drop(book);
+        let path=temp.0.join(DIRECTORY).join(HOME_MARK);
+        let original=fs::read(&path).unwrap();
+        fs::write(&path,b"invalid marker").unwrap();
+        let book=History::open(&temp.0).unwrap();
+        assert!(book.home_page(None,1001).is_err());
+        assert!(book.clear_home().is_err());
+        book.record_success(sample(2,1001,"模板")).unwrap();
+        assert_eq!(book.list(HistoryQuery::default(),1002).unwrap().total,2);
+        assert_eq!(fs::read(&path).unwrap(),b"invalid marker");
+        drop(book);
+        fs::write(&path,&original).unwrap();
+        let backup=path.with_file_name(format!("{HOME_MARK}.{}.backup",uuid::Uuid::new_v4().simple()));
+        fs::rename(&path,&backup).unwrap();
+        let book=History::open(&temp.0).unwrap();
+        assert!(book.home_page(None,1002).is_err());
+        assert_eq!(book.list(HistoryQuery::default(),1002).unwrap().total,2);
+        assert_eq!(fs::read(backup).unwrap(),original);
     }
     #[test]
     fn protected_reopen_views_do_not_expose_url_and_checks_do_not_refresh_expiry() {

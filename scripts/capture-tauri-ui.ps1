@@ -5,6 +5,9 @@ param(
     [switch]$Desktop,
     [switch]$HistoryFixture,
     [switch]$HistoryOnly,
+    [switch]$HomeActivity,
+    [switch]$HomeActivityResume,
+    [switch]$HomeActivityFirstRun,
     [switch]$FocusedPolish,
     [switch]$GlassProbe,
     [ValidateSet('off','accent','blur','preview')][string]$GlassMode = 'off'
@@ -14,6 +17,8 @@ Set-StrictMode -Version Latest
 if ($GlassProbe -and !$Desktop) { throw '-GlassProbe requires -Desktop.' }
 if ($HistoryOnly -and (!$Desktop -or !$HistoryFixture -or $GlassProbe)) { throw '-HistoryOnly requires -Desktop -HistoryFixture and cannot be combined with -GlassProbe.' }
 if ($FocusedPolish -and (!$Desktop -or !$HistoryFixture -or $HistoryOnly -or $GlassProbe)) { throw '-FocusedPolish requires -Desktop -HistoryFixture and no other mode.' }
+$homeActivityMode = $HomeActivity -or $HomeActivityResume -or $HomeActivityFirstRun
+if ($homeActivityMode -and (!$Desktop -or $HistoryOnly -or $HistoryFixture -or $FocusedPolish -or $GlassProbe -or @(@($HomeActivity,$HomeActivityResume,$HomeActivityFirstRun) | Where-Object { $_ }).Count -gt 1)) { throw 'Home Activity requires Desktop and one distinct phase only.' }
 # The debug listener is for a single disposable process, never regular app startup.
 if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {
     throw 'Use only on a disposable Windows CI runner.'
@@ -26,6 +31,7 @@ if (!$out.StartsWith($temporaryRoot,[StringComparison]::OrdinalIgnoreCase)) {
 # Verify the fixed native route without opening a browser or contacting GitHub.
 $repoRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'test-tauri-outline.ps1')
+if ($homeActivityMode) { . ([scriptblock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-tauri-home-activity.ps1') -Raw -Encoding UTF8))) }
 $nativeSource = Get-Content -LiteralPath (Join-Path $repoRoot 'src-tauri\src\main.rs') -Raw
 if ($nativeSource -notmatch 'const\s+RELEASES\s*:\s*&str\s*=\s*"https://github\.com/nnnut-Zhou/minio-drop-link/releases"\s*;' -or
     $nativeSource -notmatch 'fn\s+open_updates\s*\(\s*\)\s*->\s*Answer<\(\)>\s*\{\s*open\(\s*RELEASES\s*\)\s*\}') {
@@ -39,7 +45,8 @@ if ((Get-Content -LiteralPath ($zip+'.sha256') -Raw).Trim() -ne "$h  $([IO.Path]
 $null = New-Item -ItemType Directory -Force -Path $out
 $run = Join-Path $temporaryRoot ('mdl-webview-qa-' + [Guid]::NewGuid().ToString('N'))
 $portable = Join-Path $run 'portable'
-$local = Join-Path $run 'local'
+$local = if ($HomeActivity -or $HomeActivityResume) { Join-Path $temporaryRoot 'mdl-home-reopen-v1' } else { Join-Path $run 'local' }
+$script:homeLoopback = $null
 $view = Join-Path $run 'view'
 $process = $null
 $socket = $null
@@ -2294,7 +2301,13 @@ public sealed class MdlQaBackdrop : Form {
 }
 
 try {
+    if ($HomeActivity -and (Test-Path -LiteralPath $local)) { throw 'Refusing to overwrite prior Home QA profile.' }
+    if ($HomeActivityResume) {
+        $entry=Get-Item -LiteralPath $local
+        if (!$entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Get-Content -LiteralPath (Join-Path $local 'qa-owner.txt') -Raw) -cne 'MinioDropLink Home Activity synthetic QA v1') { throw 'Missing owned synthetic Home reopen profile.' }
+    }
     foreach($p in @($portable,$local,$view)) { $null = New-Item -ItemType Directory -Force -Path $p }
+    if ($HomeActivity) { [IO.File]::WriteAllText((Join-Path $local 'qa-owner.txt'),'MinioDropLink Home Activity synthetic QA v1') }
     Expand-Archive -LiteralPath $zip -DestinationPath $portable -Force
     if ($Desktop) {
         $hasBackdrop = [MdlQaBackdrop]::Start()
@@ -2324,10 +2337,11 @@ try {
         $to = New-Item -ItemType Directory -Path (Join-Path $local 'MinioDropLink\history-v1') -Force
         foreach ($item in $sealed) { Copy-Item -LiteralPath $item.FullName -Destination $to.FullName }
     }
+    if ($HomeActivity -or $HomeActivityResume) { Initialize-HomeActivity }
     $launch.EnvironmentVariables.Remove('MINIODROPLINK_GLASS_PROBE')
     $launch.EnvironmentVariables['LOCALAPPDATA'] = $local
     $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $view
-    if ($HistoryOnly) {
+    if ($HistoryOnly -or $homeActivityMode) {
         $launch.EnvironmentVariables.Remove('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS')
     } else {
         $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-port=0 --remote-debugging-address=127.0.0.1'
@@ -2341,7 +2355,7 @@ try {
         $launch.EnvironmentVariables['MINIODROPLINK_UPGRADE_QA'] = '1'
         $launch.EnvironmentVariables['MINIODROPLINK_GLASS_PROBE'] = $GlassMode
     }
-    if (!$HistoryOnly) {
+    if (!$HistoryOnly -and !$homeActivityMode) {
         Add-Type -AssemblyName System.Net.Http
         $handler = [Net.Http.HttpClientHandler]::new()
         $handler.UseProxy = $false
@@ -2351,6 +2365,19 @@ try {
         $http.MaxResponseContentBufferSize = 1048576
     }
     $process = [Diagnostics.Process]::Start($launch)
+    if ($homeActivityMode) {
+        if (!$hasBackdrop) { throw 'Home Activity requires a verified disposable synthetic backdrop.' }
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $script:nativeQaWindow = Wait-NativeUI {
+            $process.Refresh(); $h=$process.MainWindowHandle
+            if ($h -ne [IntPtr]::Zero -and [MdlQaBackdrop]::IsWindowVisible($h)) { $h }
+        } 'native Home Activity HWND from exact packaged entry point' 125
+        if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) { throw 'Could not foreground the exact Home Activity HWND.' }
+        try { Verify-HomeActivity } catch {
+            $failure=$_;try { Capture-VerifiedDesktop 'home-activity-diagnostic-native' } catch {} ;throw $failure
+        }
+        return
+    }
     if ($HistoryOnly) {
         if (!$hasBackdrop) { throw 'History-only native capture requires the disposable synthetic backdrop.' }
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -2519,6 +2546,10 @@ try {
             Write-Warning 'Could not restore the disposable runner session motion preference.'
         }
         [MdlQaBackdrop]::StopBackdrop()
+    }
+    if ($script:homeLoopback) {
+        if (!$script:homeLoopback.HasExited) { $script:homeLoopback.Kill(); $null=$script:homeLoopback.WaitForExit(6000) }
+        $script:homeLoopback.Dispose()
     }
     if (Test-Path -LiteralPath $run) {
         # A terminated WebView2 child can retain its own isolated profile briefly.

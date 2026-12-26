@@ -60,6 +60,20 @@ jobs:
         run: |
           $app = (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path
           ./scripts/package-tauri.ps1 -Application $app -OutputDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-package') -GateProbeDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa')
+      - name: Verify final Windows assets and ZIP integrity
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package'
+          foreach ($name in @('MinioDropLink-v0.5.2-windows-x64.zip','MinioDropLink-v0.5.2-windows-x64-setup.exe','mc-RELEASE.2025-08-13T08-35-41Z-corresponding-source.zip')) {
+            $asset=Join-Path $dir $name
+            $sha=(Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            if((Get-Content -LiteralPath ($asset+'.sha256') -Raw).Trim() -cne "$sha  $name"){throw "Final sidecar mismatch: $name"}
+            if($name.EndsWith('.zip')) {
+              python -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); bad=z.testzip(); z.close(); sys.exit(1 if bad is not None else 0)" $asset
+              if($LASTEXITCODE -ne 0){throw "Final ZIP CRC check failed: $name"}
+            }
+            Write-Host "Verified $sha  $name"
+          }
       - name: Retain exact built installers for an authorized desktop QA handoff
         if: github.event_name == 'workflow_dispatch' && inputs.desktop_candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -109,6 +123,30 @@ jobs:
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip'
           ./scripts/test-tauri-explorer-app.ps1 -PortableZip $zip
+      - name: Verify packaged Home activity, clear and persistent history
+        id: home_activity
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cargo test --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml --bin MinioDropLink history::tests::seed_windows_home_fixture -- --exact --ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $env:RUNNER_TEMP 'mdl-home-appdata-v1/MinioDropLink/history-v1') -PathType Container)) { throw 'Synthetic Home history did not seed' }
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip'
+          $out = Join-Path $env:RUNNER_TEMP 'mdl-home-qa'
+          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity
+          if($LASTEXITCODE -ne 0){throw 'Home activity failed'}
+          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivityResume
+          if($LASTEXITCODE -ne 0){throw 'Home reopen/upload failed'}
+          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivityFirstRun
+          if($LASTEXITCODE -ne 0){throw 'Home first-run failed'}
+      - name: Retain synthetic Home activity Windows screenshots
+        if: always() && steps.home_activity.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: home-activity-windows-ui
+          path: ${{ runner.temp }}/mdl-home-qa/*.png
+          retention-days: 1
+          if-no-files-found: warn
       - name: Verify the packaged WebView interface and capture synthetic frames
         id: webview
         continue-on-error: true
@@ -171,13 +209,14 @@ jobs:
           MC_RESULT: ${{ steps.mc_loopback.outcome }}
           UPGRADE_RESULT: ${{ steps.upgrade.outcome }}
           WEBVIEW_RESULT: ${{ steps.webview.outcome }}
+          HOME_RESULT: ${{ steps.home_activity.outcome }}
           DRAWER_RESULT: ${{ steps.drawer_motion.outcome }}
           TLS_RESULT: ${{ steps.winhttp_tls.outcome }}
           EXPLORER_RESULT: ${{ steps.explorer_shell.outcome }}
           EXPLORER_APP_RESULT: ${{ steps.explorer_app.outcome }}
         run: |
-          if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or $env:TLS_RESULT -ne 'success' -or $env:EXPLORER_RESULT -ne 'success' -or $env:EXPLORER_APP_RESULT -ne 'success' -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and ($env:WEBVIEW_RESULT -ne 'success' -or $env:DRAWER_RESULT -ne 'success'))) {
-            throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; tls=$env:TLS_RESULT; shell=$env:EXPLORER_RESULT; explorer-app=$env:EXPLORER_APP_RESULT; webview=$env:WEBVIEW_RESULT; drawer=$env:DRAWER_RESULT"
+          if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or $env:TLS_RESULT -ne 'success' -or $env:EXPLORER_RESULT -ne 'success' -or $env:EXPLORER_APP_RESULT -ne 'success' -or ($env:GITHUB_EVENT_NAME -in @('pull_request','workflow_dispatch') -and $env:HOME_RESULT -ne 'success') -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and ($env:WEBVIEW_RESULT -ne 'success' -or $env:DRAWER_RESULT -ne 'success'))) {
+            throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; tls=$env:TLS_RESULT; shell=$env:EXPLORER_RESULT; explorer-app=$env:EXPLORER_APP_RESULT; home=$env:HOME_RESULT; webview=$env:WEBVIEW_RESULT; drawer=$env:DRAWER_RESULT"
           }
 
   host-backdrop-proof:

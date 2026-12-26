@@ -696,3 +696,44 @@ button.tool.close { --hover-halo: var(--danger); }
 .history-row.latest-compact{min-height:38px}
 .history-row.latest-compact strong{white-space:nowrap}
 .recent-wide .history-list.recent .history-details>span,.recent-wide .recent-meta>span{white-space:normal;overflow-wrap:anywhere}
+
+/* Home has one bounded scrolling surface. The upload box and command row do
+   not scroll or grow with the number of successful transfers. */
+.content.home-content { flex:1 1 auto; overflow:hidden; min-height:0; }
+.home-content .home-flow { flex:1 1 auto; min-height:0; }
+.home-content .home-flow > :not(.home-successes) { flex:0 0 auto; }
+.home-successes { min-width:0; min-height:0; flex:0 1 auto; display:flex; flex-direction:column; gap:3px; }
+.home-success-scroll {
+  flex:0 1 auto; min-block-size:0; max-block-size:228px;
+  overflow:auto; overflow-x:hidden; overscroll-behavior:contain;
+  scrollbar-width:thin; scrollbar-color:var(--shell-edge) transparent;
+}
+.home-success-scroll[hidden] { display:none; }
+.home-success-scroll .history-list.recent { position:relative; padding:1px 3px; }
+.home-success-scroll .history-row { transform-origin:center top; }
+.home-load-more {
+  min-height:26px; width:100%; font-size:11px; border-color:transparent;
+  background:transparent; color:var(--muted); margin-block:2px;
+}
+.home-history-controls { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; flex:none; min-height:30px; }
+.home-history-controls[data-has-records="true"] { grid-template-columns:minmax(0,1fr) 32px; }
+.home-history-controls .home-history-open,.home-history-controls .home-clear {
+  min-width:0; width:100%; height:30px; min-height:30px; padding:0;
+  border-color:var(--quiet-line); border-radius:var(--row-radius); background:transparent; color:var(--muted);
+}
+.home-history-open .recent-mark { margin:0; pointer-events:none; }
+.home-history-controls button:focus-visible { outline-offset:0; }
+.window-size-probe .home-flow,.window-size-probe .home-successes,
+.window-size-probe .home-success-scroll { flex:none; }
+@media(max-height:175px){
+  .home-content .drop { min-height:52px; padding:3px; }
+  .home-content .drop > span { width:34px; height:34px; }
+}
+@media(max-height:160px){
+  /* Keep all controls reachable even in an impossibly small work area. */
+  .content.home-content { overflow:auto; }
+  .home-content .home-flow { min-height:max-content; }
+}
+.window-size-probe .home-flow .drop { min-height:84px; padding:6px; }
+.window-size-probe .home-flow .drop > span { width:44px; height:44px; }
+.home-success-scroll:focus-visible { outline:1px solid var(--accent-stroke); outline-offset:-1px; border-radius:var(--row-radius); }
