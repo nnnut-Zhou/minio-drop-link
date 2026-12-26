@@ -276,7 +276,7 @@ jobs:
       - name: Validate reused package before native testing
         shell: pwsh
         run: |
-          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip'
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-51a48e52f7a6ef9cca4efe1564fad7dd3fe66928/MinioDropLink-v0.5.2-windows-x64.zip'
           $hash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if($hash -cne 'ecb45483b31a474f6130faf67a54ce54689430c756e3e1e421bfa3dd8880e1f0'){throw 'Exact reused portable digest mismatch'}
           python -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); sys.exit(1 if z.testzip() else 0)" $zip
@@ -299,7 +299,7 @@ jobs:
       - name: Focused native Home interaction on the identical portable byte stream
         shell: pwsh
         run: |
-          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip'
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-51a48e52f7a6ef9cca4efe1564fad7dd3fe66928/MinioDropLink-v0.5.2-windows-x64.zip'
           $out=Join-Path $env:RUNNER_TEMP 'mdl-home-qa'
           powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity
           if($LASTEXITCODE -ne 0){throw 'Home activity failed'}
