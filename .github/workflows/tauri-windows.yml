@@ -24,6 +24,8 @@ jobs:
   windows:
     runs-on: windows-2025
     timeout-minutes: 32
+    env:
+      RAMP_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_candidate && github.ref == 'refs/heads/feature/home-history-stream' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -90,9 +92,45 @@ jobs:
             ${{ runner.temp }}/mdl-tauri-package/*.sha256
           if-no-files-found: error
           retention-days: 1
+      - name: Verify real native resize soft start and reduced motion
+        id: ramp_native
+        if: env.RAMP_PREVIEW == 'true'
+        shell: pwsh
+        run: |
+          cargo test --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml --bin MinioDropLink history::tests::seed_windows_home_fixture -- --exact --ignored --test-threads=1
+          if($LASTEXITCODE -ne 0){throw 'Synthetic Home fixture seed failed'}
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip'
+          $out=Join-Path $env:RUNNER_TEMP 'mdl-ramp-native'
+          $failures=@()
+          foreach($theme in @('light','dark')){
+            $switches=@()
+            if($theme -eq 'dark'){$switches+= '-HomeAlignmentDark'}
+            powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeTuneOnly @switches
+            if($LASTEXITCODE -ne 0 -and !(Test-Path -LiteralPath (Join-Path $out "home-align-1-$theme.png"))){
+              Write-Host "Retrying missing startup once in $theme"
+              powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeTuneOnly @switches
+            }
+            if($LASTEXITCODE -ne 0){$failures+= $theme}
+          }
+          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeAlignmentReduced
+          if($LASTEXITCODE -ne 0 -and !(Test-Path -LiteralPath (Join-Path $out 'home-align-1-light-reduced.png'))){
+            powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeAlignmentReduced
+          }
+          if($LASTEXITCODE -ne 0){$failures+= 'reduced-motion'}
+          if($failures.Count){throw "Native resize checks incomplete: $($failures -join ', ')"}
+      - name: Retain actual native size traces and synthetic crops
+        if: always() && steps.ramp_native.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-soft-start-evidence
+          path: |
+            ${{ runner.temp }}/mdl-ramp-native/*.png
+            ${{ runner.temp }}/mdl-ramp-native/*.csv
+          retention-days: 1
+          if-no-files-found: warn
       - name: Verify native Home alignment, page rails and motion
         id: home_alignment
-        if: github.event_name == 'workflow_dispatch' && inputs.home_alignment
+        if: env.RAMP_PREVIEW != 'true' && github.event_name == 'workflow_dispatch' && inputs.home_alignment
         shell: pwsh
         run: |
           cargo test --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml --bin MinioDropLink history::tests::seed_windows_home_fixture -- --exact --ignored --test-threads=1
@@ -129,6 +167,7 @@ jobs:
           if-no-files-found: warn
       - name: Verify pinned Windows mc through the Rust worker on loopback
         id: mc_loopback
+        if: env.RAMP_PREVIEW != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -139,6 +178,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Pinned mc loopback upload failed' }
       - name: Exercise v0.4.0 direct coverage and restart compatibility on Windows
         id: upgrade
+        if: env.RAMP_PREVIEW != 'true'
         continue-on-error: true
         shell: powershell
         run: |
@@ -147,6 +187,7 @@ jobs:
           ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.5.2-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.5.2-windows-x64.zip') -GateProbeInstaller $gate
       - name: Verify WinHTTP refuses an untrusted local certificate without changing trust
         id: winhttp_tls
+        if: env.RAMP_PREVIEW != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -154,11 +195,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'WinHTTP TLS loopback failed.' }
       - name: Verify single and multi-file classic Windows Shell dispatch
         id: explorer_shell
+        if: env.RAMP_PREVIEW != 'true'
         continue-on-error: true
         shell: powershell
         run: ./scripts/test-tauri-explorer.ps1
       - name: Verify packaged Explorer defaults, background queue and persisted pin
         id: explorer_app
+        if: env.RAMP_PREVIEW != 'true'
         continue-on-error: true
         shell: powershell
         run: |
@@ -166,7 +209,7 @@ jobs:
           ./scripts/test-tauri-explorer-app.ps1 -PortableZip $zip
       - name: Verify packaged Home activity, clear and persistent history
         id: home_activity
-        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        if: env.RAMP_PREVIEW != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
         continue-on-error: true
         shell: pwsh
         run: |
@@ -244,7 +287,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
       - name: Require all applicable acceptance checks
-        if: always()
+        if: always() && env.RAMP_PREVIEW != 'true'
         shell: pwsh
         env:
           MC_RESULT: ${{ steps.mc_loopback.outcome }}

@@ -1080,6 +1080,8 @@ function Assert-NativeHighCadenceMotion([string]$Name,$From,$To) {
             $changes+=@($b)
         }
     }
+    $first=@($changes|Select-Object -First 5|ForEach-Object{"$($_.ms)ms:$($_.w)x$($_.h)"})
+    Write-Host "Observed initial distinct native sizes: $($first -join ' / ')"
     if($worst -gt .19){throw 'Native width/height changed in separate phases'}
     if([Math]::Abs($t[-1].w-$To.Width)-gt 2 -or [Math]::Abs($t[-1].h-$To.Height)-gt 2){throw 'Native animation did not settle during sampling'}
     if($sampleGap -gt 25){Write-Warning "LIMIT: native timing sampler had $sampleGap ms central scheduling gap; cannot attribute frame stalls";return}

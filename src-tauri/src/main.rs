@@ -89,6 +89,13 @@ mod window_geometry {
     // axis timelines would let the width arrive before late height retargets.
     #[derive(Clone,Copy,PartialEq,Eq,Debug)]
     pub struct JointSize { from:(i32,i32),to:(i32,i32),started:Instant,duration:Duration }
+    // Spend the first twelfth of the same duration gently accelerating.
+    // Position and velocity agree at the join; no extra tail or reversal.
+    const START_FRACTION:f64=1.0/12.0;
+    fn fit_progress(t:f64)->f64 {
+        if t<=START_FRACTION {t*t/START_FRACTION}
+        else {1.0-(1.0-t)*(1.0-t)/(1.0-START_FRACTION)}
+    }
     impl JointSize {
         pub fn retarget(prior:Option<Self>,current:(i32,i32),to:(i32,i32),now:Instant)->Option<Self> {
             // Rounded endpoint pixels are final now: the monotone curve never
@@ -106,11 +113,10 @@ mod window_geometry {
             let elapsed=now.saturating_duration_since(self.started);
             if elapsed>=self.duration{return (self.to,None);}
             let t=elapsed.as_secs_f64()/self.duration.as_secs_f64();
-            // A single continuous deceleration for both dimensions. Native
-            // HWND pixels never reverse near the endpoint, so no small stop /
-            // rebound interpreted as jitter. Rounded pixels settle once.
-            let remaining=1.0-t;
-            let ease=1.0-remaining*remaining;
+            // The initial 16ms (relative for shorter retargets) ramps to the
+            // same peak speed as the prior quadratic ease-out, then continuously
+            // decelerates. Native dimensions are monotone and settle once.
+            let ease=fit_progress(t);
             let mix=|a:i32,b:i32|(f64::from(a)+(f64::from(b)-f64::from(a))*ease).round() as i32;
             ((mix(self.from.0,self.to.0),mix(self.from.1,self.to.1)),Some(self))
         }
@@ -178,11 +184,34 @@ mod window_geometry {
                 assert!(sample.0!=from.0&&sample.1!=from.1);
                 let x=f64::from(sample.0-from.0)/f64::from(to.0-from.0);
                 let y=f64::from(sample.1-from.1)/f64::from(to.1-from.1);
-                assert!((x-y).abs()<0.01&&x>0.35&&x<0.42);
+                assert!((x-y).abs()<0.01&&x>0.30&&x<0.35);
+                let early=motion.sample(now+Duration::from_millis(8)).0;
+                let ramp_end=motion.sample(now+Duration::from_millis(16)).0;
+                assert!(early.0.abs_diff(from.0)<ramp_end.0.abs_diff(early.0));
+                assert!(early.1.abs_diff(from.1)<ramp_end.1.abs_diff(early.1));
                 let later=motion.sample(now+Duration::from_millis(82)).0;
-                assert!(sample.0.abs_diff(from.0)>later.0.abs_diff(sample.0));
-                assert!(sample.1.abs_diff(from.1)>later.1.abs_diff(sample.1));
+                let last=motion.sample(now+Duration::from_millis(123)).0;
+                assert!(later.0.abs_diff(sample.0)>last.0.abs_diff(later.0));
+                assert!(later.1.abs_diff(sample.1)>last.1.abs_diff(later.1));
                 assert_eq!(motion.sample(now+Duration::from_millis(FIT_TIME_MS)),(to,None));
+            }
+        }
+        #[test]
+        fn fit_progress_is_c1_with_zero_endpoint_speed_and_no_higher_peak(){
+            let a=START_FRACTION;let e=1.0e-6;
+            assert_eq!(fit_progress(0.0),0.0);
+            assert_eq!(fit_progress(1.0),1.0);
+            assert!((fit_progress(a)-a).abs()<1.0e-12);
+            let left=(fit_progress(a)-fit_progress(a-e))/e;
+            let right=(fit_progress(a+e)-fit_progress(a))/e;
+            assert!((left-2.0).abs()<1.0e-4 && (right-2.0).abs()<1.0e-4);
+            assert!(fit_progress(e)/e<1.0e-4);
+            assert!((1.0-fit_progress(1.0-e))/e<1.0e-4);
+            let mut last=0.0;
+            for i in 1..=1000 {
+                let p=fit_progress(f64::from(i)/1000.0);
+                assert!(p>=last&&p<=1.0&&(p-last)*1000.0<=2.000_001);
+                last=p;
             }
         }
         #[test]
