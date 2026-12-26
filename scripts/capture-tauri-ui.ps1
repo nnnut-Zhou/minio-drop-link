@@ -10,6 +10,7 @@ param(
     [switch]$HomeAlignmentDark,
     [switch]$HomeAlignmentReduced,
     [switch]$HomeTuneOnly,
+    [switch]$HomeRailsOnly,
     [switch]$HomeActivityResume,
     [switch]$HomeActivityFirstRun,
     [switch]$FocusedPolish,
@@ -22,7 +23,7 @@ if ($GlassProbe -and !$Desktop) { throw '-GlassProbe requires -Desktop.' }
 if ($HistoryOnly -and (!$Desktop -or !$HistoryFixture -or $GlassProbe)) { throw '-HistoryOnly requires -Desktop -HistoryFixture and cannot be combined with -GlassProbe.' }
 if ($FocusedPolish -and (!$Desktop -or !$HistoryFixture -or $HistoryOnly -or $GlassProbe)) { throw '-FocusedPolish requires -Desktop -HistoryFixture and no other mode.' }
 $homeActivityMode = $HomeActivity -or $HomeActivityResume -or $HomeActivityFirstRun
-if($HomeTuneOnly -and (!$HomeActivity -or $HomeAlignmentCount -ne 1)){throw 'Tuning requires one synthetic Home record.'}
+if(($HomeTuneOnly -or $HomeRailsOnly) -and (!$HomeActivity -or $HomeAlignmentCount -ne 1)){throw 'Tuning requires one synthetic Home record.'}
 if($HomeAlignmentReduced -and $HomeAlignmentCount -ne 1){throw 'Reduced alignment requires one synthetic record.'}
 if (($HomeAlignmentCount -ge 0 -or $HomeAlignmentDark -or $HomeAlignmentReduced) -and (!$HomeActivity -or $HomeAlignmentCount -lt 0)) { throw 'Alignment requires HomeActivity and an explicit fixture count.' }
 if ($homeActivityMode -and (!$Desktop -or $HistoryOnly -or $HistoryFixture -or $FocusedPolish -or $GlassProbe -or @(@($HomeActivity,$HomeActivityResume,$HomeActivityFirstRun) | Where-Object { $_ }).Count -gt 1)) { throw 'Home Activity requires Desktop and one distinct phase only.' }

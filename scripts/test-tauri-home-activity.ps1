@@ -253,6 +253,68 @@ function Verify-HomeActivity {
             $firstGap=($buttons[0].Left-$ink.CenterX-$ink.Width/2)/$scale
             if([Math]::Abs($firstGap-6) -gt 2){throw "Logo to first toolbar group gap was $firstGap DIP, expected 6"}
             Write-Host "PASS: six 27-DIP toolbar controls, 1-DIP internal gaps, 6-DIP group break, logo group gap=$firstGap DIP, balanced optical edges."
+            if($HomeRailsOnly){
+                # Capture exact app-owned native pixels, no desktop-wide or
+                # renderer-only substitutes. All pages use the same titlebar.
+                $native=$script:nativeQaWindow
+                $home=[MdlQaBackdrop]::AppBounds($native)
+                $copy=Get-QAHomeButton '复制这条链接'
+                $copyRect=$copy.Current.BoundingRectangle
+                $row=Find-NativeHistoryNameBounds 'QA-home-56.txt'
+                if(!$row){throw 'Synthetic compact row missing'}
+                $filenameCenter=$row.Top+$row.Height/2
+                if([Math]::Abs(($copyRect.Top+$copyRect.Height/2-$filenameCenter)/$scale) -gt 2){throw 'Compact copy and filename centers differ'}
+                if(![MdlQaBackdrop]::MoveExact($native,$process.Id,[int]($row.Left+22*$scale),[int]($row.Top+$row.Height/2))){throw 'Cannot hover exact owned compact row'}
+                Start-Sleep -Milliseconds 220
+                if(![MdlQaBackdrop]::WriteWindow($native,$process.Id,(Join-Path $out "home-row-hover-$theme.png"),$false)){throw 'Exact record hover unavailable'}
+                if(![MdlQaBackdrop]::MoveExact($native,$process.Id,[int]($copyRect.Left+$copyRect.Width/2),[int]($copyRect.Top+$copyRect.Height/2))){throw 'Cannot hover exact copy button'}
+                Start-Sleep -Milliseconds 220
+                if(![MdlQaBackdrop]::WriteWindow($native,$process.Id,(Join-Path $out "home-copy-hover-$theme.png"),$false)){throw 'Exact copy hover unavailable'}
+                foreach($entry in @(@{i=4;name='minimize'},@{i=5;name='close'})){
+                    $hover=$buttons[$entry.i]
+                    if(![MdlQaBackdrop]::MoveExact($native,$process.Id,[int]($hover.Left+$hover.Width/2),[int]($hover.Top+$hover.Height/2))){throw 'Cannot hover exact owned titlebar'}
+                    Start-Sleep -Milliseconds 170
+                    if(![MdlQaBackdrop]::WriteWindow($native,$process.Id,(Join-Path $out "toolbar-hover-$($entry.name)-$theme.png"),$false)){throw 'Titlebar hover unavailable'}
+                }
+                Click-HomeNative '设置' -Populated
+                Wait-NativeFixedSettings 'Polish Settings'
+                Native-Frame "rails-settings-$theme"
+                $app=[MdlQaBackdrop]::AppBounds($native)
+                $positions=@()
+                foreach($label in @('模板管理','通用','关于')){
+                    $r=(Get-QAHomeButton $label).Current.BoundingRectangle
+                    $ink=[MdlQaBackdrop]::ReadInk((Join-Path $out "rails-settings-$theme.png"),$app,$app.Left+2*$scale,$r.Top+4*$scale,$app.Left+115*$scale,$r.Bottom-4*$scale,$scale,$false)
+                    if(!$ink -or $ink.Pixels -lt 12){throw "Settings text unavailable: $label"}
+                    $positions+=($ink.CenterX-$ink.Width/2-$app.Left)/$scale
+                }
+                Click-ExactNativeControl (Get-QAHomeButton '通用') 'polish General'
+                Wait-NativeFixedSettings 'Polish General'
+                Native-Frame "rails-general-$theme"
+                $app=[MdlQaBackdrop]::AppBounds($native)
+                foreach($label in @('关闭界面时','外观','登录时启动')){
+                    $r=(Get-QAHomeButton $label).Current.BoundingRectangle
+                    $ink=[MdlQaBackdrop]::ReadInk((Join-Path $out "rails-general-$theme.png"),$app,$app.Left+2*$scale,$r.Top+4*$scale,$app.Left+115*$scale,$r.Bottom-4*$scale,$scale,$false)
+                    if(!$ink -or $ink.Pixels -lt 12){throw "General text unavailable: $label"}
+                    $positions+=($ink.CenterX-$ink.Width/2-$app.Left)/$scale
+                }
+                $min=($positions|Measure-Object -Minimum).Minimum;$max=($positions|Measure-Object -Maximum).Maximum
+                Write-Host "Native $theme Settings/General text leading edges DIP: $($positions -join ', ')"
+                if($min -lt 9 -or $max -gt 17 -or $max-$min -gt 3){throw 'Settings and General text rails differ'}
+                Click-ExactNativeControl (Get-QAHomeButton '返回') 'General back'
+                Wait-NativeFixedSettings 'Polish Settings'
+                Click-ExactNativeControl (Get-QAHomeButton '模板管理') 'polish templates'
+                Wait-NativeFixedSettings 'Polish Template manager'
+                Native-Frame "rails-templates-$theme"
+                Click-ExactNativeControl (Get-QAHomeButton '返回') 'Template manager back'
+                Wait-NativeFixedSettings 'Polish settings'
+                Click-ExactNativeControl (Get-QAHomeButton '设置') 'return Home'
+                $null=Wait-NativeUI { (Native-WidthMatches 232) -and [Math]::Abs((Home-VisualHeight)-$home.Height/$scale) -le 2 } 'Home settled after rails' 100
+                Click-HomeNative '查看全部历史记录' -Populated
+                $null=Wait-NativeUI { Native-WidthMatches 430 } 'History native width after rails' 100
+                Start-Sleep -Milliseconds 220
+                Native-Frame "rails-history-$theme"
+                return
+            }
             if($HomeTuneOnly){
                 # Timing evidence first, never coupled to optional screenshots.
                 $native=$script:nativeQaWindow;$folded=[MdlQaBackdrop]::AppBounds($native);$r=Resolve-HomeNativeRect '设置' -Populated
