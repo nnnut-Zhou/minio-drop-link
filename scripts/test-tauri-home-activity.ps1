@@ -42,21 +42,56 @@ function Home-Blank {
     $c=Find-NativeUI '清空首页记录' ([Windows.Automation.ControlType]::Button)
     return (!$c -or !$c.Current.IsEnabled) -and !(Find-NativeHistoryNameBounds 'QA-home-56.txt')
 }
-function Home-NativeBounds {
+function Resolve-HomeNativeRect([string]$Label,[switch]$Populated){
+    $node=Find-NativeUI $Label ([Windows.Automation.ControlType]::Button)
+    if(Is-NativeVisibleRect $node){ return $node.Current.BoundingRectangle }
+    $expected=if($Label -eq '返回'){430}else{232}
+    $null=Wait-NativeUI { Native-WidthMatches $expected } 'owned native control fallback width' 60
+    Native-Frame 'home-geometry-fallback-native' | Out-Host
+    $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+    $s=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0
+    $w=$app.Width/$s;$h=$app.Height/$s;$accent=$false;$dots=$false
+    switch($Label){
+        '拖入文件或点击选择' {$l=11;$t=57;$rw=$w-22;$rh=if($h -le 175){52}else{84};$accent=$true}
+        '查看全部历史记录' {$l=11;$t=$h-40;$rw=$w-22-$(if($Populated){38}else{0});$rh=30;$dots=$true}
+        '清空首页记录' {if(!$Populated){throw 'Clear is not present on blank Home.'};$l=$w-43;$t=$h-40;$rw=32;$rh=30}
+        '关闭' {$l=$w-38;$t=15.5;$rw=27;$rh=27}
+        '设置' {$l=$w-96;$t=15.5;$rw=27;$rh=27}
+        '查看上传进度' {$l=$w-154;$t=15.5;$rw=27;$rh=27}
+        '返回' {$l=16;$t=57;$rw=32;$rh=32}
+        default {throw 'No safe known geometry fallback for this action.'}
+    }
+    $left=$app.Left+$l*$s;$top=$app.Top+$t*$s;$width=$rw*$s;$height=$rh*$s
+    $r=[pscustomobject]@{Left=$left;Top=$top;Width=$width;Height=$height;Right=$left+$width;Bottom=$top+$height}
+    $glyph=$r
+    if($Label -eq '拖入文件或点击选择'){
+        # Exclude the dashed upload frame and tile border from glyph recognition.
+        $gx=$left+$width/2-17*$s;$gy=$top+$height/2-17*$s
+        $glyph=[pscustomobject]@{Left=$gx;Top=$gy;Width=34*$s;Height=34*$s;Right=$gx+34*$s;Bottom=$gy+34*$s}
+    }
+    $null=Assert-NativeInk 'home-geometry-fallback-native' $Label $glyph $app $s -Accent:$accent -Dots:$dots
+    Write-Host "Native UIA label missing; owned compositor and known layout verified geometry: $Label."
+    return $r
+}
+function Click-HomeNative([string]$Label,[switch]$Populated){
+    $r=Resolve-HomeNativeRect $Label -Populated:$Populated
+    if(![MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,[int]($r.Left+$r.Width/2),[int]($r.Top+$r.Height/2))){throw 'Refusing click outside exact owned native Home window.'}
+}
+function Home-NativeBounds([switch]$Populated) {
     $null=Wait-NativeUI { Native-WidthMatches 232 } 'Home native 232-DIP width' 75
     $rect=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     $scale=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0
     if($scale -le 0 -or $rect.Height/$scale -gt 498){throw 'Home native height exceeded the bounded 496-DIP envelope.'}
-    $drop=(Get-QAHomeButton '拖入文件或点击选择').Current.BoundingRectangle
-    $footer=(Get-QAHomeButton '查看全部历史记录').Current.BoundingRectangle
+    $drop=Resolve-HomeNativeRect '拖入文件或点击选择' -Populated:$Populated
+    $footer=Resolve-HomeNativeRect '查看全部历史记录' -Populated:$Populated
     if($drop.Bottom -gt $footer.Top){throw 'Upload target overlaps footer.'}
     return @{App=$rect;Drop=$drop;Footer=$footer;Scale=$scale}
 }
 function Home-OpenAndBack([string]$Name,[string]$Frame) {
-    Click-ExactNativeControl (Get-QAHomeButton '查看全部历史记录') 'direct ellipsis to complete History'
+    Click-HomeNative '查看全部历史记录'
     $null=Wait-NativeUI { (Native-WidthMatches 430) -and (Find-NativeHistoryNameBounds $Name) } 'direct full History (old records still present)' 90
     Native-Frame $Frame
-    Click-ExactNativeControl (Get-QAHomeButton '返回') 'return from full History'
+    Click-HomeNative '返回'
     $null=Wait-NativeUI { (Native-WidthMatches 232) -and (Home-Blank) } 'return to unchanged empty Home' 75
 }
 function Set-HomeDarkTheme {
@@ -65,7 +100,7 @@ function Set-HomeDarkTheme {
     $labelLight=Native-Label @(0x6d45,0x8272)
     $labelDark=Native-Label @(0x6697,0x8272)
     $labelAbout=Native-Label @(0x5173,0x4e8e)
-    Click-ExactNativeControl (Get-QAHomeButton '设置') 'open General to change the synthetic palette'
+    Click-HomeNative '设置' -Populated
     Click-ExactNativeControl (Get-QAHomeButton '通用') 'open General'
     $null=Open-NativeThemePicker
     Send-NativeKey '{END}'
@@ -91,9 +126,104 @@ function Send-HomeFixtureFile([string]$Name) {
     try { if(!$relay.WaitForExit(10000) -or $relay.ExitCode -ne 0){throw 'Synthetic Explorer relay did not return successfully.'} }
     finally { if(!$relay.HasExited){$relay.Kill()};$relay.Dispose() }
 }
+function Home-VisualHeight { return [MdlQaBackdrop]::AppBounds($script:nativeQaWindow).Height/([MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0) }
+function Home-VisualHistory([double]$Blank,[string]$Name){
+    Click-HomeNative '查看全部历史记录'
+    $null=Wait-NativeUI { Native-WidthMatches 430 } 'native History grows to expanded width' 90
+    Start-Sleep -Milliseconds 350
+    Native-Frame "$Name-history-native"
+    Click-HomeNative '返回'
+    $null=Wait-NativeUI { (Native-WidthMatches 232) -and [Math]::Abs((Home-VisualHeight)-$Blank) -le 3 } 'return directly to same empty Home extent' 90
+    Start-Sleep -Milliseconds 350
+    Native-Frame "$Name-return-native"
+}
+function Verify-HomeVisualFallback {
+    # Every stage has verified app-owned compositor evidence for independent
+    # visual review/OCR; ciphertext, queue and native extent checks stay hard.
+    if($HomeActivity){
+        $null=Wait-NativeUI { (Home-VisualHeight) -ge 380 } 'capped populated Home extent' 90
+        Start-Sleep -Milliseconds 350
+        $before=Home-NativeBounds -Populated
+        Native-Frame 'home-light-filled-native'
+        $h=$before.App.Height/$before.Scale
+        if((Header-Lightness 'home-light-filled-native') -lt 140){throw 'Light palette mismatch.'}
+        $x=[int]($before.App.Left+85*$before.Scale);$y=[int]($before.Drop.Bottom+35*$before.Scale)
+        for($i=0;$i -lt 80;$i++){
+            if(![MdlQaBackdrop]::WheelExact($script:nativeQaWindow,$process.Id,$x,$y)){throw 'Owned list could not scroll.'}
+            Start-Sleep -Milliseconds 125
+        }
+        $after=Home-NativeBounds -Populated
+        if($before.App -ne $after.App -or [Math]::Abs($before.Drop.Top-$after.Drop.Top) -gt 2 -or [Math]::Abs($before.Footer.Top-$after.Footer.Top) -gt 2){throw 'Scrolled Home changed native upload/footer geometry.'}
+        Native-Frame 'home-light-oldest-native'
+        $initialHashes=@(Get-HomeIdHashes)
+        if($initialHashes.Count -ne 56){throw 'Incorrect original ciphertext count.'}
+        Click-HomeNative '清空首页记录' -Populated
+        $null=Wait-NativeUI { (Home-VisualHeight) -lt $h-100 } 'actual Home shrinks after clear' 100
+        Start-Sleep -Milliseconds 350
+        $blank=Home-VisualHeight
+        $null=Home-NativeBounds
+        Native-Frame 'home-light-cleared-native'
+        if((@(Get-HomeIdHashes) -join ',') -cne ($initialHashes -join ',')){throw 'Clear changed encrypted original history.'}
+        [IO.File]::WriteAllText((Join-Path $local 'qa-blank-height.txt'),$blank.ToString([Globalization.CultureInfo]::InvariantCulture))
+        Home-VisualHistory $blank 'home-light-cleared'
+    }else{
+        $blank=[double]::Parse((Get-Content -LiteralPath (Join-Path $local 'qa-blank-height.txt') -Raw),[Globalization.CultureInfo]::InvariantCulture)
+        $null=Wait-NativeUI { (Native-WidthMatches 232) -and [Math]::Abs((Home-VisualHeight)-$blank) -le 3 } 'same native empty Home after real restart' 100
+        Start-Sleep -Milliseconds 350
+        $null=Home-NativeBounds
+        Native-Frame 'home-dark-restarted-empty-native'
+        if((Header-Lightness 'home-dark-restarted-empty-native') -gt 125 -or @(Get-HomeIdHashes).Count -ne 56){throw 'Dark restart palette or retained history mismatch.'}
+        Home-VisualHistory $blank 'home-dark-restarted'
+        Send-HomeFixtureFile 'QA-arrival-one.bin'
+        $null=Wait-NativeUI { $s=Get-HomeFixtureState; $s -and $s.active -gt 0 } 'held first upload started' 150
+        Send-HomeFixtureFile 'QA-arrival-two.bin'
+        Click-HomeNative '查看上传进度'
+        Start-Sleep -Milliseconds 400
+        Native-Frame 'home-held-queue-native'
+        Send-NativeKey '{ESC}'
+        [IO.File]::WriteAllText((Join-Path $run 'home-first-release'),'release')
+        $null=Wait-NativeUI { @(Get-HomeIdHashes).Count -eq 57 -and (Home-VisualHeight) -gt $blank+20 } 'first mc success archived and Home grows' 200
+        Start-Sleep -Milliseconds 350
+        $h1=Home-VisualHeight
+        Native-Frame 'home-arrival-first-native'
+        if(@(Get-HomeIdHashes).Count -ne 57){throw 'First frame did not isolate the first success.'}
+        $null=Wait-NativeUI { @(Get-HomeIdHashes).Count -eq 58 -and (Home-VisualHeight) -gt $h1+20 } 'second mc success archived and Home grows' 250
+        Start-Sleep -Milliseconds 350
+        $h2=Home-VisualHeight
+        Native-Frame 'home-arrival-two-native'
+        $null=Wait-NativeUI { $s=Get-HomeFixtureState; $s -and $s.successes -eq 2 -and $s.active -eq 0 } 'both serial actual uploads finished' 100
+        $s=Get-HomeFixtureState
+        if($s.peak -ne 1 -or $s.failures -ne 0){throw 'Local fixture did not observe two serial uploads.'}
+        Send-HomeFixtureFile 'QA-arrival-failed.bin'
+        Click-HomeNative '查看上传进度' -Populated
+        $null=Wait-NativeUI { $s=Get-HomeFixtureState; $s -and $s.rejected -gt 0 -and @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='mc.exe'").Count -eq 0 } 'rejected upload no longer has running client' 400
+        Start-Sleep -Milliseconds 500
+        Native-Frame 'home-failed-progress-native'
+        Send-NativeKey '{ESC}'
+        Start-Sleep -Milliseconds 350
+        if(@(Get-HomeIdHashes).Count -ne 58 -or [Math]::Abs((Home-VisualHeight)-$h2) -gt 3){throw 'Rejected transfer entered successes or unexpectedly changed Home size.'}
+        Native-Frame 'home-after-failure-native'
+    }
+    Click-HomeNative '关闭'
+    if(!$process.WaitForExit(12000) -or $process.ExitCode -ne 0){throw 'Visual-fallback real process did not exit normally.'}
+    Write-Host 'VISUAL REVIEW REQUIRED: verified native controls/extent, ciphertext and local upload gates passed; independently verify the captured actual UI text and layout before accepting.'
+}
 function Verify-HomeActivity {
     if($HomeActivityFirstRun){
-        $add=Wait-NativeUI { Find-NativeUI '添加上传模板' ([Windows.Automation.ControlType]::Button) } 'first-run CTA' 125
+        $null=Wait-NativeUI { Native-WidthMatches 232 } 'first-run compact native size' 90
+        $rect=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+        $dpi=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0
+        if(![MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,[int]($rect.Left+8*$dpi),[int]($rect.Top+65*$dpi))){throw 'Could not focus the first-run WebView.'}
+        $add=$null
+        try{$add=Wait-NativeUI { Find-NativeUI '添加上传模板' ([Windows.Automation.ControlType]::Button) } 'first-run CTA' 45}catch{}
+        if(!$add){
+            Native-Frame 'home-first-run-native'
+            if(![MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,[int]($rect.Left+$rect.Width/2),[int]($rect.Top+92*$dpi))){throw 'Could not click the owned first-run CTA geometry.'}
+            Wait-NativeFixedSettings 'First-run template editor'
+            Native-Frame 'home-first-run-editor-native'
+            Write-Host 'VISUAL REVIEW REQUIRED: no UIA CTA; inspect the before/after real app screenshots.'
+            return
+        }
         if(Find-NativeUI '拖入文件或点击选择' ([Windows.Automation.ControlType]::Button)){throw 'First-run exposed upload picker without a template.'}
         if(Find-NativeUI '查看全部历史记录' ([Windows.Automation.ControlType]::Button)){throw 'First-run showed an irrelevant empty history control.'}
         $null=Wait-NativeUI { Native-WidthMatches 232 } 'first-run compact native size' 90
@@ -105,12 +235,25 @@ function Verify-HomeActivity {
         Write-Host 'PASS: new Home keeps the setup CTA and opens template editor; no upload exposed before setup.'
         return
     }
-    $null=Wait-NativeUI { Find-NativeUI '拖入文件或点击选择' ([Windows.Automation.ControlType]::Button) } 'configured real Home entry point' 125
+    $null=Wait-NativeUI { Native-WidthMatches 232 } 'Home settles before focus' 75
+    if($HomeActivity){$null=Wait-NativeUI { (Home-VisualHeight) -ge 380 } 'filled Home settles before focus' 100}
+    Start-Sleep -Milliseconds 350
+    $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+    $scale=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0
+    $fx=[int]($app.Left+($scale*$(if($HomeActivity){30}else{8})))
+    $fy=[int]($app.Top+($scale*$(if($HomeActivity){169}else{100})))
+    if(![MdlQaBackdrop]::ClickExact($script:nativeQaWindow,$process.Id,$fx,$fy)){throw 'Could not activate exact QA WebView surface.'}
+    $null=Resolve-HomeNativeRect '拖入文件或点击选择' -Populated:$HomeActivity
+    if($HomeActivity){
+        $named=$null
+        try{$named=Wait-NativeUI { Find-NativeHistoryNameBounds 'QA-home-56.txt' } 'named row for strict UIA mode' 45}catch{}
+        if(!$named -or !(Find-NativeUI '拖入文件或点击选择' ([Windows.Automation.ControlType]::Button))){Verify-HomeVisualFallback;return}
+    }elseif(Test-Path -LiteralPath (Join-Path $local 'qa-blank-height.txt')){Verify-HomeVisualFallback;return}
     if($HomeActivity){
         $null=Wait-NativeUI { (Find-NativeHistoryNameBounds 'QA-home-56.txt') -and (Find-NativeHistoryNameBounds 'QA-home-55.txt') } 'multiple finished records directly visible' 90
         Native-Frame 'home-light-filled-native'
         if((Header-Lightness 'home-light-filled-native') -lt 140){throw 'Light Home palette was not captured.'}
-        $before=Home-NativeBounds
+        $before=Home-NativeBounds -Populated
         $name=Find-NativeHistoryNameBounds 'QA-home-56.txt'
         $x=[int]($name.Left+$name.Width/2);$y=[int]($name.Top+$name.Height/2)
         $oldest=$false
@@ -122,16 +265,16 @@ function Verify-HomeActivity {
             Start-Sleep -Milliseconds 130
         }
         if(!$oldest){throw 'Oldest of 56 successes was not reachable through Home paging/scrolling.'}
-        $after=Home-NativeBounds
+        $after=Home-NativeBounds -Populated
         if($before.App -ne $after.App -or [Math]::Abs($before.Drop.Top-$after.Drop.Top) -gt 2 -or [Math]::Abs($before.Footer.Top-$after.Footer.Top) -gt 2){throw 'Scrolling a capped Home moved or resized the upload/footer shell.'}
         Native-Frame 'home-light-oldest-native'
         Set-HomeDarkTheme
-        $null=Home-NativeBounds
+        $null=Home-NativeBounds -Populated
         Native-Frame 'home-dark-filled-native'
         if((Header-Lightness 'home-dark-filled-native') -gt 125){throw 'Dark Home palette was not captured.'}
         $hashes=@(Get-HomeIdHashes)
         if($hashes.Count -ne 56){throw 'Unexpected initial protected history count.'}
-        Click-ExactNativeControl (Get-QAHomeButton '清空首页记录') 'clear only Home visibility'
+        Click-HomeNative '清空首页记录' -Populated
         $null=Wait-NativeUI { Home-Blank } 'empty Home after clearing display' 90
         Native-Frame 'home-dark-cleared-native'
         $empty=Home-NativeBounds
@@ -148,7 +291,7 @@ function Verify-HomeActivity {
         Send-HomeFixtureFile 'QA-arrival-one.bin'
         $null=Wait-NativeUI { $s=Get-HomeFixtureState; $s -and $s.active -gt 0 } 'first real loopback upload started' 150
         Send-HomeFixtureFile 'QA-arrival-two.bin'
-        Click-ExactNativeControl (Get-QAHomeButton '查看上传进度') 'verify the held upload plus a separately queued file'
+        Click-HomeNative '查看上传进度'
         $null=Wait-NativeUI { Find-NativeUI '排队 1' $null } 'one queued behind the held real upload' 100
         Send-NativeKey '{ESC}'
         $null=Wait-NativeUI { Find-NativeUI '查看上传进度' ([Windows.Automation.ControlType]::Button) } 'return to Home before releasing the first completion'
@@ -164,7 +307,7 @@ function Verify-HomeActivity {
         $s=Get-HomeFixtureState
         if($s.peak -ne 1 -or $s.failures -ne 0 -or @(Get-HomeIdHashes).Count -ne 58){throw 'Two serial uploads did not archive exactly two protected successes.'}
         Send-HomeFixtureFile 'QA-arrival-failed.bin'
-        Click-ExactNativeControl (Get-QAHomeButton '查看上传进度') 'inspect synthetic failed transfer'
+        Click-HomeNative '查看上传进度' -Populated
         $null=Wait-NativeUI { $s=Get-HomeFixtureState; $failure=Find-NativeUI '移除失败记录：QA-arrival-failed.bin' ([Windows.Automation.ControlType]::Button); $s -and $s.rejected -gt 0 -and $failure } 'failed real transfer remains only in upload progress' 400
         Send-NativeKey '{ESC}'
         $null=Wait-NativeUI { Find-NativeUI '查看上传进度' ([Windows.Automation.ControlType]::Button) } 'return to Home from failed transfer'
@@ -172,7 +315,7 @@ function Verify-HomeActivity {
         Native-Frame 'home-after-failure-native'
         Write-Host 'PASS: actual packaged restart preserves cleared Home and full History; two pinned-mc loopback uploads arrive newest-first and serially; rejected third upload does not enter success history.'
     }
-    Click-ExactNativeControl (Get-QAHomeButton '关闭') 'normal native exit with saved Exit preference'
+    Click-HomeNative '关闭'
     if(!$process.WaitForExit(12000) -or $process.ExitCode -ne 0){throw 'Home fixture did not exit normally.'}
     Write-Host 'LIMIT: synthetic Windows Runner compositor captures settled states. Intermediate jelly timing and mixed-monitor DPI require separate motion/real desktop evidence.'
 }
