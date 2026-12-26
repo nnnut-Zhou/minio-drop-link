@@ -271,6 +271,13 @@ function Verify-HomeActivity {
                 Assert-NativeHomeMotionAnchor ($closeName+'.csv') $folded $expanded $scale
                 Assert-NativeHighCadenceMotion ($closeName+'.csv') $expanded $folded
                 Native-Frame "tuning-home-settled-$theme"
+                if(!$HomeAlignmentDark){
+                    $rightOffset=[int]($folded.Right-$r.Left-$r.Width/2);$topOffset=[int]($r.Top+$r.Height/2-$folded.Top)
+                    $name='tuning-reversal-light.csv'
+                    if(![MdlQaBackdrop]::SampleSettingsReversal($native,$process.Id,(Join-Path $out $name),$rightOffset,$topOffset,$expanded.Width)){throw 'Actual rapid native click reversal did not return to original extent'}
+                    Assert-NativeSpringReversal $name $folded $expanded $scale
+                    Native-Frame 'tuning-reversal-settled-light'
+                }
                 $buttons=@('上传模板：QA Home · test-bucket/fixture','查看上传进度','窗口置顶','设置','最小化','关闭')|ForEach-Object{(Get-QAHomeButton $_).Current.BoundingRectangle}
             }
             foreach($entry in @(@{i=4;name='minimize'},@{i=5;name='close'})){

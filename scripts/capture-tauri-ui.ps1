@@ -1062,6 +1062,25 @@ function Assert-NativeSynchronizedMotion([string]$Name,$Samples,$From,$To) {
         Write-Output ('PASS: both HWND axes changed together and motion decelerated in {0} (max axis delta={1:F3}, 20-50%={2:F1}ms, 50-80%={3:F1}ms).' -f $Name,$worst,$early,$late)
     }
 }
+function Assert-NativeSpringReversal([string]$Name,$From,$To,[double]$Scale){
+    $t=@(Import-Csv -LiteralPath (Join-Path $out $Name));$dw=$To.Width-$From.Width;$dh=$To.Height-$From.Height
+    if($dw -lt 40 -or $dh -lt 25 -or $t.Count -lt 15){throw 'Invalid spring reversal observation'}
+    $marks=@(for($i=0;$i -lt $t.Count;$i++){if($t[$i].event -eq 'reverse'){$i}})
+    if($marks.Count -ne 1){throw 'No unique real reversal click'}
+    $m=$marks[0];$clickMs=[double]$t[$m].milliseconds;$q=([int]$t[$m].width-$From.Width)/$dw
+    if($q -lt .20 -or $q -gt .70){throw 'Second click was not mid-flight'}
+    foreach($s in $t){$w=[int]$s.width;$h=[int]$s.height;if($w -lt ($From.Width-2) -or $w -gt ($To.Width+2) -or $h -lt ($From.Height-2) -or $h -gt ($To.Height+2)){throw 'Native reverse exceeded original endpoints'};if([Math]::Abs(($w-$From.Width)/$dw-($h-$From.Height)/$dh) -gt .19){throw 'Native reverse axes separated'}}
+    foreach($axis in @('width','height')){
+        $start=if($axis -eq 'width'){$From.Width}else{$From.Height};$end=if($axis -eq 'width'){$To.Width}else{$To.Height}
+        $click=[int]$t[$m].$axis;$peak=$click;$pi=$m
+        for($i=$m+1;$i -lt $t.Count;$i++){if([int]$t[$i].$axis -gt $peak){$peak=[int]$t[$i].$axis;$pi=$i}}
+        if($peak -ge ($end-2)){throw 'Reverse completed original expansion instead of turning mid-flight'}
+        $minimum=$peak;$descending=0
+        for($i=$pi+1;$i -lt $t.Count;$i++){$v=[int]$t[$i].$axis;if($v -gt ($minimum+2)){throw 'Second direction reversal / oscillation'};if($v -lt $minimum){$minimum=$v;$descending++}}
+        if($descending -lt 3 -or [Math]::Abs([int]$t[-1].$axis-$start) -gt 3){throw 'Native reversal did not smoothly return to original extent'}
+        Write-Host ('Native reversal {0}: click-to-peak {1:F0}ms; observed continuation {2:F2} DIP; return changed samples {3}' -f $axis,([double]$t[$pi].milliseconds-$clickMs),(($peak-$click)/$Scale),$descending)
+    }
+}
 function Assert-NativeHighCadenceMotion([string]$Name,$From,$To) {
     $dw=$To.Width-$From.Width;$dh=$To.Height-$From.Height
     if([Math]::Abs($dw)-lt 25 -or [Math]::Abs($dh)-lt 25){throw 'Both axes must change'}
@@ -1072,6 +1091,7 @@ function Assert-NativeHighCadenceMotion([string]$Name,$From,$To) {
     $changes=@($t[0]);$sampleGap=0.0;$stall=0.0;$worst=0.0
     for($i=1;$i -lt $t.Count;$i++){
         $a=$t[$i-1];$b=$t[$i];$worst=[Math]::Max($worst,[Math]::Abs($b.pw-$b.ph))
+        if($b.w -lt ([Math]::Min($From.Width,$To.Width)-2) -or $b.w -gt ([Math]::Max($From.Width,$To.Width)+2) -or $b.h -lt ([Math]::Min($From.Height,$To.Height)-2) -or $b.h -gt ([Math]::Max($From.Height,$To.Height)+2)){throw 'Unrequested native spring overshoot'}
         if($b.pw -lt ($a.pw - 2/[Math]::Abs($dw)) -or $b.ph -lt ($a.ph - 2/[Math]::Abs($dh))){throw 'Native direction reversed unexpectedly'}
         if($a.pw -gt .1 -and $a.pw -lt .9){$sampleGap=[Math]::Max($sampleGap,$b.ms-$a.ms)}
         $p=$changes[-1]
