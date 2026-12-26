@@ -28,6 +28,9 @@ def measure(path, n, theme):
             boxes.append(((a+c+1)/2,(b+d+1)/2))
     assert (len(boxes)==n+1 if n<56 else len(boxes)>=5), f'{path.name}: icon groups {boxes}'
     clear=boxes[-1]; copies=boxes[:-1]
+    # 1-DIP shell stroke + 10-DIP common rail + 15-DIP half control.
+    right_inset=(w-6-clear[0])/s
+    assert abs(right_inset-26)<=3, f'{path.name}: footer is not on the common outer rail ({right_inset:.2f} DIP)'
     assert abs(clear[1]-(h-6-28*s))<=3*s, f'{path.name}: clear glyph not in footer {clear}'
     delta=max(abs(x-clear[0])/s for x,_ in copies)
     assert delta<=2.0, f'{path.name}: copy/clear center offset {delta:.2f} DIP'
