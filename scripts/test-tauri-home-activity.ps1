@@ -219,7 +219,7 @@ function Verify-HomeActivity {
         Native-Frame $frame
         if($HomeAlignmentReduced){
             $p=$script:nativeQaWindow;$a=[MdlQaBackdrop]::AppBounds($p);$r=Resolve-HomeNativeRect '设置' -Populated
-            $n=[MdlQaBackdrop]::EnterAndSampleSize($p,$process.Id,(Join-Path $out 'motion-reduced.csv'),(Join-Path $out 'motion-reduced'),[int]($r.Left+$r.Width/2),[int]($r.Top+$r.Height/2))
+            $n=[MdlQaBackdrop]::EnterAndSampleSize($p,$process.Id,(Join-Path $out 'motion-reduced.csv'),'',[int]($r.Left+$r.Width/2),[int]($r.Top+$r.Height/2))
             Wait-NativeFixedSettings 'Reduced motion settings';$b=[MdlQaBackdrop]::AppBounds($p)
             $samples=@(Import-Csv -LiteralPath (Join-Path $out 'motion-reduced.csv'))
             $intermediate=@($samples|Where-Object{[Math]::Abs([int]$_.width-$a.Width) -gt 2 -and [Math]::Abs([int]$_.width-$b.Width) -gt 2 -or [Math]::Abs([int]$_.height-$a.Height) -gt 2 -and [Math]::Abs([int]$_.height-$b.Height) -gt 2}).Count
@@ -242,13 +242,24 @@ function Verify-HomeActivity {
                 if([Math]::Abs($buttons[$k].Width/$scale-27) -gt 1 -or [Math]::Abs($buttons[$k].Height/$scale-27) -gt 1){throw 'Toolbar hit area changed'}
                 if($k -gt 0){
                     $gap=($buttons[$k].Left-$buttons[$k-1].Right)/$scale
-                    $wanted=if($k -eq 2){6}else{2}
+                    $wanted=if($k -eq 2){6}else{1}
                     if([Math]::Abs($gap-$wanted) -gt 1){throw "Toolbar gap mismatch $gap expected $wanted"}
                 }
             }
             $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
             if([Math]::Abs(($app.Right-$buttons[-1].Right)/$scale-$script:qaBrandOffsetDip) -gt 2){throw 'Logo optical left inset and right controls differ'}
-            Write-Host 'PASS: six 27-DIP toolbar controls, 2-DIP internal gaps, 6-DIP group break, balanced optical edges.'
+            $ink=[MdlQaBackdrop]::ReadInk((Join-Path $out "$frame.png"),$app,$app.Left+2*$scale,$app.Top+3*$scale,$app.Left+43*$scale,$app.Top+56*$scale,$scale,$true)
+            if(!$ink -or $ink.Pixels -lt 40){throw 'Could not find painted brand for group-gap measure'}
+            $firstGap=($buttons[0].Left-$ink.CenterX-$ink.Width/2)/$scale
+            if([Math]::Abs($firstGap-6) -gt 2){throw "Logo to first toolbar group gap was $firstGap DIP, expected 6"}
+            Write-Host "PASS: six 27-DIP toolbar controls, 1-DIP internal gaps, 6-DIP group break, logo group gap=$firstGap DIP, balanced optical edges."
+            foreach($entry in @(@{i=4;name='minimize'},@{i=5;name='close'})){
+                $hover=$buttons[$entry.i]
+                if(![MdlQaBackdrop]::MoveExact($script:nativeQaWindow,$process.Id,[int]($hover.Left+$hover.Width/2),[int]($hover.Top+$hover.Height/2))){throw 'Cannot hover exact owned toolbar'}
+                Start-Sleep -Milliseconds 200
+                if(![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,$process.Id,(Join-Path $out "toolbar-hover-$($entry.name)-$theme.png"),$false)){throw 'Toolbar hover crop unavailable'}
+            }
+
             $row=Find-NativeHistoryNameBounds 'QA-home-56.txt'
             if($row -and [MdlQaBackdrop]::MoveExact($script:nativeQaWindow,$process.Id,[int]($row.Left+22*$scale),[int]($row.Top+$row.Height/2))){
                 Start-Sleep -Milliseconds 200
@@ -274,10 +285,12 @@ function Verify-HomeActivity {
             Click-HomeNative '返回'
             $null=Wait-NativeUI { Native-WidthMatches 232 } 'alignment home return' 100
             $native=$script:nativeQaWindow;$folded=[MdlQaBackdrop]::AppBounds($native);$r=Resolve-HomeNativeRect '设置' -Populated
-            $motionName="motion-settings-$theme-open";$sizeCount=[MdlQaBackdrop]::EnterAndSampleSize($native,$process.Id,(Join-Path $out ($motionName+'.csv')),(Join-Path $out $motionName),[int]($r.Left+$r.Width/2),[int]($r.Top+$r.Height/2))
+            Write-Host 'Sampling actual HWND size with no GDI captures during the animation.'
+            $motionName="motion-settings-$theme-open";$sizeCount=[MdlQaBackdrop]::EnterAndSampleSize($native,$process.Id,(Join-Path $out ($motionName+'.csv')),'',[int]($r.Left+$r.Width/2),[int]($r.Top+$r.Height/2))
             if($sizeCount -lt 3){throw 'No native intermediate width sampled'}
             Wait-NativeFixedSettings 'Alignment Settings';$expanded=[MdlQaBackdrop]::AppBounds($native)
             Assert-NativeHomeMotionAnchor ($motionName+'.csv') $folded $expanded $scale
+            Assert-NativeHighCadenceMotion ($motionName+'.csv') $folded $expanded
             Native-Frame "page-align-settings-$theme"
             Click-ExactNativeControl (Get-QAHomeButton '关于') 'alignment About'
             Start-Sleep -Milliseconds 350;Native-Frame "page-align-about-$theme"
@@ -290,10 +303,12 @@ function Verify-HomeActivity {
             Click-ExactNativeControl (Get-QAHomeButton 'QA Home') 'alignment Template editor'
             Wait-NativeFixedSettings 'Alignment editor';Native-Frame "page-align-template-edit-$theme"
             $r2=(Get-QAHomeButton '设置').Current.BoundingRectangle
-            $closeName="motion-settings-$theme-close";$closeCount=[MdlQaBackdrop]::EnterAndSampleSize($native,$process.Id,(Join-Path $out ($closeName+'.csv')),(Join-Path $out $closeName),[int]($r2.Left+$r2.Width/2),[int]($r2.Top+$r2.Height/2))
+            $closeName="motion-settings-$theme-close";$closeCount=[MdlQaBackdrop]::EnterAndSampleSize($native,$process.Id,(Join-Path $out ($closeName+'.csv')),'',[int]($r2.Left+$r2.Width/2),[int]($r2.Top+$r2.Height/2))
             if($closeCount -lt 3){throw 'No native intermediate width on closing'}
             $null=Wait-NativeUI { (Native-WidthMatches 232) -and [Math]::Abs((Home-VisualHeight)-$folded.Height/$scale) -le 2 } 'alignment Home settled after settings' 100
             Assert-NativeHomeMotionAnchor ($closeName+'.csv') $folded $expanded $scale
+            Assert-NativeHighCadenceMotion ($closeName+'.csv') $expanded $folded
+            Native-Frame "home-motion-settled-$theme"
             if(!$HomeAlignmentDark){
                 $rightOffset=[int]($folded.Right-$r.Left-$r.Width/2);$topOffset=[int]($r.Top+$r.Height/2-$folded.Top)
                 if([MdlQaBackdrop]::SampleSettingsReversal($native,$process.Id,(Join-Path $out 'motion-settings-reversal.csv'),$rightOffset,$topOffset,$expanded.Width)){

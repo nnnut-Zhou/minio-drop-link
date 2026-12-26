@@ -29,8 +29,8 @@ mod window_geometry {
     pub const COMPACT_DIP:i32=232;
     const EXPANDED_DIP:i32=430;
     const SETTINGS_HEIGHT_DIP:u32=496;
-    const FIT_TIME_MS:u64=224;
-    const MIN_RETARGET_MS:u64=96;
+    const FIT_TIME_MS:u64=192;
+    const MIN_RETARGET_MS:u64=80;
     #[derive(Clone,Copy,PartialEq,Eq,Debug)]
     pub struct Rect { pub x:i32,pub y:i32,pub w:i32,pub h:i32 }
     #[derive(Clone,Copy,PartialEq,Eq)]
@@ -91,10 +91,10 @@ mod window_geometry {
     pub struct JointSize { from:(i32,i32),to:(i32,i32),started:Instant,duration:Duration }
     impl JointSize {
         pub fn retarget(prior:Option<Self>,current:(i32,i32),to:(i32,i32),now:Instant)->Option<Self> {
-            // Already-rounded endpoint pixels can occur before an elastic settle ends.
-            // Identical target requests keep that clock; a new equal target settles.
-            if let Some(p)=prior.filter(|p|p.to==to){return Some(p);}
+            // Rounded endpoint pixels are final now: the monotone curve never
+            // leaves them. Identical in-progress requests keep their old clock.
             if current==to{return None;}
+            if let Some(p)=prior.filter(|p|p.to==to){return Some(p);}
             let distance=|a:(i32,i32),b:(i32,i32)|u64::from(a.0.abs_diff(b.0))+u64::from(a.1.abs_diff(b.1));
             let duration=prior.map_or(FIT_TIME_MS,|p| {
                 let original=distance(p.from,p.to).max(1);
@@ -106,23 +106,11 @@ mod window_geometry {
             let elapsed=now.saturating_duration_since(self.started);
             if elapsed>=self.duration{return (self.to,None);}
             let t=elapsed.as_secs_f64()/self.duration.as_secs_f64();
-            // One bounded progress for both axes: fast travel, then a tiny
-            // softened reverse settle inside the original interval. Never cross
-            // the requested size (including the 496-DIP cap), even briefly.
-            let delta=self.from.0.abs_diff(self.to.0).max(self.from.1.abs_diff(self.to.1));
-            let pulse=(3.0/f64::from(delta.max(1))).min(0.018)
-                *(self.duration.as_secs_f64()/Duration::from_millis(FIT_TIME_MS).as_secs_f64());
-            let near=1.0-pulse*0.2;
-            let settle=1.0-pulse*1.2;
-            let smooth=|x:f64|x*x*(3.0-2.0*x);
-            let ease=if t<=0.72 {
-                let r=1.0-t/0.72;
-                near*(1.0-r*r*r)
-            }else if t<=0.86 {
-                near+(settle-near)*smooth((t-0.72)/0.14)
-            }else{
-                settle+(1.0-settle)*smooth((t-0.86)/0.14)
-            }.clamp(0.0,1.0);
+            // A single continuous deceleration for both dimensions. Native
+            // HWND pixels never reverse near the endpoint, so no small stop /
+            // rebound interpreted as jitter. Rounded pixels settle once.
+            let remaining=1.0-t;
+            let ease=1.0-remaining*remaining;
             let mix=|a:i32,b:i32|(f64::from(a)+(f64::from(b)-f64::from(a))*ease).round() as i32;
             ((mix(self.from.0,self.to.0),mix(self.from.1,self.to.1)),Some(self))
         }
@@ -190,7 +178,7 @@ mod window_geometry {
                 assert!(sample.0!=from.0&&sample.1!=from.1);
                 let x=f64::from(sample.0-from.0)/f64::from(to.0-from.0);
                 let y=f64::from(sample.1-from.1)/f64::from(to.1-from.1);
-                assert!((x-y).abs()<0.01&&x>0.54&&x<0.62);
+                assert!((x-y).abs()<0.01&&x>0.35&&x<0.42);
                 let later=motion.sample(now+Duration::from_millis(82)).0;
                 assert!(sample.0.abs_diff(from.0)>later.0.abs_diff(sample.0));
                 assert!(sample.1.abs_diff(from.1)>later.1.abs_diff(sample.1));
@@ -198,7 +186,7 @@ mod window_geometry {
             }
         }
         #[test]
-        fn elastic_settle_is_joint_bounded_and_exact_even_when_pixels_round_early(){
+        fn continuous_deceleration_is_joint_monotone_bounded_and_exact(){
             let now=Instant::now();
             let work=Work{bounds:Rect{x:-900,y:0,w:900,h:520},dpi:96};
             let at=Rect{x:-240,y:330,w:232,h:165};
@@ -207,8 +195,12 @@ mod window_geometry {
             let home=(at.w,at.h);let end=(target.w,target.h);
             for (from,to) in [(home,end),(end,home)] {
                 let m=JointSize::retarget(None,from,to,now).unwrap();
+                let mut previous=from;
                 for ms in 0..=FIT_TIME_MS {
                     let ((w,h),_)=m.sample(now+Duration::from_millis(ms));
+                    assert!(w.abs_diff(from.0)>=previous.0.abs_diff(from.0));
+                    assert!(h.abs_diff(from.1)>=previous.1.abs_diff(from.1));
+                    previous=(w,h);
                     assert!((from.0.min(to.0)..=from.0.max(to.0)).contains(&w));
                     assert!((from.1.min(to.1)..=from.1.max(to.1)).contains(&h));
                     let x=f64::from(w-from.0)/f64::from(to.0-from.0);
@@ -218,11 +210,12 @@ mod window_geometry {
                     assert_eq!(work.constrain(frame),frame);
                     assert!(frame.h<=496);
                 }
-                let near=m.sample(now+Duration::from_millis(161)).0;
-                let return_frame=m.sample(now+Duration::from_millis(193)).0;
-                assert!(return_frame.1.abs_diff(to.1)>near.1.abs_diff(to.1));
+                let late=m.sample(now+Duration::from_millis(144)).0;
+                let almost=m.sample(now+Duration::from_millis(176)).0;
+                assert!(late.1.abs_diff(to.1)>almost.1.abs_diff(to.1));
+                assert!(almost.1.abs_diff(to.1)>0);
                 assert_eq!(m.sample(now+Duration::from_millis(FIT_TIME_MS)),(to,None));
-                assert_eq!(JointSize::retarget(Some(m),to,to,now+Duration::from_millis(193)),Some(m));
+                assert!(JointSize::retarget(Some(m),to,to,now+Duration::from_millis(176)).is_none());
             }
         }
         #[test]
@@ -244,7 +237,7 @@ mod window_geometry {
             let (back,_)=reverse.sample(midway+Duration::from_millis(30));
             assert!(back.0<actual.0&&back.1<actual.1);
             assert_eq!(reverse.sample(midway+Duration::from_millis(FIT_TIME_MS)),(closed,None));
-            assert_eq!(JointSize::retarget(Some(reverse),closed,closed,midway),Some(reverse));
+            assert!(JointSize::retarget(Some(reverse),closed,closed,midway).is_none());
         }
     }
 }
@@ -529,7 +522,7 @@ fn fit_frame(app:&AppHandle,window:&WebviewWindow,ticket:u64,prior:Option<FitMot
     let current=(at.w,at.h);
     let end=(target.w,target.h);
     let mut active=None;
-    let next=if !snap&&(current!=end||continued.is_some())&&native_motion_allowed() {
+    let next=if !snap&&current!=end&&native_motion_allowed() {
         let now=Instant::now();
         // Retarget the pair from the last actual HWND frame, not the old
         // logical endpoint. Repeated identical target reports keep the clock.

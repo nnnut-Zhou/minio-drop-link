@@ -1060,6 +1060,32 @@ function Assert-NativeSynchronizedMotion([string]$Name,$Samples,$From,$To) {
         Write-Output ('PASS: both HWND axes changed together and motion decelerated in {0} (max axis delta={1:F3}, 20-50%={2:F1}ms, 50-80%={3:F1}ms).' -f $Name,$worst,$early,$late)
     }
 }
+function Assert-NativeHighCadenceMotion([string]$Name,$From,$To) {
+    $dw=$To.Width-$From.Width;$dh=$To.Height-$From.Height
+    if([Math]::Abs($dw)-lt 25 -or [Math]::Abs($dh)-lt 25){throw 'Both axes must change'}
+    $t=@(Import-Csv -LiteralPath (Join-Path $out $Name)|ForEach-Object{
+        [pscustomobject]@{ms=[double]$_.milliseconds;w=[int]$_.width;h=[int]$_.height;pw=([int]$_.width-$From.Width)/$dw;ph=([int]$_.height-$From.Height)/$dh}
+    })
+    if($t.Count -lt 15){throw 'No adequate high-cadence native samples'}
+    $changes=@($t[0]);$sampleGap=0.0;$stall=0.0;$worst=0.0
+    for($i=1;$i -lt $t.Count;$i++){
+        $a=$t[$i-1];$b=$t[$i];$worst=[Math]::Max($worst,[Math]::Abs($b.pw-$b.ph))
+        if($b.pw -lt ($a.pw - 2/[Math]::Abs($dw)) -or $b.ph -lt ($a.ph - 2/[Math]::Abs($dh))){throw 'Native direction reversed unexpectedly'}
+        if($a.pw -gt .1 -and $a.pw -lt .9){$sampleGap=[Math]::Max($sampleGap,$b.ms-$a.ms)}
+        $p=$changes[-1]
+        if($b.w -ne $p.w -or $b.h -ne $p.h){
+            if($p.pw -gt .1 -and $p.pw -lt .9){$stall=[Math]::Max($stall,$b.ms-$p.ms)}
+            $changes+=@($b)
+        }
+    }
+    if($worst -gt .19){throw 'Native width/height changed in separate phases'}
+    if([Math]::Abs($t[-1].w-$To.Width)-gt 2 -or [Math]::Abs($t[-1].h-$To.Height)-gt 2){throw 'Native animation did not settle during sampling'}
+    if($sampleGap -gt 25){Write-Warning "LIMIT: native timing sampler had $sampleGap ms central scheduling gap; cannot attribute frame stalls";return}
+    if($stall -gt 50){throw "Native size held $stall ms during central movement despite adequate sampler cadence"}
+    $mid=@($changes|Where-Object {$_.pw -gt .1 -and $_.pw -lt .9}).Count
+    if($mid -lt 4){throw 'Too few genuine intermediate positions'}
+    Write-Host "PASS native geometry cadence: $Name changes=$($changes.Count), middle=$mid, max central sample gap=${sampleGap}ms, max central size hold=${stall}ms, max axis delta=$worst"
+}
 function Assert-NativeHomeMotionAnchor([string]$Name,$Folded,$Expanded,[double]$Scale) {
     $work=[Windows.Forms.Screen]::FromHandle($script:nativeQaWindow).WorkingArea
     $inset=[Math]::Round(7*$Scale)

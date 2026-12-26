@@ -700,9 +700,8 @@ button.tool.close { --hover-halo: var(--danger); }
 .titlebar strong{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .history-row .history-details{flex:1 1 0;min-width:0}
 .history-list.recent .history-details>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-@media (max-width: 270px){
-  .shell:not([data-home="true"]) .titlebar strong{display:none}
-}
+/* Keep the expanded title on one continuously clipped rail while the native
+   window grows; no width breakpoint abruptly inserts the title. */
 .settings-scroll,.content.history{overscroll-behavior:contain}
 .history-row.latest-compact{min-height:38px}
 .history-row.latest-compact strong{white-space:nowrap}
@@ -770,17 +769,27 @@ button.tool.close { --hover-halo: var(--danger); }
 .shell[data-home="true"] .titlebar { gap:0; }
 .shell[data-home="true"] .title-actions { gap:6px; }
 .shell[data-home="true"] .title-action-group {
+  gap:1px;
   border-radius:var(--control-radius); corner-shape:squircle;
-  box-shadow:inset 0 0 0 1px var(--quiet-line);
+  box-shadow:none;
 }
 .shell[data-home="true"] .home-upload-actions { background:var(--home-upload-actions); }
 .shell[data-home="true"] .home-window-actions { background:var(--home-window-actions); }
 .shell[data-home="true"] .titlebar .title-action-group > :is(.tool,.choice.template-quick):not(.on):not([data-running="true"]):not([aria-expanded="true"]):not(:hover):not(:active) {
   background:transparent; border-color:transparent;
 }
+.shell[data-home="true"] .titlebar .title-action-group > :is(.tool,.choice.template-quick) {
+  border-color:transparent; box-shadow:none;
+}
+.shell[data-home="true"] .titlebar .title-action-group > :is(.tool,.choice.template-quick):not(.on):not([data-running="true"]):not([aria-expanded="true"]):not(.close):not(:disabled):hover {
+  background:color-mix(in srgb,var(--accent) 9%,transparent);
+}
+.shell[data-home="true"] .titlebar .title-action-group > :is(.tool,.choice.template-quick):focus-visible {
+  outline:2px solid var(--accent); outline-offset:-2px;
+}
 @media(forced-colors:active){
   .shell[data-home="true"] .titlebar .title-action-group { border:0; outline:1px solid ButtonText; }
-  .shell[data-home="true"] .titlebar .title-action-group > :is(.tool,.choice.template-quick) { border-color:ButtonText; }
+  .shell[data-home="true"] .titlebar .title-action-group > :is(.tool,.choice.template-quick) { border-color:ButtonText!important; }
 }
 .home-success-scroll .history-row {
   border-radius:var(--row-radius);
