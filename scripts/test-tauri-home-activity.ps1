@@ -435,18 +435,7 @@ function Verify-HomeActivity {
         $null=Wait-NativeUI { $s=Get-HomeFixtureState; $s -and $s.active -gt 0 } 'first real loopback upload started' 150
         Send-HomeFixtureFile 'QA-arrival-two.bin'
         Click-HomeNative '查看上传进度'
-        try {
-            $null=Wait-NativeUI { Find-NativeUI '排队 1' $null } 'one queued behind the held real upload' 100
-        } catch {
-            # Some WebView2 Runner accessibility trees omit the visually
-            # rendered aria-live count. Keep separate, actual compositor
-            # evidence for mandated human review, and retain all hard
-            # loopback, history, ordering, and serial completion assertions.
-            $s=Get-HomeFixtureState
-            if(!$s -or $s.active -ne 1 -or $s.successes -ne 0){throw}
-            Native-Frame 'home-held-queue-native'
-            Write-Host 'VISUAL REVIEW REQUIRED: queue label omitted by UIA; verify this captured native count and both upload rows independently.'
-        }
+        $null=Wait-NativeUI { Find-NativeUI '排队 1' $null } 'one queued behind the held real upload' 100
         Send-NativeKey '{ESC}'
         $null=Wait-NativeUI { Find-NativeUI '查看上传进度' ([Windows.Automation.ControlType]::Button) } 'return to Home before releasing the first completion'
         [IO.File]::WriteAllText((Join-Path $run 'home-first-release'),'release')
