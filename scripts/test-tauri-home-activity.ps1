@@ -276,8 +276,8 @@ function Verify-HomeActivity {
             foreach($entry in @(@{i=4;name='minimize'},@{i=5;name='close'})){
                 $hover=$buttons[$entry.i]
                 if(![MdlQaBackdrop]::MoveExact($script:nativeQaWindow,$process.Id,[int]($hover.Left+$hover.Width/2),[int]($hover.Top+$hover.Height/2))){throw 'Cannot hover exact owned toolbar'}
-                Start-Sleep -Milliseconds 200
-                if(![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,$process.Id,(Join-Path $out "toolbar-hover-$($entry.name)-$theme.png"),$false)){throw 'Toolbar hover crop unavailable'}
+                Start-Sleep -Milliseconds 90
+                if(![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,$process.Id,(Join-Path $out "toolbar-hover-$($entry.name)-$theme.png"),$false)){throw "Toolbar hover crop unavailable: $([MdlQaBackdrop]::CaptureFailure())"}
             }
 
             if($HomeTuneOnly){return}

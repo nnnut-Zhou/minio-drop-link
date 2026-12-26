@@ -2324,7 +2324,10 @@ public sealed class MdlQaBackdrop : Form {
         bool parked=parkPointer&&ParkOwnedPointer(handle,expectedProcess,backdrop,false);
         // Tray restore can trigger an asynchronous 232->430 DIP animation.
         // Do not cache its old origin/extent before the compositor settles.
-        Thread.Sleep(230);
+        // For active hover crops the caller has already waited for the short
+        // CSS transition: adding 230ms here may trigger a native tooltip.
+        // The exact ownership, settled bounds and color checks below still run.
+        if(parkPointer)Thread.Sleep(230);
         Rectangle previous=Rectangle.Empty;
         int unchanged=0;
         for(int attempt=0;attempt<22;attempt++) {
