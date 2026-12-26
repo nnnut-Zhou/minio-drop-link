@@ -12,8 +12,8 @@
 .template-manager-list .template-default{color:var(--selected-ink);background:var(--selected);border-radius:var(--control-radius);padding:2px 5px}
 .template-manager-list .drop-target{outline-color:var(--accent)}
 .template-settings-nav{display:grid;gap:4px}
-.template-settings-nav>button{display:flex;justify-content:space-between;align-items:center;text-align:start;min-width:0;width:100%;padding-inline-start:0}
-.content.settings .field > :is(label,span){padding-inline-start:1px}
+.template-settings-nav>button{display:flex;justify-content:space-between;align-items:center;text-align:start;min-width:0;width:100%;padding-inline-start:12px}
+.content.settings .field > :is(label,span){padding-inline-start:13px}
 .content.settings,.content.history{overflow:hidden;gap:0}
 .settings-fixed-heading{flex:0 0 auto;padding-bottom:7px}
 .settings-scroll{flex:1 1 auto;min-height:0;min-width:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--shell-edge) transparent;padding:2px;margin-inline:-2px}

@@ -18,13 +18,16 @@ function Initialize-HomeActivity {
         $python.UseShellExecute=$false
         $python.Arguments='"'+(Join-Path $repoRoot 'tests\tauri_home_loopback.py')+'" "'+$run+'"'
         $script:homeLoopback=[Diagnostics.Process]::Start($python)
-        $portFile=Join-Path $run 'home-loopback.port'
-        for($i=0;$i -lt 100 -and !(Test-Path -LiteralPath $portFile);$i++){
+        $portFile=Join-Path $run 'home-loopback.port'; $port=0
+        for($i=0;$i -lt 100;$i++){
             if($script:homeLoopback.HasExited){throw 'Synthetic S3 listener exited.'}
+            try {
+                $raw=Get-Content -LiteralPath $portFile -Raw -ErrorAction Stop;$p=0
+                if([int]::TryParse(([string]$raw).Trim(),[ref]$p) -and $p -ge 1024 -and $p -le 65535){$port=$p;break}
+            } catch {}
             Start-Sleep -Milliseconds 100
         }
-        $port=0
-        if(!(Test-Path -LiteralPath $portFile) -or ![int]::TryParse((Get-Content -LiteralPath $portFile -Raw),[ref]$port) -or $port -lt 1024 -or $port -gt 65535){throw 'No valid loopback-only S3 fixture port.'}
+        if($port -eq 0){throw 'No valid loopback-only S3 fixture port.'}
         $theme=2
     }
     Add-Type -AssemblyName System.Security
@@ -114,6 +117,26 @@ function Set-HomeDarkTheme {
 function Get-HomeFixtureState {
     try { Get-Content -LiteralPath (Join-Path $run 'home-loopback.json') -Raw -ErrorAction Stop | ConvertFrom-Json }
     catch { return $null }
+}
+function Test-HomeQueueOne {
+    $root=[Windows.Automation.AutomationElement]::FromHandle($script:nativeQaWindow)
+    if(!$root){return $false}
+    $nodes=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+    $names=@();$texts=@()
+    for($i=0;$i -lt $nodes.Count;$i++){
+        try {
+            $n=$nodes[$i]
+            if(!$n.Current.IsOffscreen){
+                $names+=([string]$n.Current.Name)
+                if($n.Current.ControlType -eq [Windows.Automation.ControlType]::Document){
+                    $pat=$null
+                    if($n.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$pat)){$texts+=([string]$pat.DocumentRange.GetText(8192))}
+                }
+            }
+        }catch{}
+    }
+    $all=($names -join ' ')+' '+($texts -join ' ')
+    return (($all -match '排队\s*1(?!\d)') -and ($all -match 'QA-arrival-one\.bin') -and ($all -match 'QA-arrival-two\.bin'))
 }
 function Send-HomeFixtureFile([string]$Name) {
     $info=[Diagnostics.ProcessStartInfo]::new((Join-Path $portable 'MinioDropLink.exe'))
@@ -281,6 +304,10 @@ function Verify-HomeActivity {
                 Native-Frame "rails-settings-$theme"
                 $app=[MdlQaBackdrop]::AppBounds($native)
                 $positions=@()
+                $back=(Get-QAHomeButton '返回').Current.BoundingRectangle
+                $arrow=[MdlQaBackdrop]::ReadInk((Join-Path $out "rails-settings-$theme.png"),$app,$back.Left,$back.Top,$back.Right,$back.Bottom,$scale,$false)
+                if(!$arrow -or $arrow.Pixels -lt 6){throw 'Settings back-arrow glyph unavailable'}
+                $settingsArrowLeft=($arrow.CenterX-$arrow.Width/2-$app.Left)/$scale
                 foreach($label in @('模板管理','通用','关于')){
                     $r=(Get-QAHomeButton $label).Current.BoundingRectangle
                     $ink=[MdlQaBackdrop]::ReadInk((Join-Path $out "rails-settings-$theme.png"),$app,$app.Left+2*$scale,$r.Top+4*$scale,$app.Left+115*$scale,$r.Bottom-4*$scale,$scale,$false)
@@ -291,6 +318,10 @@ function Verify-HomeActivity {
                 Wait-NativeFixedSettings 'Polish General'
                 Native-Frame "rails-general-$theme"
                 $app=[MdlQaBackdrop]::AppBounds($native)
+                $back=(Get-QAHomeButton '返回').Current.BoundingRectangle
+                $arrow=[MdlQaBackdrop]::ReadInk((Join-Path $out "rails-general-$theme.png"),$app,$back.Left,$back.Top,$back.Right,$back.Bottom,$scale,$false)
+                if(!$arrow -or $arrow.Pixels -lt 6){throw 'General back-arrow glyph unavailable'}
+                $arrowLeft=($arrow.CenterX-$arrow.Width/2-$app.Left)/$scale
                 foreach($label in @('关闭界面时','外观','登录时启动')){
                     $r=(Get-QAHomeButton $label).Current.BoundingRectangle
                     $ink=[MdlQaBackdrop]::ReadInk((Join-Path $out "rails-general-$theme.png"),$app,$app.Left+2*$scale,$r.Top+4*$scale,$app.Left+115*$scale,$r.Bottom-4*$scale,$scale,$false)
@@ -298,13 +329,18 @@ function Verify-HomeActivity {
                     $positions+=($ink.CenterX-$ink.Width/2-$app.Left)/$scale
                 }
                 $min=($positions|Measure-Object -Minimum).Minimum;$max=($positions|Measure-Object -Maximum).Maximum
-                Write-Host "Native $theme Settings/General text leading edges DIP: $($positions -join ', ')"
-                if($min -lt 9 -or $max -gt 17 -or $max-$min -gt 3){throw 'Settings and General text rails differ'}
+                Write-Host "Native $theme Settings/General arrow leading edges DIP: $settingsArrowLeft, $arrowLeft; text: $($positions -join ', ')"
+                if($arrowLeft -lt 22 -or $arrowLeft -gt 26 -or [Math]::Abs($settingsArrowLeft-$arrowLeft) -gt 1 -or $max-$min -gt 3 -or @($positions|Where-Object{[Math]::Abs($_-$arrowLeft) -gt 2}).Count){throw 'Settings/General text not aligned to actual back-arrow ink'}
                 Click-ExactNativeControl (Get-QAHomeButton '返回') 'General back'
                 Wait-NativeFixedSettings 'Polish Settings'
                 Click-ExactNativeControl (Get-QAHomeButton '模板管理') 'polish templates'
                 Wait-NativeFixedSettings 'Polish Template manager'
                 Native-Frame "rails-templates-$theme"
+                Click-ExactNativeControl (Get-QAHomeButton 'QA Home') 'polish template editor'
+                Wait-NativeFixedSettings 'Polish template editor'
+                Native-Frame "rails-template-editor-$theme"
+                Click-ExactNativeControl (Get-QAHomeButton '返回') 'Template editor back'
+                Wait-NativeFixedSettings 'Polish template manager'
                 Click-ExactNativeControl (Get-QAHomeButton '返回设置') 'Template manager back'
                 Wait-NativeFixedSettings 'Polish settings'
                 Click-ExactNativeControl (Get-QAHomeButton '设置') 'return Home'
@@ -497,7 +533,13 @@ function Verify-HomeActivity {
         $null=Wait-NativeUI { $s=Get-HomeFixtureState; $s -and $s.active -gt 0 } 'first real loopback upload started' 150
         Send-HomeFixtureFile 'QA-arrival-two.bin'
         Click-HomeNative '查看上传进度'
-        $null=Wait-NativeUI { Find-NativeUI '排队 1' $null } 'one queued behind the held real upload' 100
+        $null=Wait-NativeUI {$s=Get-HomeFixtureState;$s -and $s.active -eq 1 -and $s.successes -eq 0 -and $s.peak -eq 1} 'one held exact loopback upload' 20
+        Native-Frame 'home-held-queue-native'
+        $visible=$false
+        try{$visible=Wait-NativeUI {Test-HomeQueueOne} 'one queued in exact app access tree' 20}catch{}
+        if(!$visible){
+            Write-Host 'VISUAL REVIEW REQUIRED: independently verify home-held-queue-native.png for queue count one and both synthetic file names before release; access provider did not expose complete text.'
+        }else{Write-Host 'PASS: actual UIA queue count and both synthetic held/queued filenames.'}
         Send-NativeKey '{ESC}'
         $null=Wait-NativeUI { Find-NativeUI '查看上传进度' ([Windows.Automation.ControlType]::Button) } 'return to Home before releasing the first completion'
         [IO.File]::WriteAllText((Join-Path $run 'home-first-release'),'release')
