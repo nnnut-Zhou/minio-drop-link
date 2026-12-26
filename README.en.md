@@ -6,9 +6,9 @@ A lightweight Windows GUI client for MinIO (S3 object storage). Drag and drop fi
 
 ## Download
 
-**v0.5.2 · Windows x64:** [Installer](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.2/MinioDropLink-v0.5.2-windows-x64-setup.exe) · [Portable ZIP](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.2/MinioDropLink-v0.5.2-windows-x64.zip) · [Release notes and SHA-256](https://github.com/nnnut-Zhou/minio-drop-link/releases/tag/v0.5.2)
+**v0.6.0 · Windows x64:** [Installer](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.6.0/MinioDropLink-v0.6.0-windows-x64-setup.exe) · [Portable ZIP](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.6.0/MinioDropLink-v0.6.0-windows-x64.zip) · [Release notes and SHA-256](https://github.com/nnnut-Zhou/minio-drop-link/releases/tag/v0.6.0)
 
-![MinioDropLink v0.5.0: light compact window and dark expanded history (synthetic examples)](docs/images/miniodroplink-v0.5.0-ui.png)
+![MinioDropLink: light and dark compact windows (synthetic Windows examples)](docs/images/miniodroplink-home-v060.png)
 
 ## Quick start
 

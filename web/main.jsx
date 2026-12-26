@@ -79,20 +79,27 @@ function Choice({value,options,label,change,compact=false,disabled=false,icon,ti
       const trigger=button.current,body=scroll.current;
       if(!trigger||!body)return;
       const r=trigger.getBoundingClientRect(), margin=8, gap=4;
+      // The two Home titlebar panels share the same shell-centered rail.
+      // Normal form choices remain anchored to their own input.
+      const homeShell=icon==='template'?trigger.closest('.shell[data-home="true"]'):null;
+      const homeBounds=homeShell?.getBoundingClientRect();
+      const homeHeader=homeShell?.querySelector('.titlebar')?.getBoundingClientRect();
+      const homeGutter=homeShell?parseFloat(getComputedStyle(homeShell).getPropertyValue('--window-gutter')):0;
+      const homeTop=homeHeader?.bottom;
       const clip=trigger.closest('.settings-scroll,.content')?.getBoundingClientRect();
       if(clip&&(r.bottom<=clip.top||r.top>=clip.bottom)){close(true);return;}
-      const below=Math.max(0,window.innerHeight-margin-r.bottom-gap);
+      const below=Math.max(0,window.innerHeight-margin-(homeTop??(r.bottom+gap)));
       const above=Math.max(0,r.top-margin-gap);
       const items=body.firstElementChild;
       if(!items)return;
       const wanted=Math.min(248,items.offsetHeight+2);
-      const side=below>=wanted||below>=above?'down':'up';
+      const side=homeBounds||below>=wanted||below>=above?'down':'up';
       const height=Math.max(1,Math.floor(side==='down'?below:above));
-      const width=Math.max(1,Math.min(icon?Math.max(r.width,205):r.width,window.innerWidth-margin*2));
-      const left=Math.max(margin,Math.min(r.left,window.innerWidth-margin-width));
+      const width=homeBounds?Math.max(1,Math.min(286,homeShell.clientWidth-2*(Number.isFinite(homeGutter)?homeGutter:10))):Math.max(1,Math.min(icon?Math.max(r.width,205):r.width,window.innerWidth-margin*2));
+      const left=homeBounds?(homeBounds.left+homeBounds.right-width)/2:Math.max(margin,Math.min(r.left,window.innerWidth-margin-width));
       const bottom=window.innerHeight-r.top+gap;
       const layout={width,left,'--drawer-height':Math.min(wanted,height)+'px',
-        ...(side==='down'?{top:r.bottom+gap}:{bottom})};
+        ...(side==='down'?{top:homeTop??(r.bottom+gap)}:{bottom})};
       setPos(prior=>prior?.side===side&&Object.keys(layout).every(k=>prior.layout[k]===layout[k])?prior:{side,layout});
     }
     function schedule(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;place();});}
@@ -138,7 +145,7 @@ function Choice({value,options,label,change,compact=false,disabled=false,icon,ti
       {icon?<Icon name={icon}/>:<><span>{options[selected]?.label||label}</span><Icon name="down"/></>}
     </button>
     {phase!=='closed'&&createPortal(
-      <div ref={list} id={id} className="popup" role="listbox" aria-label={label} tabIndex={-1}
+      <div ref={list} id={id} className={icon==='template'?'popup home-panel':'popup'} role="listbox" aria-label={label} tabIndex={-1}
         aria-activedescendant={open&&active>=0?optionId(active):undefined}
         aria-hidden={open?undefined:true} inert={open?undefined:true}
         data-state={phase} data-side={pos?.side||'down'} data-positioned={positioned}
@@ -214,14 +221,17 @@ function App(){
   const aboutButton=useRef(null),aboutSequence=useRef(0),connectionRevision=useRef(0),connectionRunning=useRef(false);
   const [connection,setConnection]=useState(null),[connectionBusy,setConnectionBusy]=useState(false);
   const homeFlow=useRef(null),fitMain=useRef(null),fitState=useRef({wanted:null,sent:null,pending:false});
-  const [recentExpanded,setRecentExpanded]=useState(false),recentDrawerId=useId();
   const [transferOpen,setTransferOpen]=useState(false),transferPanelId=useId();
   const transferButton=useRef(null),transferPanel=useRef(null);
-  const [recent,setRecent]=useState([]),[historyIssue,setHistoryIssue]=useState(false),[historyOpen,setHistoryOpen]=useState(false),[historyEpoch,setHistoryEpoch]=useState(0);
+  const [home,setHome]=useState({records:[],nextCursor:null,clearedThrough:null,arrivals:[],arriveAtTop:false});
+  const homeNow=useRef(home),homeRequest=useRef(0),clearInFlight=useRef(false),homeLoading=useRef(false),homeScroll=useRef(null),homeVisible=useRef(false);
+  const [homeBusy,setHomeBusy]=useState(false),[clearingHome,setClearingHome]=useState(false);
+  const [historyIssue,setHistoryIssue]=useState(false),[historyOpen,setHistoryOpen]=useState(false),[historyEpoch,setHistoryEpoch]=useState(0);
   const historyButton=useRef(null),historyHeading=useRef(null);
   const credentialRequest=useRef(0);
   const [credentials,setCredentials]=useState(null);
   const [revealedKeys,setRevealedKeys]=useState({});
+  homeVisible.current=!page&&!historyOpen;
   function setPage(next){
     if(next!=='template'){
       connectionRevision.current++;setConnection(null);
@@ -306,11 +316,60 @@ function App(){
     setHistoryOpen(false);requestAnimationFrame(()=>historyButton.current?.focus({preventScroll:true}));
   }
   function refreshHistory(){setHistoryEpoch(x=>x+1);}
-  useEffect(()=>{
-    let fresh=true;
-    invoke('history_recent').then(rows=>{if(fresh&&Array.isArray(rows)){setRecent(rows);setHistoryIssue(false);}}).catch(()=>{if(fresh)setHistoryIssue(true);});
-    return()=>{fresh=false;};
-  },[historyEpoch]);
+  function replaceHome(next){homeNow.current=next;setHome(next);}
+  function validHome(result){
+    if(!Array.isArray(result?.records)||typeof result.clearedThrough!=='string'||
+      (result.nextCursor!==null&&typeof result.nextCursor!=='string'))throw new Error('Invalid home history');
+    return result;
+  }
+  async function loadHome(more=false){
+    if(clearInFlight.current)return;
+    const previous=homeNow.current,cursor=more?previous.nextCursor:null;
+    if(more&&(!cursor||homeLoading.current))return;
+    const ticket=++homeRequest.current;
+    homeLoading.current=true;setHomeBusy(true);
+    try{
+      const result=validHome(await invoke('history_home',{cursor}));
+      if(ticket!==homeRequest.current||clearInFlight.current)return;
+      const current=homeNow.current,same=current.clearedThrough===result.clearedThrough;
+      const known=new Set(current.records.map(row=>row.id));
+      const fetched=new Set(result.records.map(row=>row.id));
+      if(more&&!same){refreshHistory();return;}
+      let records=result.records,nextCursor=result.nextCursor;
+      if(more){
+        records=[...current.records,...result.records.filter(row=>!known.has(row.id))];
+      }else if(same&&result.records.some(row=>known.has(row.id))){
+        // Preserve older loaded pages and their exclusive cursor on refresh.
+        records=[...result.records,...current.records.filter(row=>!fetched.has(row.id))];
+        if(current.records.some(row=>!fetched.has(row.id)))nextCursor=current.nextCursor;
+      }
+      // If a burst has no overlap, the newest page cursor makes every intervening record reachable.
+      const arrivals=!more&&same&&homeVisible.current&&!document.hidden?result.records.filter(row=>!known.has(row.id)).map(row=>row.id):[];
+      replaceHome({records,nextCursor,clearedThrough:result.clearedThrough,arrivals,arriveAtTop:arrivals.length>0&&(homeScroll.current?.scrollTop??0)<=5});
+      setHistoryIssue(false);
+    }catch{
+      if(ticket===homeRequest.current)setHistoryIssue(true);
+    }finally{
+      if(ticket===homeRequest.current){homeLoading.current=false;setHomeBusy(false);}
+    }
+  }
+  async function clearHomepage(){
+    if(clearInFlight.current||!homeNow.current.records.length)return;
+    clearInFlight.current=true;++homeRequest.current;homeLoading.current=false;setClearingHome(true);setHomeBusy(false);
+    try{
+      const result=await invoke('history_home_clear');
+      if(typeof result?.clearedThrough!=='string')throw new Error('Invalid clear result');
+      replaceHome({records:[],nextCursor:null,clearedThrough:result.clearedThrough,arrivals:[],arriveAtTop:false});
+      setHistoryIssue(false);flash('已清空首页');
+      requestAnimationFrame(()=>historyButton.current?.focus({preventScroll:true}));
+    }catch{setError('无法清空首页，请重试。');}
+    finally{
+      clearInFlight.current=false;setClearingHome(false);
+      // A completion during the clear must be visible if committed after its watermark.
+      refreshHistory();
+    }
+  }
+  useEffect(()=>{loadHome();},[historyEpoch]);
   useEffect(()=>{if(historyOpen)historyHeading.current?.focus({preventScroll:true});},[historyOpen]);
   async function testTemplateConnection(e){
     if(connectionRunning.current||edit.templateId&&credentials?.status!=='ready')return;
@@ -350,9 +409,13 @@ function App(){
       }catch{}
     }
     const explorer=listen('mdl://explorer',()=>{readExplorer();});
-    const subscriptions=[listen('mdl://prompt',e=>setPrompt(e.payload)),listen('mdl://drag',e=>setDrag(!!e.payload)),listen('mdl://incoming',e=>receive(e.payload)),listen('mdl://notice',e=>flash(e.payload)),listen('mdl://error',e=>setError(String(e.payload))),listen('mdl://glass',e=>setPrefs(p=>({...p,glass:!!e.payload}))),listen('mdl://history',()=>refreshHistory()),explorer];
+    const historySubscription=listen('mdl://history',()=>refreshHistory());
+    const subscriptions=[listen('mdl://prompt',e=>setPrompt(e.payload)),listen('mdl://drag',e=>setDrag(!!e.payload)),listen('mdl://incoming',e=>receive(e.payload)),listen('mdl://notice',e=>flash(e.payload)),listen('mdl://error',e=>setError(String(e.payload))),listen('mdl://glass',e=>setPrefs(p=>({...p,glass:!!e.payload}))),historySubscription,explorer];
     // Register before draining: a notice sent before the WebView boot is still in memory.
     explorer.then(()=>readExplorer()).catch(()=>{});
+    historySubscription.then(()=>refreshHistory()).catch(()=>{});
+    const historyVisible=()=>{if(!document.hidden)refreshHistory();};
+    document.addEventListener('visibilitychange',historyVisible);
     let running=true;
     async function poll(){if(!running||document.hidden)return;try{
       const next=await invoke('queue_state');
@@ -362,7 +425,7 @@ function App(){
       lastQueueNotice.current=next.notice??null;
       setJobs(next);
     }catch{}}
-    const h=setInterval(poll,240);document.addEventListener('visibilitychange',poll);poll();return()=>{running=false;loaded=false;clearInterval(h);document.removeEventListener('visibilitychange',poll);subscriptions.forEach(p=>p.then(stop=>stop()).catch(()=>{}));clearTimeout(flashTimer.current);};
+    const h=setInterval(poll,240);document.addEventListener('visibilitychange',poll);poll();return()=>{running=false;loaded=false;clearInterval(h);document.removeEventListener('visibilitychange',poll);document.removeEventListener('visibilitychange',historyVisible);subscriptions.forEach(p=>p.then(stop=>stop()).catch(()=>{}));clearTimeout(flashTimer.current);};
   },[]);
   useEffect(()=>{if(page)settingsFocus.current?.focus();},[page]);
   useEffect(()=>{
@@ -406,7 +469,22 @@ function App(){
   const queuedCount=jobs.jobs.filter(j=>j.phase==='queued').length;
   const visibleJobs=jobs.jobs.filter(j=>j.id!==active?.id&&(j.phase!=='complete'||!j.archived));
   const settingsSized=Boolean(page||historyOpen);
-  const drawerOpen=recentExpanded&&recent.length>0;
+  useLayoutEffect(()=>{
+    const scroll=homeScroll.current,section=scroll?.parentElement;
+    if(!scroll||!section)return;
+    // Reserve exactly the actual classic scrollbar width, including fractional
+    // DPI/zoom geometry; overlay scrollbars add no width. Keep the footer out
+    // of the scrolling surface so its focus, hover and click targets stay intact.
+    const measure=()=>{
+      const list=scroll.querySelector('.history-list');
+      if(!list||!scroll.getClientRects().length)return;
+      const gutter=Math.max(0,scroll.getBoundingClientRect().right-list.getBoundingClientRect().right);
+      section.style.setProperty('--home-scroll-gutter',gutter+'px');
+    };
+    const observer=new ResizeObserver(measure);
+    observer.observe(scroll);measure();
+    return()=>observer.disconnect();
+  },[ready,settingsSized,home.records.length]);
   useLayoutEffect(()=>{
     if(!ready)return;
     const f=fitState.current;
@@ -416,16 +494,12 @@ function App(){
       f.sent=f.wanted; f.pending=true;
       invoke('fit_window',f.sent).catch(()=>{}).finally(()=>{f.pending=false;flush();});
     }
-    function request(settings,homeHeight){f.wanted={settings,homeHeight,expanded:settingsSized||drawerOpen,reduceMotion:matchMedia("(prefers-reduced-motion: reduce)").matches};flush();}
+    function request(settings,homeHeight){f.wanted={settings,homeHeight,expanded:settingsSized,reduceMotion:matchMedia("(prefers-reduced-motion: reduce)").matches};flush();}
     // All settings routes (including their dialogs and feedback) use the
     // native Settings preset. Contents scroll without retargeting the window.
     if(page){request(true,0);return;}
-    // Full History replaces an already expanded drawer in the very same
-    // native frame. Its list and filters scroll; they must not resize it.
-    if(historyOpen){
-      if(!f.wanted?.expanded||f.wanted.settings)request(false,window.innerHeight);
-      return;
-    }
+    // History stays useful even when entered from the cleared miniature.
+    if(historyOpen){request(false,Math.max(400,Math.min(496,f.sent?.settings?400:window.innerHeight)));return;}
     const flow=homeFlow.current;
     const main=fitMain.current;
     if(!main||!flow)return;
@@ -438,15 +512,31 @@ function App(){
       frame=requestAnimationFrame(()=>{
         frame=0;
         if(!main.getClientRects().length)return;
-        // Lay out the final drawer at the final width, independently of the
-        // visible in-between viewport. Neither wrapping nor growing a track
-        // half a frame later may send a width-first resize to Windows.
+        // Measure fixed-width Home independently of the native animation.
+        // Its list cap is filled by eight compact rows; never clone the unbounded list.
         const probe=document.createElement('div');
         probe.className='window-size-probe';
-        probe.style.inlineSize=`calc(${drawerOpen?'430px':'232px'} - 2px - 2 * var(--window-gutter))`;
+        probe.style.inlineSize='calc(232px - 2px - 2 * var(--window-gutter))';
         probe.inert=true;
         probe.setAttribute('aria-hidden','true');
-        probe.append(flow.cloneNode(true));
+        const clone=flow.cloneNode(false);
+        for(const child of flow.children){
+          if(!child.classList.contains('home-successes')){clone.append(child.cloneNode(true));continue;}
+          const section=child.cloneNode(false);
+          for(const part of child.children){
+            if(!part.classList.contains('home-success-scroll')){section.append(part.cloneNode(true));continue;}
+            const scroll=part.cloneNode(false);
+            for(const node of part.children){
+              if(!node.classList.contains('history-list')){scroll.append(node.cloneNode(true));continue;}
+              const list=node.cloneNode(false);
+              for(const row of Array.from(node.children).slice(0,8))list.append(row.cloneNode(true));
+              scroll.append(list);
+            }
+            section.append(scroll);
+          }
+          clone.append(section);
+        }
+        probe.append(clone);
         // Input values don't change row height; never mirror saved secrets.
         for(const input of probe.querySelectorAll('input')){
           input.removeAttribute('value');input.value='';
@@ -467,7 +557,7 @@ function App(){
           measured=Math.max(measured,dialog.getBoundingClientRect().height+26);
         }
         probe.remove();
-        request(false,Math.ceil(measured+2));
+        request(false,Math.min(496,Math.ceil(measured+2)));
       });
     };
     // React updates real content; native viewport interpolation does not.
@@ -478,8 +568,7 @@ function App(){
     if(currentDialog)observer.observe(currentDialog,{childList:true,subtree:true,characterData:true});
     schedule();
     return()=>{observer.disconnect();cancelAnimationFrame(frame);};
-  },[ready,settingsSized,page,historyOpen,drawerOpen,dialogKind]);
-  useEffect(()=>{if(!recent.length)setRecentExpanded(false);},[recent.length]);
+  },[ready,settingsSized,page,historyOpen,dialogKind]);
 
   function changeInput(e){
     const {name,value}=e.target;
@@ -559,12 +648,12 @@ function App(){
    <header className="titlebar" inert={dialogKind?true:undefined} data-tauri-drag-region>
     <span className="brand" data-tauri-drag-region><img alt="" draggable="false" src={brand}/></span><strong data-tauri-drag-region>MinioDropLink</strong><span className="space" data-tauri-drag-region/>
     <div className="title-actions">
-     {!settingsSized&&<div className="title-action-group">
+     {!settingsSized&&<div className="title-action-group home-upload-actions">
       {target&&<Choice compact icon="template" value={target.name} label={"上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} title={"当前上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} options={prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket+(t.prefix?'/'+t.prefix:'')}))} disabled={!ready} change={value=>execute('select_template',apply,{value})}/>}
       <IconButton ref={transferButton} className={'tool transfer-trigger'+(transferOpen?' on':'')} icon="activity" label={transferOpen?'收起上传进度':'查看上传进度'}
         aria-expanded={transferOpen} aria-controls={transferPanelId} data-running={jobs.running} onClick={()=>setTransferOpen(v=>!v)}/>
      </div>}
-     <div className="title-action-group">
+     <div className="title-action-group home-window-actions">
       <IconButton className={'tool pin '+(prefs.alwaysOnTop?'on':'')} label="窗口置顶" title={prefs.alwaysOnTop?'取消置顶':'窗口置顶'} aria-pressed={Boolean(prefs.alwaysOnTop)} icon="pin" disabled={!ready} onClick={togglePin}/>
       <IconButton className={'tool '+(page?'on':'')} label="设置" icon="settings" aria-pressed={Boolean(page)} onClick={()=>{setHistoryOpen(false);page?setPage(false):openPrefs();}}/>
       <IconButton className="tool" label="最小化" icon="minus" onClick={()=>execute('minimize_window')}/>
@@ -584,7 +673,7 @@ function App(){
          await execute('dismiss_failed_transfer',removed=>{if(removed&&document.activeElement===button)transferButton.current?.focus({preventScroll:true});},{id:j.id});
        }}/>}</div></li>)}</ul>}
    </section>}
-   <main ref={fitMain} className={page?'content settings':historyOpen?'content history':drawerOpen?'content recent-wide':'content'} inert={dialogKind?true:undefined}>
+   <main ref={fitMain} className={page?'content settings':historyOpen?'content history':'content home-content'} inert={dialogKind?true:undefined}>
    {page&&<div className="section settings-fixed-heading">
      <IconButton className="tool" label={page==='templates'?'返回设置':'返回'} icon="back" onClick={backSettings}/>
      <h1 ref={settingsFocus} tabIndex={-1}>{page==='general'?'通用':page==='templates'?'模板管理':page==='template'?(edit.templateId?'编辑模板':'新增模板'):'设置'}</h1>
@@ -628,28 +717,20 @@ function App(){
       change={value=>{if(value)execute('select_template',apply,{value});}}/>
       :<div className="empty"><button className="primary" onClick={()=>openTemplate(null)}>添加上传模板</button></div>):<>
       <div className="drop-zone">
-      <button className={'drop '+(drag?'over':'')} type="button" onClick={()=>{setError('');execute('pick_files',receive);}} title="拖入文件或点击选择" aria-label="拖入文件或点击选择"><span><Icon name="upload"/></span></button></div></>)}
-    {!!recent.length&&<section className="recent-drawer" aria-label="最近记录">
-      {!!recent.length&&<>
-        <HistoryRows IconButton={IconButton} rows={recent.slice(0,1)} flash={flash} compact discloseSummary summaryOpen={drawerOpen}/>
-        <div className="recent-motion recent-drawer-content" id={recentDrawerId} data-home-motion="true" data-open={drawerOpen}
-          inert={!drawerOpen?true:undefined} aria-hidden={!drawerOpen?true:undefined}>
-          <div className="recent-motion-clip"><div data-home-natural="true">
-            <HistoryRows IconButton={IconButton} rows={recent.slice(1,5)} flash={flash} compact/>
-          </div></div>
-        </div>
-      </>}
-      {!!recent.length&&<div className="recent-controls" data-open={drawerOpen}>
-        <button className="recent-toggle" type="button" aria-label={drawerOpen?'收起最近记录':'展开最近记录'} title={drawerOpen?'收起最近记录':'展开最近记录'} aria-expanded={drawerOpen} aria-controls={recentDrawerId} onClick={()=>setRecentExpanded(v=>!v)}>
-          <svg className="recent-mark" viewBox="0 0 20 14" aria-hidden="true">
-            <g className="recent-mark-dots"><circle cx="5" cy="8" r="1.15"/><circle cx="10" cy="8" r="1.15"/><circle cx="15" cy="8" r="1.15"/></g>
-            <path className="recent-mark-up" d="M10 4 14 10H6Z"/>
-          </svg>
+      <button className={'drop '+(drag&&!dialogKind?'over':'')} data-file-over={Boolean(drag&&!dialogKind)} type="button" onClick={()=>{setError('');execute('pick_files',receive);}} title="拖入文件或点击选择" aria-label="拖入文件或点击选择"><span><Icon name="upload"/></span></button></div></>)}
+    {ready&&(target||home.records.length>0||home.clearedThrough!==null&&home.clearedThrough!=='0'||historyIssue)&&<section className="home-successes" aria-label="首页已完成记录">
+      <div ref={homeScroll} className="home-success-scroll" role="region" aria-label="首页记录列表" tabIndex={0} hidden={!home.records.length&&!historyIssue}
+        onScroll={event=>{const el=event.currentTarget;if(el.scrollTop>0&&el.scrollHeight-el.scrollTop-el.clientHeight<80&&!historyIssue)loadHome(true);}}>
+        <HistoryRows IconButton={IconButton} rows={home.records} flash={flash} compact arrivals={home.arrivals} arriveAtTop={home.arriveAtTop}/>
+        {historyIssue&&<button type="button" className="home-load-more" disabled={homeBusy||clearingHome} onClick={()=>loadHome()}>重试加载</button>}
+        {home.nextCursor!==null&&<button type="button" className="home-load-more" disabled={homeBusy||clearingHome} onClick={()=>loadHome(true)}>{homeBusy?'加载中…':'加载更多记录'}</button>}
+      </div>
+      <div className="home-history-controls" data-has-records={home.records.length>0}>
+        <button ref={historyButton} className="home-history-open" type="button" aria-label="查看全部历史记录" title="查看全部历史记录" onClick={showHistory}>
+          <svg className="recent-mark" viewBox="0 0 20 14" aria-hidden="true"><circle cx="5" cy="8" r="1.15"/><circle cx="10" cy="8" r="1.15"/><circle cx="15" cy="8" r="1.15"/></svg>
         </button>
-        <div className="recent-history-slot" inert={!drawerOpen?true:undefined} aria-hidden={!drawerOpen?true:undefined}>
-          <IconButton ref={historyButton} className="tool recent-history-action" label="查看全部历史记录" icon="history" onClick={showHistory}/>
-        </div>
-      </div>}
+        {home.records.length>0&&<IconButton className="tool home-clear" label="清空首页记录" title="清空首页记录（历史记录保留）" icon="trash" disabled={clearingHome} onClick={clearHomepage}/>}
+      </div>
     </section>}
    </div>)}</main>
    {error?<div className="toast error-toast" inert={dialogKind?true:undefined}

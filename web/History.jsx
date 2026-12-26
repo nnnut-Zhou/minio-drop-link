@@ -170,18 +170,27 @@ function HistoryContextMenu({id,point,close,reveal}){
   </div>,document.body);
 }
 
-function HistoryRow({IconButton,item,compact,discloseSummary,summaryOpen,flash}){
-  const [checking,setChecking]=useState(false),[inline,setInline]=useState('');
+function HistoryRow({IconButton,item,compact,flash}){
+  const [checking,setChecking]=useState(false),[inline,setInline]=useState(''),[copied,setCopied]=useState(false);
+  const copyEpoch=useRef(0),copyTimer=useRef(null);
   const hint=useId();
   const [context,setContext]=useState(null),focusFrom=useRef(null),revealLock=useRef(false),checkEpoch=useRef(0);
-  useEffect(()=>()=>{checkEpoch.current++;},[]);
+  useEffect(()=>()=>{checkEpoch.current++;copyEpoch.current++;clearTimeout(copyTimer.current);},[]);
   useEffect(()=>()=>{if(hintMenuOwner===hint)hintMenuOwner=null;},[hint]);
   const expired=item.expired||Number.isFinite(item.expiresAt)&&item.expiresAt<=Date.now()/1000;
   const expiry=readableDate(item.expiresAt);
   async function copy(){
-    setInline('');
-    try{await invoke('history_copy',{id:item.id});flash('已复制');}
-    catch(e){setInline(String(e));}
+    const generation=++copyEpoch.current;
+    clearTimeout(copyTimer.current);setCopied(false);setInline('');
+    try{
+      await invoke('history_copy',{id:item.id});
+      if(generation!==copyEpoch.current)return;
+      flash('已复制');
+      if(compact){
+        setCopied(true);
+        copyTimer.current=setTimeout(()=>{if(generation===copyEpoch.current)setCopied(false);},700);
+      }
+    }catch(e){if(generation===copyEpoch.current)setInline(String(e));}
   }
   async function inspect(){
     if(checking)return;
@@ -226,7 +235,7 @@ function HistoryRow({IconButton,item,compact,discloseSummary,summaryOpen,flash})
     {expiry?<span title={(expired?'已过期：':'预计最晚到期：')+expiry} className={expired?'expired':''}>{(expired?'已过期：':'预计最晚到期：')+expiry}</span>
       :<span role="note" aria-label="到期时间未知">到期时间未知</span>}
   </>;
-  return <li className={discloseSummary?'history-row latest-compact':'history-row'}
+  return <li className={compact?'history-row latest-compact':'history-row'} data-record-id={item.id}
     onContextMenu={event=>openContext(event)}
     onKeyDown={event=>{
       if(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey)openContext(event,true);
@@ -242,23 +251,54 @@ function HistoryRow({IconButton,item,compact,discloseSummary,summaryOpen,flash})
     onPointerLeave={()=>{if(hintOwner===hint)clearHistoryHints();}}>
     <div className="history-details">
       {name}
-      {discloseSummary?<div className="recent-motion" data-home-motion="true" data-open={summaryOpen} inert={!summaryOpen?true:undefined} aria-hidden={!summaryOpen?true:undefined}>
-        <div className="recent-motion-clip"><div className="recent-meta" data-home-natural="true">{metadata}</div></div>
-      </div>:metadata}
+      {!compact&&metadata}
       {inline&&<span className="history-feedback" role="status">{inline}</span>}
     </div>
     <div className="history-tools">
       {!compact&&<IconButton className="tool" icon="verify" label="验证这条链接" disabled={checking} onClick={inspect}/>}
-      <IconButton className="tool" icon="copy" label={expired?'签名已过期':'复制这条链接'} disabled={expired} onClick={copy}/>
+      <IconButton className="tool" icon={copied&&!expired?'check':'copy'} data-copied={copied&&!expired} label={expired?'签名已过期':'复制这条链接'} title={expired?'签名已过期':copied?'已复制':'复制这条链接'} disabled={expired} onClick={copy}/>
     </div>
     {context&&<HistoryContextMenu key={`${context.x}:${context.y}`} id={item.id} point={context} close={closeContext} reveal={reveal}/>}
   </li>;
 }
 
-export function HistoryRows({IconButton,rows,flash,compact=false,discloseSummary=false,summaryOpen=false}){
+export function HistoryRows({IconButton,rows,flash,compact=false,arrivals=[],arriveAtTop=false}){
+  const list=useRef(null),previous=useRef(null),lastArrivals=useRef(null);
+  useLayoutEffect(()=>{
+    if(!compact)return;
+    if(!list.current){previous.current=new Map();return;}
+    const node=list.current;
+    const current=new Map(Array.from(node.children).map(row=>[row.dataset.recordId,row.offsetTop]));
+    const prior=previous.current;previous.current=current;
+    if(lastArrivals.current===arrivals)return;
+    lastArrivals.current=arrivals;
+    if(!prior||!arrivals.length||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    const inserted=new Set(arrivals),scroll=node.parentElement;
+    const scrolled=!arriveAtTop;
+    // Preserve a reader browsing older results; at the top, show the new record.
+    if(!scrolled)scroll.scrollTop=0;
+    for(const row of node.children){
+      const y=current.get(row.dataset.recordId),old=prior.get(row.dataset.recordId);
+      if(y>scroll.scrollTop+scroll.clientHeight+38||y+row.offsetHeight<scroll.scrollTop-38)continue;
+      const visual=row.getBoundingClientRect().top;
+      for(const animation of row.getAnimations())if(animation.id.startsWith('home-record-'))animation.cancel();
+      const ongoing=visual-row.getBoundingClientRect().top;
+      if(inserted.has(row.dataset.recordId)){
+        const animation=row.animate([
+          {transform:'translateY(-9px) scale(.96,.70)',opacity:.45,offset:0},
+          {transform:'translateY(1px) scale(1.015,1.045)',opacity:1,offset:.58},
+          {transform:'translateY(0) scale(.996,.985)',offset:.82},
+          {transform:'none',opacity:1,offset:1}
+        ],{duration:320,easing:'cubic-bezier(.21,.78,.29,1)'});animation.id='home-record-enter';
+      }else if(old!==undefined&&!scrolled&&old!==y){
+        const animation=row.animate([{transform:'translateY('+Math.max(-80,Math.min(80,old-y+ongoing))+'px)'},{transform:'none'}],
+          {duration:270,easing:'cubic-bezier(.22,.68,.24,1)'});animation.id='home-record-shift';
+      }
+    }
+  });
   if(!rows.length)return null;
-  return <ul className={'history-list'+(compact?' recent':'')} aria-label={compact?'最近完成':'已生成链接记录'}>
-    {rows.map(item=><HistoryRow key={item.id} IconButton={IconButton} item={item} compact={compact} flash={flash} discloseSummary={discloseSummary} summaryOpen={summaryOpen}/>)}
+  return <ul ref={list} className={'history-list'+(compact?' recent':'')} aria-label={compact?'首页已完成':'已生成链接记录'}>
+    {rows.map(item=><HistoryRow key={item.id} IconButton={IconButton} item={item} compact={compact} flash={flash}/>)}
   </ul>;
 }
 

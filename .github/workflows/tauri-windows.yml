@@ -11,6 +11,10 @@ on:
         description: Keep this commit’s Windows installer, portable ZIP and checksums for desktop QA (one day)
         type: boolean
         default: false
+      home_alignment:
+        description: Also run the optional native Home alignment, page and motion screenshots
+        type: boolean
+        default: false
 concurrency:
   group: tauri-windows-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
@@ -60,24 +64,103 @@ jobs:
         run: |
           $app = (Resolve-Path ./src-tauri/target/release/MinioDropLink.exe).Path
           ./scripts/package-tauri.ps1 -Application $app -OutputDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-package') -GateProbeDirectory (Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa')
+      - name: Verify final Windows assets and ZIP integrity
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package'
+          foreach ($name in @('MinioDropLink-v0.6.0-windows-x64.zip','MinioDropLink-v0.6.0-windows-x64-setup.exe','mc-RELEASE.2025-08-13T08-35-41Z-corresponding-source.zip')) {
+            $asset=Join-Path $dir $name
+            $sha=(Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            if((Get-Content -LiteralPath ($asset+'.sha256') -Raw).Trim() -cne "$sha  $name"){throw "Final sidecar mismatch: $name"}
+            if($name.EndsWith('.zip')) {
+              python -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); bad=z.testzip(); z.close(); sys.exit(1 if bad is not None else 0)" $asset
+              if($LASTEXITCODE -ne 0){throw "Final ZIP CRC check failed: $name"}
+            }
+            Write-Host "Verified $sha  $name"
+          }
       - name: Retain exact built installers for an authorized desktop QA handoff
         if: github.event_name == 'workflow_dispatch' && inputs.desktop_candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-desktop-candidate-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip
-            ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64-setup.exe
+            ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip
+            ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64-setup.exe
             ${{ runner.temp }}/mdl-tauri-package/mc-*-corresponding-source.zip
             ${{ runner.temp }}/mdl-tauri-package/*.sha256
           if-no-files-found: error
           retention-days: 1
+      - name: Seed shared synthetic Home history once
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          cargo test --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml --bin MinioDropLink history::tests::seed_windows_home_fixture -- --exact --ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $env:RUNNER_TEMP 'mdl-home-appdata-v1/MinioDropLink/history-v1') -PathType Container)) { throw 'Synthetic Home history did not seed' }
+      - name: Verify native arrow-aligned page text and shared controls
+        id: page_rails
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.desktop_candidate)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
+          $out=Join-Path $env:RUNNER_TEMP 'mdl-page-rails'
+          $failures=@()
+          foreach($theme in @('dark','light')){
+            $switches=@()
+            if($theme -eq 'dark'){$switches+= '-HomeAlignmentDark'}
+            powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeRailsOnly @switches
+            if($LASTEXITCODE -ne 0){$failures+=$theme}
+          }
+          if($failures.Count){throw "Native page rail checks incomplete: $($failures -join ', ')"}
+      - name: Retain actual page alignment screenshots
+        if: always() && steps.page_rails.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: page-rails-windows-ui
+          path: ${{ runner.temp }}/mdl-page-rails/*.png
+          retention-days: 1
+          if-no-files-found: warn
+      - name: Verify native Home alignment, page rails and motion
+        id: home_alignment
+        if: github.event_name == 'workflow_dispatch' && inputs.home_alignment
+        shell: pwsh
+        run: |
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
+          $out=Join-Path $env:RUNNER_TEMP 'mdl-home-alignment'
+          $failures=@()
+          foreach($theme in @('light','dark')){
+            foreach($count in @(0,2,56,1)){
+              $switches=@()
+              if($theme -eq 'dark'){$switches+= '-HomeAlignmentDark'}
+              powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount $count @switches
+              if($LASTEXITCODE -ne 0 -and !(Test-Path -LiteralPath (Join-Path $out "home-align-$count-$theme.png"))){
+                Write-Host "Retrying a missing startup crop once: $theme-$count"
+                powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount $count @switches
+              }
+              if($LASTEXITCODE -ne 0){$failures+= "$theme-$count"}
+            }
+          }
+          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeAlignmentReduced
+          if($LASTEXITCODE -ne 0){$failures+= 'reduced-motion'}
+          python tests/verify_tauri_home_alignment.py $out
+          if($LASTEXITCODE -ne 0){throw 'Native copy/clear pixel alignment was not verified'}
+          if($failures.Count){throw "Some page capture checks incomplete: $($failures -join ', ')"}
+      - name: Retain native Home and page alignment screenshots
+        if: always() && steps.home_alignment.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: home-alignment-windows-ui
+          path: |
+            ${{ runner.temp }}/mdl-home-alignment/*.png
+            ${{ runner.temp }}/mdl-home-alignment/*.csv
+          retention-days: 1
+          if-no-files-found: warn
       - name: Verify pinned Windows mc through the Rust worker on loopback
         id: mc_loopback
         continue-on-error: true
         shell: pwsh
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
           $sample = Join-Path $env:RUNNER_TEMP 'mdl-tauri-mc-loopback'
           Expand-Archive -LiteralPath $zip -DestinationPath $sample
           python tests/tauri_real_mc_loopback.py --mc (Join-Path $sample 'mc.exe')
@@ -89,7 +172,7 @@ jobs:
         run: |
           $assets = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package'
           $gate = Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa/MinioDropLink-WebView2Gate-QA-DO-NOT-DISTRIBUTE.exe'
-          ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.5.2-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.5.2-windows-x64.zip') -GateProbeInstaller $gate
+          ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.6.0-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.6.0-windows-x64.zip') -GateProbeInstaller $gate
       - name: Verify WinHTTP refuses an untrusted local certificate without changing trust
         id: winhttp_tls
         continue-on-error: true
@@ -107,15 +190,37 @@ jobs:
         continue-on-error: true
         shell: powershell
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
           ./scripts/test-tauri-explorer-app.ps1 -PortableZip $zip
+      - name: Verify packaged Home activity, clear and persistent history
+        id: home_activity
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
+          $out = Join-Path $env:RUNNER_TEMP 'mdl-home-qa'
+          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity
+          if($LASTEXITCODE -ne 0){throw 'Home activity failed'}
+          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivityResume
+          if($LASTEXITCODE -ne 0){throw 'Home reopen/upload failed'}
+          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivityFirstRun
+          if($LASTEXITCODE -ne 0){throw 'Home first-run failed'}
+      - name: Retain synthetic Home activity Windows screenshots
+        if: always() && steps.home_activity.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: home-activity-windows-ui
+          path: ${{ runner.temp }}/mdl-home-qa/*.png
+          retention-days: 1
+          if-no-files-found: warn
       - name: Verify the packaged WebView interface and capture synthetic frames
         id: webview
         continue-on-error: true
         if: github.ref == 'refs/heads/feature/tauri-desktop-rework'
         shell: powershell
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
           ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots') -Desktop -HistoryFixture
       - name: Check drawer strokes in native opening and closing frames
         id: drawer_motion
@@ -130,7 +235,7 @@ jobs:
         continue-on-error: true
         shell: powershell
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
           python tests/verify_tauri_glass.py --self-test
           if ($LASTEXITCODE -ne 0) { throw 'Compositor detector controls failed' }
           $inputs = @()
@@ -149,7 +254,7 @@ jobs:
         continue-on-error: true
         shell: powershell
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
           ./scripts/measure-tauri-desktop.ps1 -NewPortableZip $zip -OutputJson (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots/desktop-benchmark.json')
       - name: Retain only synthetic QA screenshots briefly
         if: always() && github.ref == 'refs/heads/feature/tauri-desktop-rework'
@@ -171,13 +276,16 @@ jobs:
           MC_RESULT: ${{ steps.mc_loopback.outcome }}
           UPGRADE_RESULT: ${{ steps.upgrade.outcome }}
           WEBVIEW_RESULT: ${{ steps.webview.outcome }}
+          HOME_RESULT: ${{ steps.home_activity.outcome }}
+          PAGE_RAILS_RESULT: ${{ steps.page_rails.outcome }}
+          PAGE_RAILS_REQUIRED: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.desktop_candidate) }}
           DRAWER_RESULT: ${{ steps.drawer_motion.outcome }}
           TLS_RESULT: ${{ steps.winhttp_tls.outcome }}
           EXPLORER_RESULT: ${{ steps.explorer_shell.outcome }}
           EXPLORER_APP_RESULT: ${{ steps.explorer_app.outcome }}
         run: |
-          if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or $env:TLS_RESULT -ne 'success' -or $env:EXPLORER_RESULT -ne 'success' -or $env:EXPLORER_APP_RESULT -ne 'success' -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and ($env:WEBVIEW_RESULT -ne 'success' -or $env:DRAWER_RESULT -ne 'success'))) {
-            throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; tls=$env:TLS_RESULT; shell=$env:EXPLORER_RESULT; explorer-app=$env:EXPLORER_APP_RESULT; webview=$env:WEBVIEW_RESULT; drawer=$env:DRAWER_RESULT"
+          if ($env:MC_RESULT -ne 'success' -or $env:UPGRADE_RESULT -ne 'success' -or $env:TLS_RESULT -ne 'success' -or $env:EXPLORER_RESULT -ne 'success' -or $env:EXPLORER_APP_RESULT -ne 'success' -or ($env:GITHUB_EVENT_NAME -in @('pull_request','workflow_dispatch') -and $env:HOME_RESULT -ne 'success') -or ($env:PAGE_RAILS_REQUIRED -eq 'true' -and $env:PAGE_RAILS_RESULT -ne 'success') -or ($env:GITHUB_REF -eq 'refs/heads/feature/tauri-desktop-rework' -and ($env:WEBVIEW_RESULT -ne 'success' -or $env:DRAWER_RESULT -ne 'success'))) {
+            throw "Acceptance outcomes: mc=$env:MC_RESULT; upgrade=$env:UPGRADE_RESULT; tls=$env:TLS_RESULT; shell=$env:EXPLORER_RESULT; explorer-app=$env:EXPLORER_APP_RESULT; home=$env:HOME_RESULT; rails=$env:PAGE_RAILS_RESULT; webview=$env:WEBVIEW_RESULT; drawer=$env:DRAWER_RESULT"
           }
 
   host-backdrop-proof:

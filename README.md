@@ -6,9 +6,9 @@
 
 ## 下载
 
-**v0.5.2 · Windows x64：** [安装版](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.2/MinioDropLink-v0.5.2-windows-x64-setup.exe) · [便携版](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.5.2/MinioDropLink-v0.5.2-windows-x64.zip) · [发布说明与 SHA-256](https://github.com/nnnut-Zhou/minio-drop-link/releases/tag/v0.5.2)
+**v0.6.0 · Windows x64：** [安装版](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.6.0/MinioDropLink-v0.6.0-windows-x64-setup.exe) · [便携版](https://github.com/nnnut-Zhou/minio-drop-link/releases/download/v0.6.0/MinioDropLink-v0.6.0-windows-x64.zip) · [发布说明与 SHA-256](https://github.com/nnnut-Zhou/minio-drop-link/releases/tag/v0.6.0)
 
-![MinioDropLink v0.5.0：浅色迷你窗口和暗色展开历史（合成示例）](docs/images/miniodroplink-v0.5.0-ui.png)
+![MinioDropLink：浅色与暗色迷你窗口（Windows 合成示例）](docs/images/miniodroplink-home-v060.png)
 
 ## 快速上手
 

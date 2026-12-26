@@ -12,10 +12,13 @@
   --shell-edge: #cfc8d2;
   --line: #dcd6e0;
   --quiet-line: #e7e1e8;
-  --upload-plane: #efedf8;
+  --upload-plane: #ebe6f5;
   --upload-outline: #9380ad;
-  --upload-tile: var(--surface);
-  --upload-tile-line: #d9cce7;
+  --upload-tile: #ded3f1;
+  --upload-tile-line: #c9b7e0;
+  --home-upload-actions: #eee9f3;
+  --home-window-actions: #f1ede9;
+  --home-row-lift: rgba(43,30,53,.07);
   --hover: #f1edf3;
   --press: #e9e0ef;
   --accent: #5e3a98;
@@ -61,10 +64,13 @@
     --shell-edge: #5c5568;
     --line: #62586f;
     --quiet-line: #544d60;
-    --upload-plane: #373143;
+    --upload-plane: #3b334a;
     --upload-outline: #8c7aa4;
-    --upload-tile: #483b5a;
-    --upload-tile-line: #73658a;
+    --upload-tile: #514263;
+    --upload-tile-line: #7b6798;
+    --home-upload-actions: #3d344c;
+    --home-window-actions: #332f3e;
+    --home-row-lift: rgba(14,10,20,.20);
     --hover: #393443;
     --press: #463951;
     --accent: #c7aef4;
@@ -96,10 +102,13 @@
   --shell-edge: #5c5568;
   --line: #62586f;
   --quiet-line: #544d60;
-  --upload-plane: #373143;
+  --upload-plane: #3b334a;
   --upload-outline: #8c7aa4;
-  --upload-tile: #483b5a;
-  --upload-tile-line: #73658a;
+  --upload-tile: #514263;
+  --upload-tile-line: #7b6798;
+    --home-upload-actions: #3d344c;
+    --home-window-actions: #332f3e;
+    --home-row-lift: rgba(14,10,20,.20);
   --hover: #393443;
   --press: #463951;
   --accent: #c7aef4;
@@ -207,7 +216,7 @@ button:focus-visible {
   }
 }
 .space { flex: 1; min-height: 24px; }
-.shell { --chrome-gutter:10px; --window-gutter: 15px; }
+.shell { --chrome-gutter:10px; --window-gutter:var(--chrome-gutter); }
 .title-actions, .title-action-group { display:flex; align-items:center; flex:0 0 auto; gap:2px; }
 .titlebar .tool, .titlebar .choice.template-quick {
   flex:0 0 27px; width:27px; height:27px; min-height:27px; min-width:27px; padding:0;
@@ -319,7 +328,7 @@ button.tool.close { --hover-halo: var(--danger); }
   border-color: var(--accent-stroke);
   background: var(--selected);
 }
-.drop.over > span { transform: translateY(-2px); }
+
 
 /* Animate the drawer's real height, not a mask that can cut its stroke. */
 .popup {
@@ -404,17 +413,18 @@ button.tool.close { --hover-halo: var(--danger); }
   content:""; position:absolute; right:4px; top:4px; width:5px; height:5px; border-radius:50%; background:var(--accent);
 }
 .transfer-panel {
-  --transfer-motion:150ms cubic-bezier(.22,.65,.24,1);
-  position:absolute; z-index:4; inset-block-start:51px; inset-inline-end:var(--window-gutter);
+  --transfer-motion:155ms cubic-bezier(.42,0,.62,.85);
+  position:absolute; z-index:4; inset-block-start:51px; inset-inline:var(--window-gutter); margin-inline:auto;
   inline-size:min(286px,calc(100% - 2 * var(--window-gutter))); max-block-size:calc(100% - 61px);
   display:grid; align-content:start; gap:4px; min-width:0; padding:9px 10px 8px; overflow:auto;
   overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--shell-edge) transparent;
-  border:1px solid var(--line); border-radius:var(--control-radius); corner-shape:squircle;
+  border:1px solid var(--accent-stroke); border-radius:18px; corner-shape:squircle;
   background:var(--float); box-shadow:var(--elevation);
-  opacity:0; transform:translateY(-6px); visibility:hidden; pointer-events:none;
-  transition:transform var(--transfer-motion),opacity var(--transfer-motion),visibility 0s 150ms;
+  opacity:0; transform:translateY(-4px); visibility:hidden; pointer-events:none;
+  transition:transform var(--transfer-motion),opacity var(--transfer-motion),visibility 0s 155ms;
 }
 .transfer-panel[data-open="true"] {
+  --transfer-motion:230ms cubic-bezier(.18,.78,.25,1);
   opacity:1; transform:translateY(0); visibility:visible; pointer-events:auto; transition-delay:0s;
 }
 @media (prefers-reduced-motion:reduce){ .transfer-panel { transition:none; } }
@@ -674,25 +684,154 @@ button.tool.close { --hover-halo: var(--danger); }
 
 
 
-/* The same inset at all Home widths; the content centers and right-edge controls
-   follow the live client width instead of locking to compact-mode coordinates. */
-.shell[data-home="true"] { --window-gutter:var(--chrome-gutter); }
+/* The shared shell inset keeps the titlebar and all page-level content
+   aligned, including the compact Home, Settings and History. */
 .shell[data-home="true"] .titlebar strong { display:none; }
-.shell[data-home="true"] .content { padding-block-end:9px; }
+.shell[data-home="true"] .content { padding-block-end:12px; }
 .drop-zone { position:relative; min-width:0; }
 .choice.template-quick svg,.choice.template-quick[aria-expanded="true"] svg{transform:none}
 /* Match the rounded trigger by giving the larger panel a visibly softer
    outside profile and keeping the selection inset on the same curve family. */
 .popup{--menu-inset:5px;--menu-radius:18px;border-radius:var(--menu-radius)}
 .popup-items{padding:var(--menu-inset)}
+/* Same centered Home panel silhouette and surface as the transfer drawer. */
+.popup.home-panel{--menu-radius:18px}
 .popup-option{border-radius:max(4px,calc(var(--menu-radius) - var(--menu-inset) - 1px));corner-shape:squircle}
 .titlebar strong{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .history-row .history-details{flex:1 1 0;min-width:0}
 .history-list.recent .history-details>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-@media (max-width: 270px){
-  .shell:not([data-home="true"]) .titlebar strong{display:none}
-}
+/* Keep the expanded title on one continuously clipped rail while the native
+   window grows; no width breakpoint abruptly inserts the title. */
 .settings-scroll,.content.history{overscroll-behavior:contain}
 .history-row.latest-compact{min-height:38px}
 .history-row.latest-compact strong{white-space:nowrap}
 .recent-wide .history-list.recent .history-details>span,.recent-wide .recent-meta>span{white-space:normal;overflow-wrap:anywhere}
+
+/* Home has one bounded scrolling surface. The upload box and command row do
+   not scroll or grow with the number of successful transfers. */
+.content.home-content { flex:1 1 auto; overflow:hidden; min-height:0; }
+.home-content .home-flow { flex:1 1 auto; min-height:0; }
+.home-content .home-flow > :not(.home-successes) { flex:0 0 auto; }
+.home-successes {
+  min-width:0; min-height:0; flex:0 1 auto; display:flex; flex-direction:column; gap:3px;
+  /* Use the right shell margin for the narrow scroll track, preserving at
+     least 3px to the outer curve. Any larger native accessibility gutter is
+     absorbed equally by both operation-column rails. */
+  --home-scroll-extension:min(var(--home-scroll-gutter,0px),max(0px,calc(var(--window-gutter) - 3px)));
+}
+.home-success-scroll {
+  flex:0 1 auto; min-block-size:0; max-block-size:228px;
+  overflow:auto; overflow-x:hidden; overscroll-behavior:contain;
+  scrollbar-width:auto; scrollbar-color:auto; scrollbar-gutter:stable;
+  margin-inline-end:calc(-1 * var(--home-scroll-extension));
+}
+.home-success-scroll::-webkit-scrollbar { width:7px; }
+.home-success-scroll::-webkit-scrollbar-track { background:transparent; }
+.home-success-scroll::-webkit-scrollbar-thumb { background:var(--shell-edge); border-radius:4px; }
+.home-success-scroll[hidden] { display:none; }
+.home-success-scroll .history-list.recent { position:relative; padding:1px 0; }
+.home-success-scroll .history-row { transform-origin:center top; padding-inline:5px 0; }
+.home-load-more {
+  min-height:26px; width:100%; font-size:11px; border-color:transparent;
+  background:transparent; color:var(--muted); margin-block:2px;
+}
+.home-history-controls { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; flex:none; min-height:30px; }
+.home-history-controls[data-has-records="true"] {
+  /* Match the 30px copy hit region on the same measured right rail. */
+  grid-template-columns:minmax(0,1fr) 30px;
+  padding-inline-end:max(0px,calc(var(--home-scroll-gutter,0px) - var(--home-scroll-extension)));
+}
+.home-history-controls .home-history-open,.home-history-controls .home-clear {
+  min-width:0; width:100%; height:30px; min-height:30px; padding:0;
+  border-color:var(--quiet-line); border-radius:var(--row-radius); background:transparent; color:var(--muted);
+}
+.home-history-open .recent-mark { margin:0; pointer-events:none; }
+.home-history-controls button:focus-visible { outline-offset:0; }
+.window-size-probe .home-flow,.window-size-probe .home-successes,
+.window-size-probe .home-success-scroll { flex:none; }
+@media(max-height:175px){
+  .home-content .drop { min-height:52px; padding:3px; }
+  .home-content .drop > span { width:34px; height:34px; }
+}
+@media(max-height:160px){
+  /* Keep all controls reachable even in an impossibly small work area. */
+  .content.home-content { overflow:auto; }
+  .home-content .home-flow { min-height:max-content; }
+}
+.window-size-probe .home-flow .drop { min-height:84px; padding:6px; }
+.window-size-probe .home-flow .drop > span { width:44px; height:44px; }
+.home-success-scroll:focus-visible { outline:1px solid var(--accent-stroke); outline-offset:-1px; border-radius:var(--row-radius); }
+
+/* Shared toolbar groups share surfaces, not hit areas. The 27px controls
+   and the logo's cross-page anchor stay unchanged. The trailing optical
+   inset matches the logo's own clear edge on every page. */
+.titlebar { padding-inline-end:calc(var(--chrome-gutter) + 3px); }
+.shell[data-home="true"] .titlebar { gap:0; }
+.titlebar .title-actions { gap:6px; }
+.titlebar :is(.tool,.choice.template-quick) { corner-shape:squircle; }
+.titlebar .title-action-group {
+  --title-group-radius:14px;
+  gap:1px;
+  border-radius:var(--title-group-radius); corner-shape:squircle;
+  box-shadow:none;
+}
+.titlebar .title-action-group > :is(.tool,.choice.template-quick):first-child {
+  border-start-start-radius:var(--title-group-radius);
+  border-end-start-radius:var(--title-group-radius);
+}
+.titlebar .title-action-group > :is(.tool,.choice.template-quick):last-child {
+  border-start-end-radius:var(--title-group-radius);
+  border-end-end-radius:var(--title-group-radius);
+}
+.titlebar .home-upload-actions { background:var(--home-upload-actions); }
+.titlebar .home-window-actions { background:var(--home-window-actions); }
+.titlebar .title-action-group > :is(.tool,.choice.template-quick):not(.on):not([data-running="true"]):not([aria-expanded="true"]):not(:hover):not(:active) {
+  background:transparent; border-color:transparent;
+}
+.titlebar .title-action-group > :is(.tool,.choice.template-quick) {
+  border-color:transparent; box-shadow:none;
+}
+.titlebar .title-action-group > :is(.tool,.choice.template-quick):not(.on):not([data-running="true"]):not([aria-expanded="true"]):not(.close):not(:disabled):hover {
+  background:color-mix(in srgb,var(--accent) 9%,transparent);
+}
+.titlebar .title-action-group > :is(.tool,.choice.template-quick):focus-visible {
+  outline:2px solid var(--accent); outline-offset:-2px;
+}
+@media(forced-colors:active){
+  .titlebar .title-action-group { border:0; outline:1px solid ButtonText; }
+  .titlebar .title-action-group > :is(.tool,.choice.template-quick) { border-color:ButtonText!important; }
+}
+.home-success-scroll .history-row {
+  border-radius:var(--row-radius);
+  transition:background-color var(--quick),box-shadow var(--quick);
+}
+@media(hover:hover) and (pointer:fine){
+  .home-success-scroll .history-row:hover {
+    background:var(--hover);
+    box-shadow:0 1px 3px var(--home-row-lift);
+  }
+  .home-success-scroll .history-row:hover .history-tools button:not(:disabled) { color:var(--accent); }
+}
+.home-success-scroll .history-row:focus-within { background:var(--hover); }
+.home-success-scroll .history-row:focus-within .history-tools button:not(:disabled),
+.home-success-scroll .history-tools button[data-copied="true"] { color:var(--accent); }
+.home-success-scroll .history-row.latest-compact {
+  align-items:center;
+  padding-block:2px 3px;
+}
+.home-success-scroll .history-row.latest-compact .history-tools { margin-block-start:0; }
+.home-success-scroll .history-row.latest-compact .history-tools button:is(:hover,:active) {
+  background:transparent; border-color:transparent; box-shadow:none;
+}
+.home-success-scroll .history-row.latest-compact .history-tools button:focus-visible { outline-offset:-2px; }
+.drop[data-file-over="true"] > span { animation:home-file-ready 310ms cubic-bezier(.20,.70,.26,1) both; }
+@keyframes home-file-ready {
+  0% { transform:scale(1); }
+  30% { transform:scale(1.065,.92) translateY(1px); }
+  68% { transform:scale(.985,1.035) translateY(-1px); }
+  100% { transform:none; }
+}
+@media(prefers-reduced-motion:reduce){
+  .home-success-scroll .history-row { transition:none; }
+  .drop[data-file-over="true"] > span { animation:none; }
+}

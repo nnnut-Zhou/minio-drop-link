@@ -29,8 +29,7 @@ mod window_geometry {
     pub const COMPACT_DIP:i32=232;
     const EXPANDED_DIP:i32=430;
     const SETTINGS_HEIGHT_DIP:u32=496;
-    const FIT_TIME_MS:u64=165;
-    const MIN_RETARGET_MS:u64=72;
+    const FIT_TIME_MS:u64=192;
     #[derive(Clone,Copy,PartialEq,Eq,Debug)]
     pub struct Rect { pub x:i32,pub y:i32,pub w:i32,pub h:i32 }
     #[derive(Clone,Copy,PartialEq,Eq)]
@@ -85,31 +84,92 @@ mod window_geometry {
         }
         pub fn applied(self,last:Rect)->Self { Self{last,..self} }
     }
-    // Both dimensions share one time interval and easing curve. Individual
-    // axis timelines would let the width arrive before late height retargets.
-    #[derive(Clone,Copy,PartialEq,Eq,Debug)]
-    pub struct JointSize { from:(i32,i32),to:(i32,i32),started:Instant,duration:Duration }
+    // Both dimensions share one clock and one damping ratio. Retargeting
+    // preserves their physical velocity vector unless an axis needs braking.
+    #[derive(Clone,Copy,PartialEq,Debug)]
+    pub struct JointSize { from:(i32,i32),to:(i32,i32),velocity:(f64,f64),started:Instant }
+    const SPRING_RATE:f64=30.0; // 1/s; damping ratio 1 (no ringing)
+    const TAIL_TIME_MS:u64=128;
+    const MAX_REVERSAL_DIP:f64=12.0;
+
+    fn spring_axis(from:i32,to:i32,velocity:f64,t:f64)->(f64,f64) {
+        let cutoff=FIT_TIME_MS as f64/1000.0;
+        if t>=cutoff{return (f64::from(to),0.0);}
+        let tail=TAIL_TIME_MS as f64/1000.0;
+        let u=((t-tail)/(cutoff-tail)).clamp(0.0,1.0);
+        // Feather only the final residual. Its slope and acceleration are
+        // zero at the start of the tail, avoiding a second speed peak.
+        let weight=(1.0-u).powi(2)*(1.0+2.0*u+3.0*u*u);
+        let slope=-12.0*u*u*(1.0-u)/(cutoff-tail);
+        let offset=f64::from(from)-f64::from(to);
+        let b=velocity+SPRING_RATE*offset;
+        let decay=(-SPRING_RATE*t).exp();
+        let residual=offset+b*t;
+        (f64::from(to)+residual*decay*weight,
+         decay*((velocity-SPRING_RATE*b*t)*weight+residual*slope))
+    }
+
+    // Distance traveled before an away-going critical spring turns around.
+    // It turns by 1/ω, before the finite tail can affect the extremum.
+    fn reversal_excursion(distance:f64,speed:f64)->f64 {
+        let t=speed/(SPRING_RATE*(speed+SPRING_RATE*distance));
+        ((distance+(speed+SPRING_RATE*distance)*t)*(-SPRING_RATE*t).exp()-distance).max(0.0)
+    }
+
+    fn retarget_velocity(from:i32,to:i32,old_to:i32,velocity:f64,max_drift:f64)->f64 {
+        let offset=f64::from(from)-f64::from(to);
+        if velocity==0.0||offset==0.0{return 0.0;}
+        let distance=offset.abs();
+        if velocity*offset<0.0 {
+            // Over-eager motion could cross the new target. Limit once, at
+            // retarget, rather than cutting the velocity during later frames.
+            return velocity.signum()*velocity.abs().min(SPRING_RATE*distance);
+        }
+        let headroom=((f64::from(old_to)-f64::from(from))*velocity.signum()).max(0.0);
+        let limit=headroom.min(max_drift);
+        if limit==0.0{return 0.0;}
+        let speed=velocity.abs();
+        if reversal_excursion(distance,speed)<=limit{return velocity;}
+        // Preserve as much velocity as fits the one-time bound. Some braking
+        // is unavoidable near an edge or for very fast, repeated reversals.
+        let (mut lo,mut hi)=(0.0,speed);
+        for _ in 0..20 {
+            let mid=(lo+hi)/2.0;
+            if reversal_excursion(distance,mid)<=limit{lo=mid;}else{hi=mid;}
+        }
+        velocity.signum()*lo
+    }
+
     impl JointSize {
-        pub fn retarget(prior:Option<Self>,current:(i32,i32),to:(i32,i32),now:Instant)->Option<Self> {
+        pub fn retarget(prior:Option<Self>,current:(i32,i32),to:(i32,i32),now:Instant,dpi:u32)->Option<Self> {
             if current==to{return None;}
             if let Some(p)=prior.filter(|p|p.to==to){return Some(p);}
-            let distance=|a:(i32,i32),b:(i32,i32)|u64::from(a.0.abs_diff(b.0))+u64::from(a.1.abs_diff(b.1));
-            let duration=prior.map_or(FIT_TIME_MS,|p| {
-                let original=distance(p.from,p.to).max(1);
-                (FIT_TIME_MS*distance(current,to)/original).clamp(MIN_RETARGET_MS,FIT_TIME_MS)
+            let max_drift=MAX_REVERSAL_DIP*f64::from(dpi.max(1))/96.0;
+            let velocity=prior.map_or((0.0,0.0),|p|{
+                // Position starts from the last actual integer HWND size.
+                // Inherit the model derivative, not rounded pixel deltas.
+                let ((_,vx),(_,vy))=p.state(now);
+                let x=retarget_velocity(current.0,to.0,p.to.0,vx,max_drift);
+                let y=retarget_velocity(current.1,to.1,p.to.1,vy,max_drift);
+                // When both axes move, apply the stricter brake to the pair.
+                // A proportional reversal then keeps its shape/timing.
+                if vx!=0.0&&vy!=0.0&&current.0!=to.0&&current.1!=to.1 {
+                    let brake=(x/vx).min(y/vy);
+                    (vx*brake,vy*brake)
+                }else{(x,y)}
             });
-            Some(Self{from:current,to,started:now,duration:Duration::from_millis(duration)})
+            Some(Self{from:current,to,velocity,started:now})
+        }
+        fn state(self,now:Instant)->((f64,f64),(f64,f64)) {
+            let t=now.saturating_duration_since(self.started).as_secs_f64();
+            (spring_axis(self.from.0,self.to.0,self.velocity.0,t),
+             spring_axis(self.from.1,self.to.1,self.velocity.1,t))
         }
         pub fn sample(self,now:Instant)->((i32,i32),Option<Self>) {
-            let elapsed=now.saturating_duration_since(self.started);
-            if elapsed>=self.duration{return (self.to,None);}
-            let t=elapsed.as_secs_f64()/self.duration.as_secs_f64();
-            // Start promptly and continuously decelerate to rest, matching
-            // the WebView cubic-bezier(.333333,1,.666667,1).
-            let remaining=1.0-t;
-            let ease=1.0-remaining*remaining*remaining;
-            let mix=|a:i32,b:i32|(f64::from(a)+(f64::from(b)-f64::from(a))*ease).round() as i32;
-            ((mix(self.from.0,self.to.0),mix(self.from.1,self.to.1)),Some(self))
+            if now.saturating_duration_since(self.started)>=Duration::from_millis(FIT_TIME_MS){return (self.to,None);}
+            let ((width,_),(height,_))=self.state(now);
+            // Position is clamped to the active monitor by Placement::frame.
+            ((width.round() as i32,height.round() as i32),Some(self))
         }
     }
     #[cfg(test)]
@@ -167,7 +227,7 @@ mod window_geometry {
             let closed=(232,185);
             let open=(430,492);
             for (from,to) in [(closed,open),(open,closed)] {
-                let motion=JointSize::retarget(None,from,to,now).unwrap();
+                let motion=JointSize::retarget(None,from,to,now,96).unwrap();
                 assert_eq!(motion.sample(now).0,from);
                 let quarter=now+Duration::from_millis(41);
                 let (sample,still)=motion.sample(quarter);
@@ -175,33 +235,139 @@ mod window_geometry {
                 assert!(sample.0!=from.0&&sample.1!=from.1);
                 let x=f64::from(sample.0-from.0)/f64::from(to.0-from.0);
                 let y=f64::from(sample.1-from.1)/f64::from(to.1-from.1);
-                assert!((x-y).abs()<0.01&&x>0.54&&x<0.62);
+                assert!((x-y).abs()<0.01&&x>0.34&&x<0.36);
+                let early=motion.sample(now+Duration::from_millis(8)).0;
+                let ramp_end=motion.sample(now+Duration::from_millis(16)).0;
+                assert!(early.0.abs_diff(from.0)<ramp_end.0.abs_diff(early.0));
+                assert!(early.1.abs_diff(from.1)<ramp_end.1.abs_diff(early.1));
                 let later=motion.sample(now+Duration::from_millis(82)).0;
-                assert!(sample.0.abs_diff(from.0)>later.0.abs_diff(sample.0));
-                assert!(sample.1.abs_diff(from.1)>later.1.abs_diff(sample.1));
+                let last=motion.sample(now+Duration::from_millis(123)).0;
+                assert!(later.0.abs_diff(sample.0)>last.0.abs_diff(later.0));
+                assert!(later.1.abs_diff(sample.1)>last.1.abs_diff(later.1));
                 assert_eq!(motion.sample(now+Duration::from_millis(FIT_TIME_MS)),(to,None));
             }
         }
         #[test]
-        fn reversal_and_height_reflow_retarget_the_two_dimensions_from_the_same_actual_rect(){
+        fn critically_damped_speed_has_one_peak_and_continuous_endpoints(){
+            let e=1.0e-7;
+            let peak=1.0/SPRING_RATE;
+            let tail=TAIL_TIME_MS as f64/1000.0;
+            let end=FIT_TIME_MS as f64/1000.0;
+            let (p0,v0)=spring_axis(0,1,0.0,0.0);
+            let (p1,v1)=spring_axis(0,1,0.0,end);
+            assert_eq!((p0,v0,p1,v1),(0.0,0.0,1.0,0.0));
+            let v=|t| spring_axis(0,1,0.0,t).1;
+            assert!((v(peak)-SPRING_RATE/std::f64::consts::E).abs()<1.0e-12);
+            assert!((v(tail-e)-v(tail+e)).abs()<1.0e-4);
+            assert!(v(end-e)<1.0e-4);
+            let mut last=f64::INFINITY;
+            for i in 334..=1920 {
+                let t=f64::from(i)/10_000.0;
+                let (p,speed)=spring_axis(0,1,0.0,t);
+                assert!((0.0..=1.0).contains(&p));
+                assert!(speed>=0.0&&speed<=last+1.0e-9, "second velocity peak at {t}: {last} -> {speed}");
+                last=speed;
+            }
+            // The visible journey is short even though residual slope settles
+            // at a mathematically exact zero at 192ms.
+            assert!(spring_axis(0,1,0.0,0.154).0>0.95);
+            assert!(spring_axis(0,1,0.0,0.178).0>0.99);
+        }
+        #[test]
+        fn continuous_deceleration_is_joint_monotone_bounded_and_exact(){
+            let now=Instant::now();
+            let work=Work{bounds:Rect{x:-900,y:0,w:900,h:520},dpi:96};
+            let at=Rect{x:-240,y:330,w:232,h:165};
+            let placement=Placement::observe(None,at,work);
+            let target=placement.target(Request{settings:true,..Request::default()});
+            let home=(at.w,at.h);let end=(target.w,target.h);
+            for (from,to) in [(home,end),(end,home)] {
+                let m=JointSize::retarget(None,from,to,now,96).unwrap();
+                let mut previous=from;
+                for ms in 0..=FIT_TIME_MS {
+                    let ((w,h),_)=m.sample(now+Duration::from_millis(ms));
+                    assert!(w.abs_diff(from.0)>=previous.0.abs_diff(from.0));
+                    assert!(h.abs_diff(from.1)>=previous.1.abs_diff(from.1));
+                    previous=(w,h);
+                    assert!((from.0.min(to.0)..=from.0.max(to.0)).contains(&w));
+                    assert!((from.1.min(to.1)..=from.1.max(to.1)).contains(&h));
+                    let x=f64::from(w-from.0)/f64::from(to.0-from.0);
+                    let y=f64::from(h-from.1)/f64::from(to.1-from.1);
+                    assert!((x-y).abs()<0.01);
+                    let frame=placement.frame(w,h);
+                    assert_eq!(work.constrain(frame),frame);
+                    assert!(frame.h<=496);
+                }
+                let late=m.sample(now+Duration::from_millis(144)).0;
+                let almost=m.sample(now+Duration::from_millis(176)).0;
+                assert!(late.1.abs_diff(to.1)>almost.1.abs_diff(to.1));
+                assert!(almost.1.abs_diff(to.1)>0);
+                assert_eq!(m.sample(now+Duration::from_millis(FIT_TIME_MS)),(to,None));
+                assert!(JointSize::retarget(Some(m),to,to,now+Duration::from_millis(176),96).is_none());
+            }
+        }
+        #[test]
+        fn reflow_and_reversal_inherit_both_velocities_when_safe(){
             let now=Instant::now();
             let closed=(232,185);
             let target=(430,500);
-            let first=JointSize::retarget(None,closed,target,now).unwrap();
-            let midway=now+Duration::from_millis(70);
+            let first=JointSize::retarget(None,closed,target,now,96).unwrap();
+            let midway=now+Duration::from_millis(80);
             let (actual,_)=first.sample(midway);
-            assert_eq!(JointSize::retarget(Some(first),actual,target,midway),Some(first));
-            let revised=(430,540);
-            let update=JointSize::retarget(Some(first),actual,revised,midway).unwrap();
-            assert_eq!(update.sample(midway).0,actual);
-            let (continuing,_)=update.sample(midway+Duration::from_millis(30));
-            assert!(continuing.0>actual.0&&continuing.1>actual.1);
-            let reverse=JointSize::retarget(Some(first),actual,closed,midway).unwrap();
-            assert_eq!(reverse.sample(midway).0,actual);
-            let (back,_)=reverse.sample(midway+Duration::from_millis(30));
-            assert!(back.0<actual.0&&back.1<actual.1);
-            assert_eq!(reverse.sample(midway+Duration::from_millis(FIT_TIME_MS)),(closed,None));
-            assert!(JointSize::retarget(Some(reverse),closed,closed,midway).is_none());
+            let ((_,vx),(_,vy))=first.state(midway);
+            assert_eq!(JointSize::retarget(Some(first),actual,target,midway,96),Some(first));
+            for dest in [(430,540),closed] {
+                let next=JointSize::retarget(Some(first),actual,dest,midway,96).unwrap();
+                assert_eq!(next.sample(midway).0,actual);
+                let ((x,dx),(y,dy))=next.state(midway);
+                assert_eq!((x,y),(f64::from(actual.0),f64::from(actual.1)));
+                assert!((dx-vx).abs()<1.0e-9&&(dy-vy).abs()<1.0e-9);
+                // Both axes turn before 1/ω and finish together; no
+                // destination crossing even at subpixel precision.
+                let mut farthest=(0.0f64,0.0f64);
+                for tenth_ms in 1..=1920 {
+                    let t=midway+Duration::from_micros(tenth_ms*100);
+                    let ((px,sx),(py,sy))=next.state(t);
+                    if dest==closed {
+                        assert!(px>=f64::from(dest.0)&&py>=f64::from(dest.1));
+                        farthest.0=farthest.0.max(px-f64::from(actual.0));
+                        farthest.1=farthest.1.max(py-f64::from(actual.1));
+                        if tenth_ms>=334 {assert!(sx<=0.0&&sy<=0.0);}
+                    }else{
+                        assert!(px<=f64::from(dest.0)&&py<=f64::from(dest.1));
+                        assert!(sx>=0.0&&sy>=0.0);
+                    }
+                }
+                if dest==closed{
+                    assert!(farthest.0>0.5&&farthest.1>0.5);
+                    assert!(farthest.0<=MAX_REVERSAL_DIP&&farthest.1<=MAX_REVERSAL_DIP);
+                }
+                assert_eq!(next.sample(midway+Duration::from_millis(FIT_TIME_MS)),(dest,None));
+            }
+        }
+
+        #[test]
+        fn fast_reversal_is_bounded_by_dpi_and_available_room(){
+            let now=Instant::now();
+            for (dpi,limit) in [(96,12.0),(144,18.0),(192,24.0)] {
+                let prior=JointSize{from:(270,240),to:(430,700),velocity:(1e5,1e5),started:now};
+                // Width has only two pixels left before the previous target;
+                // height has enough clearance but shares the same brake.
+                let (current,to)=((428,400),(348,260));
+                let back=JointSize::retarget(Some(prior),current,to,now,dpi).unwrap();
+                assert!(back.velocity.0>0.0&&back.velocity.0<1e5);
+                assert!((back.velocity.0-back.velocity.1).abs()<1.0e-9);
+                for ms in 0..=FIT_TIME_MS {
+                    let ((x,_),(y,_))=back.state(now+Duration::from_millis(ms));
+                    assert!((f64::from(to.0)..=430.0).contains(&x));
+                    assert!((f64::from(to.1)..=400.0+limit).contains(&y));
+                }
+                let unrestricted=retarget_velocity(400,260,700,1e5,limit);
+                let excursion=reversal_excursion(140.0,unrestricted);
+                assert!((limit-0.001..=limit).contains(&excursion));
+                assert_eq!(retarget_velocity(428,348,428,1e5,limit),0.0);
+                assert_eq!(retarget_velocity(400,404,700,1e5,limit),120.0);
+            }
         }
     }
 }
@@ -220,7 +386,7 @@ use tauri::{
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri::menu::{Menu,MenuItem};
-use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri_plugin_dialog::DialogExt;
 use windows_sys::Win32::Foundation::{HWND,RECT};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW,MonitorFromWindow,MONITORINFO,MONITOR_DEFAULTTONEAREST};
@@ -490,7 +656,7 @@ fn fit_frame(app:&AppHandle,window:&WebviewWindow,ticket:u64,prior:Option<FitMot
         let now=Instant::now();
         // Retarget the pair from the last actual HWND frame, not the old
         // logical endpoint. Repeated identical target reports keep the clock.
-        let size=FitSize::retarget(continued.map(|p|p.size),current,end,now);
+        let size=FitSize::retarget(continued.map(|p|p.size),current,end,now,work.dpi);
         let ((w,h),size)=size.map_or((end,None),|m|m.sample(now));
         let frame=place.frame(w,h);
         active=size.map(|size|FitMotion{last:frame,size});
@@ -686,6 +852,16 @@ fn archive_link(h:&history::History,complete:engine::CompletedLink)->Answer<()>{
         history_in(app.state::<AppState>().inner())?.recent(unix_now()?)
     }).await.map_err(|_|"无法读取历史记录".to_owned())?
 }
+#[tauri::command] async fn history_home(app:AppHandle,cursor:Option<String>)->Answer<history::HomePage> {
+    tauri::async_runtime::spawn_blocking(move|| {
+        history_in(app.state::<AppState>().inner())?.home_page(cursor.as_deref(),unix_now()?)
+    }).await.map_err(|_|"无法读取首页记录".to_owned())?
+}
+#[tauri::command] async fn history_home_clear(app:AppHandle)->Answer<history::HomeClear> {
+    tauri::async_runtime::spawn_blocking(move|| {
+        history_in(app.state::<AppState>().inner())?.clear_home()
+    }).await.map_err(|_|"无法清空首页显示".to_owned())?
+}
 #[tauri::command] async fn history_list(app:AppHandle,query:history::HistoryQuery)->Answer<history::HistoryPage> {
     tauri::async_runtime::spawn_blocking(move|| {
         history_in(app.state::<AppState>().inner())?.list(query,unix_now()?)
@@ -830,6 +1006,69 @@ fn close(window:&WebviewWindow,app:&AppHandle,s:&AppState){
     mutate(&s,|p|p.set_close_behavior(value))?;
     close(&window,&app,&s);Ok(())
 }
+#[derive(Default)]
+struct DragCheck {
+    generation:u64,
+    running:bool,
+    pending:Option<(u64,Vec<PathBuf>)>,
+}
+fn drag_check_current(state:&Mutex<DragCheck>,ticket:u64)->bool{
+    state.lock().ok().is_some_and(|s|s.generation==ticket)
+}
+fn ordinary_drag_file(path:&std::path::Path)->bool{
+    use std::os::windows::fs::MetadataExt;
+    path.is_absolute()&&path.file_name().and_then(|n|n.to_str()).is_some()&&
+        std::fs::symlink_metadata(path).ok().is_some_and(|m|m.is_file()&&m.file_attributes()&0x400==0)
+}
+fn drag_candidates(paths:&[PathBuf],fresh:impl Fn()->bool)->bool{
+    !paths.is_empty()&&paths.len()<=250&&paths.iter().all(|path|fresh()&&ordinary_drag_file(path))
+}
+fn queue_drag_check(app:&AppHandle,view:&WebviewWindow,state:&Arc<Mutex<DragCheck>>,paths:Option<Vec<PathBuf>>){
+    // Reset visual immediately on a new Enter, Leave or Drop. The real enqueue
+    // path retains all its own validation and performs the actual submission.
+    let _=view.emit("mdl://drag",false);
+    let start={
+        let Ok(mut check)=state.lock() else{return;};
+        check.generation=check.generation.wrapping_add(1);
+        let generation=check.generation;
+        check.pending=paths.filter(|p|!p.is_empty()&&p.len()<=250).map(|p|(generation,p));
+        if check.running||check.pending.is_none(){false}else{check.running=true;true}
+    };
+    if !start{return;}
+    let (host,panel,shared)=(app.clone(),view.clone(),Arc::clone(state));
+    tauri::async_runtime::spawn_blocking(move||loop{
+        let (ticket,files)={
+            let Ok(mut check)=shared.lock() else{return;};
+            match check.pending.take(){Some(job)=>job,None=>{check.running=false;return;}}
+        };
+        if !drag_candidates(&files,||drag_check_current(&shared,ticket)){continue;}
+        let (view,state)=(panel.clone(),Arc::clone(&shared));
+        let _=host.run_on_main_thread(move||{
+            // Native input events and this final publication run on the same
+            // UI thread. An older result cannot override a subsequent Leave/Drop.
+            if drag_check_current(&state,ticket){let _=view.emit("mdl://drag",true);}
+        });
+    });
+}
+#[cfg(test)]
+#[test]
+fn drag_visual_eligibility_rejects_empty_folder_mixed_and_stale_probes(){
+    let root=std::env::temp_dir().join(format!("mdl-drag-{}",uuid::Uuid::new_v4().simple()));
+    struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    std::fs::create_dir(&root).unwrap();let _cleanup=Cleanup(root.clone());
+    let file=root.join("synthetic.txt");std::fs::write(&file,b"fixture").unwrap();
+    assert!(drag_candidates(&[file.clone()],||true));
+    assert!(!drag_candidates(&[],||true));
+    assert!(!drag_candidates(&[root.clone()],||true));
+    assert!(!drag_candidates(&[file.clone(),root.clone()],||true));
+    assert!(!drag_candidates(&[file.clone()],||false));
+    assert!(!drag_candidates(&[root.join("missing.txt")],||true));
+    let link=root.join("link.txt");
+    if std::os::windows::fs::symlink_file(&file,&link).is_ok(){assert!(!drag_candidates(&[link],||true));}
+    let state=Mutex::new(DragCheck::default());
+    assert!(drag_check_current(&state,0));state.lock().unwrap().generation=1;
+    assert!(!drag_check_current(&state,0));
+}
 fn make_window(app:&AppHandle)->tauri::Result<WebviewWindow>{
             qa_restore_trace("window-preferences-enter");
             let always_on_top=app.state::<AppState>().preferences.lock().ok()
@@ -855,14 +1094,18 @@ fn make_window(app:&AppHandle)->tauri::Result<WebviewWindow>{
                 r.fit.outline=Some(Arc::clone(&outline));
             }
             let a=app.clone();let view=window.clone();
+            let drag_check=Arc::new(Mutex::new(DragCheck::default()));
             window.on_window_event(move |event|{
                 let s=a.state::<AppState>();
                 match event {
                     WindowEvent::CloseRequested{api,..}=>{api.prevent_close();close(&view,&a,&s);}
-                    WindowEvent::DragDrop(DragDropEvent::Enter{..})=>{if profile(&s).ok().flatten().is_some(){let _=view.emit("mdl://drag",true);}}
-                    WindowEvent::DragDrop(DragDropEvent::Leave)=>{let _=view.emit("mdl://drag",false);}
+                    WindowEvent::DragDrop(DragDropEvent::Enter{paths,..})=>{
+                        let files=profile(&s).ok().flatten().map(|_|paths.clone());
+                        queue_drag_check(&a,&view,&drag_check,files);
+                    }
+                    WindowEvent::DragDrop(DragDropEvent::Leave)=>{queue_drag_check(&a,&view,&drag_check,None);}
                     WindowEvent::DragDrop(DragDropEvent::Drop{paths,..})=>{
-                        let _=view.emit("mdl://drag",false);
+                        queue_drag_check(&a,&view,&drag_check,None);
                         let (host,panel,files)=(a.clone(),view.clone(),paths.clone());
                         tauri::async_runtime::spawn_blocking(move||{
                             let s=host.state::<AppState>();
@@ -933,7 +1176,7 @@ pub fn run(){
     let explorer_listener=explorer_ipc::start().ok();
     let app=tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![bootstrap,template_credentials,save_template,select_template,set_explorer_default,reorder_templates,delete_template,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,open_contact_email,open_project,open_updates,pick_files,queue_state,stop_queue,dismiss_failed_transfer,history_recent,history_list,history_copy,history_source,history_reveal_source,history_check,check_link,test_template_connection,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
+        .invoke_handler(tauri::generate_handler![bootstrap,template_credentials,save_template,select_template,set_explorer_default,reorder_templates,delete_template,take_explorer_notices,set_always_on_top,set_close,set_theme,set_startup,fit_window,minimize_window,about_info,open_contact_email,open_project,open_updates,pick_files,queue_state,stop_queue,dismiss_failed_transfer,history_recent,history_home,history_home_clear,history_list,history_copy,history_source,history_reveal_source,history_check,check_link,test_template_connection,read_bucket_limits,retry_sign,copy_link,request_close,resolve_close])
         .setup(move |app|{
             let exe=std::env::current_exe()?;
             let sidecar=exe.with_file_name("mc.exe");
@@ -960,7 +1203,7 @@ pub fn run(){
             let menu=Menu::with_items(handle,&[&MenuItem::with_id(handle,"quit","退出",true,None::<&str>)?])?;
             let mut tray=TrayIconBuilder::with_id("main-tray").menu(&menu).show_menu_on_left_click(false).tooltip("MinioDropLink")
                 .on_menu_event(|a,e|{if e.id.as_ref()=="quit"{quit(a);}})
-                .on_tray_icon_event(|i,e|{if matches!(e,TrayIconEvent::DoubleClick{button:MouseButton::Left,..}){let app=i.app_handle().clone();tauri::async_runtime::spawn_blocking(move||restore(&app));}});
+                .on_tray_icon_event(|i,e|{if matches!(e,TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,..}){let app=i.app_handle().clone();tauri::async_runtime::spawn_blocking(move||restore(&app));}});
             if let Some(icon)=app.default_window_icon(){tray=tray.icon(icon.clone());}
             let tray=tray.build(handle)?;
             // Keep one notification icon throughout foreground, background and restores.

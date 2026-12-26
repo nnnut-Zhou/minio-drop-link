@@ -5,6 +5,14 @@ param(
     [switch]$Desktop,
     [switch]$HistoryFixture,
     [switch]$HistoryOnly,
+    [switch]$HomeActivity,
+    [ValidateSet('-1','0','1','2','56')][int]$HomeAlignmentCount=-1,
+    [switch]$HomeAlignmentDark,
+    [switch]$HomeAlignmentReduced,
+    [switch]$HomeTuneOnly,
+    [switch]$HomeRailsOnly,
+    [switch]$HomeActivityResume,
+    [switch]$HomeActivityFirstRun,
     [switch]$FocusedPolish,
     [switch]$GlassProbe,
     [ValidateSet('off','accent','blur','preview')][string]$GlassMode = 'off'
@@ -14,6 +22,11 @@ Set-StrictMode -Version Latest
 if ($GlassProbe -and !$Desktop) { throw '-GlassProbe requires -Desktop.' }
 if ($HistoryOnly -and (!$Desktop -or !$HistoryFixture -or $GlassProbe)) { throw '-HistoryOnly requires -Desktop -HistoryFixture and cannot be combined with -GlassProbe.' }
 if ($FocusedPolish -and (!$Desktop -or !$HistoryFixture -or $HistoryOnly -or $GlassProbe)) { throw '-FocusedPolish requires -Desktop -HistoryFixture and no other mode.' }
+$homeActivityMode = $HomeActivity -or $HomeActivityResume -or $HomeActivityFirstRun
+if(($HomeTuneOnly -or $HomeRailsOnly) -and (!$HomeActivity -or $HomeAlignmentCount -ne 1)){throw 'Tuning requires one synthetic Home record.'}
+if($HomeAlignmentReduced -and $HomeAlignmentCount -ne 1){throw 'Reduced alignment requires one synthetic record.'}
+if (($HomeAlignmentCount -ge 0 -or $HomeAlignmentDark -or $HomeAlignmentReduced) -and (!$HomeActivity -or $HomeAlignmentCount -lt 0)) { throw 'Alignment requires HomeActivity and an explicit fixture count.' }
+if ($homeActivityMode -and (!$Desktop -or $HistoryOnly -or $HistoryFixture -or $FocusedPolish -or $GlassProbe -or @(@($HomeActivity,$HomeActivityResume,$HomeActivityFirstRun) | Where-Object { $_ }).Count -gt 1)) { throw 'Home Activity requires Desktop and one distinct phase only.' }
 # The debug listener is for a single disposable process, never regular app startup.
 if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {
     throw 'Use only on a disposable Windows CI runner.'
@@ -26,6 +39,7 @@ if (!$out.StartsWith($temporaryRoot,[StringComparison]::OrdinalIgnoreCase)) {
 # Verify the fixed native route without opening a browser or contacting GitHub.
 $repoRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'test-tauri-outline.ps1')
+if ($homeActivityMode) { . ([scriptblock]::Create((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-tauri-home-activity.ps1') -Raw -Encoding UTF8))) }
 $nativeSource = Get-Content -LiteralPath (Join-Path $repoRoot 'src-tauri\src\main.rs') -Raw
 if ($nativeSource -notmatch 'const\s+RELEASES\s*:\s*&str\s*=\s*"https://github\.com/nnnut-Zhou/minio-drop-link/releases"\s*;' -or
     $nativeSource -notmatch 'fn\s+open_updates\s*\(\s*\)\s*->\s*Answer<\(\)>\s*\{\s*open\(\s*RELEASES\s*\)\s*\}') {
@@ -39,7 +53,8 @@ if ((Get-Content -LiteralPath ($zip+'.sha256') -Raw).Trim() -ne "$h  $([IO.Path]
 $null = New-Item -ItemType Directory -Force -Path $out
 $run = Join-Path $temporaryRoot ('mdl-webview-qa-' + [Guid]::NewGuid().ToString('N'))
 $portable = Join-Path $run 'portable'
-$local = Join-Path $run 'local'
+$local = if ($HomeAlignmentCount -ge 0) { Join-Path $run 'local' } elseif ($HomeActivity -or $HomeActivityResume) { Join-Path $temporaryRoot 'mdl-home-reopen-v1' } else { Join-Path $run 'local' }
+$script:homeLoopback = $null
 $view = Join-Path $run 'view'
 $process = $null
 $socket = $null
@@ -326,14 +341,29 @@ function Open-NativeThemePicker([switch]$Record,[string]$Prefix="motion-open") {
         throw $failure
     }
 }
+$script:lastHomeWidthDiagnostic = ''
 function Native-WidthMatches([int]$expectedDip) {
+    if ($homeActivityMode) {
+        $process.Refresh()
+        $current=[MdlQaBackdrop]::FindOwnedMainWindow($process.Id)
+        if($current -eq [IntPtr]::Zero -or ![MdlQaBackdrop]::FocusExact($current,$process.Id)){return $false}
+        if($script:nativeQaWindow -ne $current){
+            Write-Host 'Home native top-level HWND refreshed after foreground acquisition.'
+            $script:nativeQaWindow=$current
+        }
+    }
     $area = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     $dpi = [MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)
     if ($area.IsEmpty -or $dpi -le 0) { return $false }
     $scale = $dpi / 96.0
     $work = [Windows.Forms.Screen]::FromHandle($script:nativeQaWindow).WorkingArea
     $targetPx = [Math]::Min([Math]::Round($expectedDip*$scale),$work.Width - 2*[Math]::Round(7*$scale))
-    return ([Math]::Abs($area.Width-$targetPx) -le 2 -and $work.Contains($area))
+    $contains=$work.Contains($area)
+    if($homeActivityMode){
+        $diag="width=$($area.Width);height=$($area.Height);dpi=$dpi;workWidth=$($work.Width);workHeight=$($work.Height);contained=$contains;target=$targetPx"
+        if($script:lastHomeWidthDiagnostic -ne $diag){Write-Host "Native Home geometry: $diag";$script:lastHomeWidthDiagnostic=$diag}
+    }
+    return ([Math]::Abs($area.Width-$targetPx) -le 2 -and $contains)
 }
 function Native-SettingsBoundsMatch {
     if (!(Native-WidthMatches 430)) { return $false }
@@ -1032,6 +1062,54 @@ function Assert-NativeSynchronizedMotion([string]$Name,$Samples,$From,$To) {
     } else {
         Write-Output ('PASS: both HWND axes changed together and motion decelerated in {0} (max axis delta={1:F3}, 20-50%={2:F1}ms, 50-80%={3:F1}ms).' -f $Name,$worst,$early,$late)
     }
+}
+function Assert-NativeSpringReversal([string]$Name,$From,$To,[double]$Scale){
+    $t=@(Import-Csv -LiteralPath (Join-Path $out $Name));$dw=$To.Width-$From.Width;$dh=$To.Height-$From.Height
+    if($dw -lt 40 -or $dh -lt 25 -or $t.Count -lt 15){throw 'Invalid spring reversal observation'}
+    $marks=@(for($i=0;$i -lt $t.Count;$i++){if($t[$i].event -eq 'reverse'){$i}})
+    if($marks.Count -ne 1){throw 'No unique real reversal activation'}
+    $m=$marks[0];$clickMs=[double]$t[$m].milliseconds;$q=([int]$t[$m].width-$From.Width)/$dw
+    if($q -lt .20 -or $q -gt .70){throw 'Second activation was not mid-flight'}
+    foreach($s in $t){$w=[int]$s.width;$h=[int]$s.height;if($w -lt ($From.Width-2) -or $w -gt ($To.Width+2) -or $h -lt ($From.Height-2) -or $h -gt ($To.Height+2)){throw 'Native reverse exceeded original endpoints'};if([Math]::Abs(($w-$From.Width)/$dw-($h-$From.Height)/$dh) -gt .19){throw 'Native reverse axes separated'}}
+    foreach($axis in @('width','height')){
+        $start=if($axis -eq 'width'){$From.Width}else{$From.Height};$end=if($axis -eq 'width'){$To.Width}else{$To.Height}
+        $click=[int]$t[$m].$axis;$peak=$click;$pi=$m
+        for($i=$m+1;$i -lt $t.Count;$i++){if([int]$t[$i].$axis -gt $peak){$peak=[int]$t[$i].$axis;$pi=$i}}
+        if($peak -ge ($end-2)){throw 'Reverse completed original expansion instead of turning mid-flight'}
+        $minimum=$peak;$descending=0
+        for($i=$pi+1;$i -lt $t.Count;$i++){$v=[int]$t[$i].$axis;if($v -gt ($minimum+2)){throw 'Second direction reversal / oscillation'};if($v -lt $minimum){$minimum=$v;$descending++}}
+        if($descending -lt 3 -or [Math]::Abs([int]$t[-1].$axis-$start) -gt 3){throw 'Native reversal did not smoothly return to original extent'}
+        Write-Host ('Native reversal {0}: activation-to-peak {1:F0}ms; observed continuation {2:F2} DIP; return changed samples {3}' -f $axis,([double]$t[$pi].milliseconds-$clickMs),(($peak-$click)/$Scale),$descending)
+    }
+}
+function Assert-NativeHighCadenceMotion([string]$Name,$From,$To) {
+    $dw=$To.Width-$From.Width;$dh=$To.Height-$From.Height
+    if([Math]::Abs($dw)-lt 25 -or [Math]::Abs($dh)-lt 25){throw 'Both axes must change'}
+    $t=@(Import-Csv -LiteralPath (Join-Path $out $Name)|ForEach-Object{
+        [pscustomobject]@{ms=[double]$_.milliseconds;w=[int]$_.width;h=[int]$_.height;pw=([int]$_.width-$From.Width)/$dw;ph=([int]$_.height-$From.Height)/$dh}
+    })
+    if($t.Count -lt 15){throw 'No adequate high-cadence native samples'}
+    $changes=@($t[0]);$sampleGap=0.0;$stall=0.0;$worst=0.0
+    for($i=1;$i -lt $t.Count;$i++){
+        $a=$t[$i-1];$b=$t[$i];$worst=[Math]::Max($worst,[Math]::Abs($b.pw-$b.ph))
+        if($b.w -lt ([Math]::Min($From.Width,$To.Width)-2) -or $b.w -gt ([Math]::Max($From.Width,$To.Width)+2) -or $b.h -lt ([Math]::Min($From.Height,$To.Height)-2) -or $b.h -gt ([Math]::Max($From.Height,$To.Height)+2)){throw 'Unrequested native spring overshoot'}
+        if($b.pw -lt ($a.pw - 2/[Math]::Abs($dw)) -or $b.ph -lt ($a.ph - 2/[Math]::Abs($dh))){throw 'Native direction reversed unexpectedly'}
+        if($a.pw -gt .1 -and $a.pw -lt .9){$sampleGap=[Math]::Max($sampleGap,$b.ms-$a.ms)}
+        $p=$changes[-1]
+        if($b.w -ne $p.w -or $b.h -ne $p.h){
+            if($p.pw -gt .1 -and $p.pw -lt .9){$stall=[Math]::Max($stall,$b.ms-$p.ms)}
+            $changes+=@($b)
+        }
+    }
+    $first=@($changes|Select-Object -First 5|ForEach-Object{"$($_.ms)ms:$($_.w)x$($_.h)"})
+    Write-Host "Observed initial distinct native sizes: $($first -join ' / ')"
+    if($worst -gt .19){throw 'Native width/height changed in separate phases'}
+    if([Math]::Abs($t[-1].w-$To.Width)-gt 2 -or [Math]::Abs($t[-1].h-$To.Height)-gt 2){throw 'Native animation did not settle during sampling'}
+    if($sampleGap -gt 25){Write-Warning "LIMIT: native timing sampler had $sampleGap ms central scheduling gap; cannot attribute frame stalls";return}
+    if($stall -gt 50){throw "Native size held $stall ms during central movement despite adequate sampler cadence"}
+    $mid=@($changes|Where-Object {$_.pw -gt .1 -and $_.pw -lt .9}).Count
+    if($mid -lt 4){throw 'Too few genuine intermediate positions'}
+    Write-Host "PASS native geometry cadence: $Name changes=$($changes.Count), middle=$mid, max central sample gap=${sampleGap}ms, max central size hold=${stall}ms, max axis delta=$worst"
 }
 function Assert-NativeHomeMotionAnchor([string]$Name,$Folded,$Expanded,[double]$Scale) {
     $work=[Windows.Forms.Screen]::FromHandle($script:nativeQaWindow).WorkingArea
@@ -1868,6 +1946,21 @@ public sealed class MdlQaBackdrop : Form {
     }
     [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window,uint command);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr window,System.Text.StringBuilder text,int capacity);
+    public static IntPtr FindOwnedMainWindow(int processId) {
+        // A Tauri tray helper can be visible and 16x16; never focus that
+        // instead of the actual app. Only inspect our exact launched PID.
+        var seen=new System.Collections.Generic.HashSet<IntPtr>();
+        for(IntPtr h=GetTopWindow(IntPtr.Zero);h!=IntPtr.Zero&&seen.Add(h);h=GetWindow(h,2)){
+            uint owner;
+            if(GetWindowThreadProcessId(h,out owner)==0||owner!=(uint)processId||!IsWindowVisible(h))continue;
+            var title=new System.Text.StringBuilder(128);GetWindowText(h,title,title.Capacity);
+            if(!String.Equals(title.ToString(),"MinioDropLink",StringComparison.Ordinal))continue;
+            Rectangle r=AppBounds(h);
+            if(r.Width>=100&&r.Height>=100)return h;
+        }
+        return IntPtr.Zero;
+    }
     private static bool NoOtherVisibleWindow(Rectangle area,IntPtr app,IntPtr backdrop) {
         // Conservative z-order exclusion also rejects foreign windows too
         // small to be detected by the regular synthetic hit-test grid.
@@ -1960,6 +2053,60 @@ public sealed class MdlQaBackdrop : Form {
             if(precise)timeEndPeriod(1);
             foreach(var frame in frames)frame.Image.Dispose();
         }
+    }
+    public static bool SampleSettingsReversal(IntPtr h,int pid,string csv,int rightOffset,int topOffset,int targetW) {
+        var a=AppBounds(h); var work=Screen.FromHandle(h).WorkingArea;
+        if(a.IsEmpty||targetW-a.Width<40||!HasExactForeground(h,pid))return false;
+        var rows=new System.Collections.Generic.List<string>{"milliseconds,x,y,width,height,event"};
+        bool precise=timeBeginPeriod(1)==0,reversed=false;
+        try {
+            var sw=System.Diagnostics.Stopwatch.StartNew();
+            if(!ClickExact(h,pid,a.Right-rightOffset,a.Top+topOffset))return false;
+            while(sw.ElapsedMilliseconds<850){
+                if(!HasExactForeground(h,pid))return false;
+                var r=AppBounds(h);if(r.IsEmpty||!work.Contains(r))return false;
+                string evt="sample";
+                double q=(double)(r.Width-a.Width)/(targetW-a.Width);
+                if(!reversed && q>=.20 && q<=.70){
+                    if(!ClickExact(h,pid,r.Right-rightOffset,r.Top+topOffset))return false;
+                    reversed=true;evt="reverse";
+                }
+                rows.Add(sw.ElapsedMilliseconds+","+r.X+","+r.Y+","+r.Width+","+r.Height+","+evt);
+                Thread.Sleep(8);
+            }
+            var final=AppBounds(h);
+            return reversed && Math.Abs(final.Width-a.Width)<=3 && Math.Abs(final.Height-a.Height)<=3;
+        } finally {System.IO.File.WriteAllLines(csv,rows.ToArray());if(precise)timeEndPeriod(1);}
+    }
+    public static bool SampleSettingsReversalByAction(IntPtr h,int pid,string csv,int rightOffset,int topOffset,int targetW,object exactAction,string actionMethod) {
+        var a=AppBounds(h); var work=Screen.FromHandle(h).WorkingArea;
+        if(a.IsEmpty||targetW-a.Width<40||!HasExactForeground(h,pid)||exactAction==null)return false;
+        var activate=exactAction.GetType().GetMethod(actionMethod,Type.EmptyTypes);
+        if(activate==null||(actionMethod!="Invoke"&&actionMethod!="Toggle"))return false;
+        var rows=new System.Collections.Generic.List<string>{"milliseconds,x,y,width,height,event"};
+        bool precise=timeBeginPeriod(1)==0,reversed=false;
+        try {
+            var sw=System.Diagnostics.Stopwatch.StartNew();
+            if(!ClickExact(h,pid,a.Right-rightOffset,a.Top+topOffset))return false;
+            while(sw.ElapsedMilliseconds<850){
+                if(!HasExactForeground(h,pid))return false;
+                var r=AppBounds(h);if(r.IsEmpty||!work.Contains(r))return false;
+                string evt="sample";
+                double q=(double)(r.Width-a.Width)/(targetW-a.Width);
+                if(!reversed && q>=.20 && q<=.70){
+                    // The button moves many physical pixels between native
+                    // sampling and mouse delivery. Invoke the *same exact*
+                    // app-owned UIA button instead of chasing its coordinates.
+                    rows.Add(sw.ElapsedMilliseconds+","+r.X+","+r.Y+","+r.Width+","+r.Height+",reverse");
+                    try {activate.Invoke(exactAction,null);} catch {return false;}
+                    reversed=true;Thread.Sleep(8);continue;
+                }
+                rows.Add(sw.ElapsedMilliseconds+","+r.X+","+r.Y+","+r.Width+","+r.Height+","+evt);
+                Thread.Sleep(8);
+            }
+            var final=AppBounds(h);
+            return reversed && Math.Abs(final.Width-a.Width)<=3 && Math.Abs(final.Height-a.Height)<=3;
+        } finally {System.IO.File.WriteAllLines(csv,rows.ToArray());if(precise)timeEndPeriod(1);}
     }
     public static bool AlwaysOnTop(IntPtr handle) { return (GetWindowLongPtr(handle,-20).ToInt64()&8L)!=0; }
     public static uint WindowDpi(IntPtr handle) { return GetDpiForWindow(handle); }
@@ -2245,7 +2392,10 @@ public sealed class MdlQaBackdrop : Form {
         bool parked=parkPointer&&ParkOwnedPointer(handle,expectedProcess,backdrop,false);
         // Tray restore can trigger an asynchronous 232->430 DIP animation.
         // Do not cache its old origin/extent before the compositor settles.
-        Thread.Sleep(230);
+        // For active hover crops the caller has already waited for the short
+        // CSS transition: adding 230ms here may trigger a native tooltip.
+        // The exact ownership, settled bounds and color checks below still run.
+        if(parkPointer)Thread.Sleep(230);
         Rectangle previous=Rectangle.Empty;
         int unchanged=0;
         for(int attempt=0;attempt<22;attempt++) {
@@ -2294,12 +2444,22 @@ public sealed class MdlQaBackdrop : Form {
 }
 
 try {
+    if ($HomeActivity -and (Test-Path -LiteralPath $local)) { throw 'Refusing to overwrite prior Home QA profile.' }
+    if ($HomeActivityResume) {
+        $entry=Get-Item -LiteralPath $local
+        if (!$entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Get-Content -LiteralPath (Join-Path $local 'qa-owner.txt') -Raw) -cne 'MinioDropLink Home Activity synthetic QA v1') { throw 'Missing owned synthetic Home reopen profile.' }
+    }
     foreach($p in @($portable,$local,$view)) { $null = New-Item -ItemType Directory -Force -Path $p }
+    if ($HomeActivity) { [IO.File]::WriteAllText((Join-Path $local 'qa-owner.txt'),'MinioDropLink Home Activity synthetic QA v1') }
     Expand-Archive -LiteralPath $zip -DestinationPath $portable -Force
     if ($Desktop) {
         $hasBackdrop = [MdlQaBackdrop]::Start()
         $originalMotion = [MdlQaBackdrop]::ClientMotion()
-        if ($originalMotion -eq 0) {
+        if ($HomeAlignmentReduced) {
+            if($originalMotion -ne 0 -and $originalMotion -ne 1){throw 'Could not read disposable Runner animation preference'}
+            $restoreClientMotion=($originalMotion -eq 1)
+            if(![MdlQaBackdrop]::SetClientMotion($false)){throw 'Could not set reduced motion on disposable Runner'}
+        } elseif ($originalMotion -eq 0) {
             $restoreClientMotion = $false
             if (![MdlQaBackdrop]::SetClientMotion($true)) {
                 Write-Warning 'Runner could not temporarily enable client-area animations; any stationary frames are not motion evidence.'
@@ -2324,10 +2484,14 @@ try {
         $to = New-Item -ItemType Directory -Path (Join-Path $local 'MinioDropLink\history-v1') -Force
         foreach ($item in $sealed) { Copy-Item -LiteralPath $item.FullName -Destination $to.FullName }
     }
+    if ($HomeActivity -or $HomeActivityResume) { Initialize-HomeActivity }
     $launch.EnvironmentVariables.Remove('MINIODROPLINK_GLASS_PROBE')
     $launch.EnvironmentVariables['LOCALAPPDATA'] = $local
     $launch.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $view
-    if ($HistoryOnly) {
+    if ($homeActivityMode) {
+        # QA-only: force the renderer accessibility tree without exposing a debug listener.
+        $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']='--force-renderer-accessibility'
+    } elseif ($HistoryOnly) {
         $launch.EnvironmentVariables.Remove('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS')
     } else {
         $launch.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--remote-debugging-port=0 --remote-debugging-address=127.0.0.1'
@@ -2341,7 +2505,7 @@ try {
         $launch.EnvironmentVariables['MINIODROPLINK_UPGRADE_QA'] = '1'
         $launch.EnvironmentVariables['MINIODROPLINK_GLASS_PROBE'] = $GlassMode
     }
-    if (!$HistoryOnly) {
+    if (!$HistoryOnly -and !$homeActivityMode) {
         Add-Type -AssemblyName System.Net.Http
         $handler = [Net.Http.HttpClientHandler]::new()
         $handler.UseProxy = $false
@@ -2351,6 +2515,19 @@ try {
         $http.MaxResponseContentBufferSize = 1048576
     }
     $process = [Diagnostics.Process]::Start($launch)
+    if ($homeActivityMode) {
+        if (!$hasBackdrop) { throw 'Home Activity requires a verified disposable synthetic backdrop.' }
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $script:nativeQaWindow = Wait-NativeUI {
+            $process.Refresh(); $h=[MdlQaBackdrop]::FindOwnedMainWindow($process.Id)
+            if ($h -ne [IntPtr]::Zero) { $h }
+        } 'native Home Activity HWND from exact packaged entry point' 125
+        if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) { throw 'Could not foreground the exact Home Activity HWND.' }
+        try { Verify-HomeActivity } catch {
+            $failure=$_;try { Capture-VerifiedDesktop 'home-activity-diagnostic-native';$null=Native-WidthMatches 232 } catch {} ;throw $failure
+        }
+        return
+    }
     if ($HistoryOnly) {
         if (!$hasBackdrop) { throw 'History-only native capture requires the disposable synthetic backdrop.' }
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -2519,6 +2696,10 @@ try {
             Write-Warning 'Could not restore the disposable runner session motion preference.'
         }
         [MdlQaBackdrop]::StopBackdrop()
+    }
+    if ($script:homeLoopback) {
+        if (!$script:homeLoopback.HasExited) { $script:homeLoopback.Kill(); $null=$script:homeLoopback.WaitForExit(6000) }
+        $script:homeLoopback.Dispose()
     }
     if (Test-Path -LiteralPath $run) {
         # A terminated WebView2 child can retain its own isolated profile briefly.
