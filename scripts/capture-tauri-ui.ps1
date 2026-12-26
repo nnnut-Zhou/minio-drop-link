@@ -1066,9 +1066,9 @@ function Assert-NativeSpringReversal([string]$Name,$From,$To,[double]$Scale){
     $t=@(Import-Csv -LiteralPath (Join-Path $out $Name));$dw=$To.Width-$From.Width;$dh=$To.Height-$From.Height
     if($dw -lt 40 -or $dh -lt 25 -or $t.Count -lt 15){throw 'Invalid spring reversal observation'}
     $marks=@(for($i=0;$i -lt $t.Count;$i++){if($t[$i].event -eq 'reverse'){$i}})
-    if($marks.Count -ne 1){throw 'No unique real reversal click'}
+    if($marks.Count -ne 1){throw 'No unique real reversal activation'}
     $m=$marks[0];$clickMs=[double]$t[$m].milliseconds;$q=([int]$t[$m].width-$From.Width)/$dw
-    if($q -lt .20 -or $q -gt .70){throw 'Second click was not mid-flight'}
+    if($q -lt .20 -or $q -gt .70){throw 'Second activation was not mid-flight'}
     foreach($s in $t){$w=[int]$s.width;$h=[int]$s.height;if($w -lt ($From.Width-2) -or $w -gt ($To.Width+2) -or $h -lt ($From.Height-2) -or $h -gt ($To.Height+2)){throw 'Native reverse exceeded original endpoints'};if([Math]::Abs(($w-$From.Width)/$dw-($h-$From.Height)/$dh) -gt .19){throw 'Native reverse axes separated'}}
     foreach($axis in @('width','height')){
         $start=if($axis -eq 'width'){$From.Width}else{$From.Height};$end=if($axis -eq 'width'){$To.Width}else{$To.Height}
@@ -1078,7 +1078,7 @@ function Assert-NativeSpringReversal([string]$Name,$From,$To,[double]$Scale){
         $minimum=$peak;$descending=0
         for($i=$pi+1;$i -lt $t.Count;$i++){$v=[int]$t[$i].$axis;if($v -gt ($minimum+2)){throw 'Second direction reversal / oscillation'};if($v -lt $minimum){$minimum=$v;$descending++}}
         if($descending -lt 3 -or [Math]::Abs([int]$t[-1].$axis-$start) -gt 3){throw 'Native reversal did not smoothly return to original extent'}
-        Write-Host ('Native reversal {0}: click-to-peak {1:F0}ms; observed continuation {2:F2} DIP; return changed samples {3}' -f $axis,([double]$t[$pi].milliseconds-$clickMs),(($peak-$click)/$Scale),$descending)
+        Write-Host ('Native reversal {0}: activation-to-peak {1:F0}ms; observed continuation {2:F2} DIP; return changed samples {3}' -f $axis,([double]$t[$pi].milliseconds-$clickMs),(($peak-$click)/$Scale),$descending)
     }
 }
 function Assert-NativeHighCadenceMotion([string]$Name,$From,$To) {
@@ -2069,6 +2069,36 @@ public sealed class MdlQaBackdrop : Form {
                 if(!reversed && q>=.20 && q<=.70){
                     if(!ClickExact(h,pid,r.Right-rightOffset,r.Top+topOffset))return false;
                     reversed=true;evt="reverse";
+                }
+                rows.Add(sw.ElapsedMilliseconds+","+r.X+","+r.Y+","+r.Width+","+r.Height+","+evt);
+                Thread.Sleep(8);
+            }
+            var final=AppBounds(h);
+            return reversed && Math.Abs(final.Width-a.Width)<=3 && Math.Abs(final.Height-a.Height)<=3;
+        } finally {System.IO.File.WriteAllLines(csv,rows.ToArray());if(precise)timeEndPeriod(1);}
+    }
+    public static bool SampleSettingsReversalByAction(IntPtr h,int pid,string csv,int rightOffset,int topOffset,int targetW,object exactAction,string actionMethod) {
+        var a=AppBounds(h); var work=Screen.FromHandle(h).WorkingArea;
+        if(a.IsEmpty||targetW-a.Width<40||!HasExactForeground(h,pid)||exactAction==null)return false;
+        var activate=exactAction.GetType().GetMethod(actionMethod,Type.EmptyTypes);
+        if(activate==null||(actionMethod!="Invoke"&&actionMethod!="Toggle"))return false;
+        var rows=new System.Collections.Generic.List<string>{"milliseconds,x,y,width,height,event"};
+        bool precise=timeBeginPeriod(1)==0,reversed=false;
+        try {
+            var sw=System.Diagnostics.Stopwatch.StartNew();
+            if(!ClickExact(h,pid,a.Right-rightOffset,a.Top+topOffset))return false;
+            while(sw.ElapsedMilliseconds<850){
+                if(!HasExactForeground(h,pid))return false;
+                var r=AppBounds(h);if(r.IsEmpty||!work.Contains(r))return false;
+                string evt="sample";
+                double q=(double)(r.Width-a.Width)/(targetW-a.Width);
+                if(!reversed && q>=.20 && q<=.70){
+                    // The button moves many physical pixels between native
+                    // sampling and mouse delivery. Invoke the *same exact*
+                    // app-owned UIA button instead of chasing its coordinates.
+                    rows.Add(sw.ElapsedMilliseconds+","+r.X+","+r.Y+","+r.Width+","+r.Height+",reverse");
+                    try {activate.Invoke(exactAction,null);} catch {return false;}
+                    reversed=true;Thread.Sleep(8);continue;
                 }
                 rows.Add(sw.ElapsedMilliseconds+","+r.X+","+r.Y+","+r.Width+","+r.Height+","+evt);
                 Thread.Sleep(8);

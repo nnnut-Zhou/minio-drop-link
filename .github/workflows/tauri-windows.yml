@@ -337,7 +337,7 @@ jobs:
             $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($data|ConvertTo-Json -Compress -Depth 6))
             try{[IO.File]::WriteAllBytes((Join-Path $dir.FullName "$id.dat"),[Security.Cryptography.ProtectedData]::Protect($bytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))}finally{[Array]::Clear($bytes,0,$bytes.Length)}
           }
-      - name: Sample exact native spring and actual reverse clicks
+      - name: Sample exact native spring and actual reverse activation
         shell: pwsh
         run: |
           $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-21db3c70ab939d4dd602c1c766f9cd1044b444f3/MinioDropLink-v0.5.2-windows-x64.zip'

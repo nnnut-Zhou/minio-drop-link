@@ -274,7 +274,13 @@ function Verify-HomeActivity {
                 if(!$HomeAlignmentReduced){
                     $rightOffset=[int]($folded.Right-$r.Left-$r.Width/2);$topOffset=[int]($r.Top+$r.Height/2-$folded.Top)
                     $name="tuning-reversal-$theme.csv"
-                    if(![MdlQaBackdrop]::SampleSettingsReversal($native,$process.Id,(Join-Path $out $name),$rightOffset,$topOffset,$expanded.Width)){throw 'Actual rapid native click reversal did not return to original extent'}
+                    $control=Get-QAHomeButton '设置'
+                    $pattern=$null;$method='Invoke'
+                    if(!$control.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){
+                        $method='Toggle'
+                        if(!$control.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)){throw 'Settings has no native accessibility activation pattern'}
+                    }
+                    if(![MdlQaBackdrop]::SampleSettingsReversalByAction($native,$process.Id,(Join-Path $out $name),$rightOffset,$topOffset,$expanded.Width,$pattern,$method)){throw 'Actual rapid native accessibility activation did not return to original extent'}
                     Assert-NativeSpringReversal $name $folded $expanded $scale
                     Native-Frame "tuning-reversal-settled-$theme"
                 }
