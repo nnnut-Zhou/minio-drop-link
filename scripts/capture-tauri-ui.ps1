@@ -333,14 +333,29 @@ function Open-NativeThemePicker([switch]$Record,[string]$Prefix="motion-open") {
         throw $failure
     }
 }
+$script:lastHomeWidthDiagnostic = ''
 function Native-WidthMatches([int]$expectedDip) {
+    if ($homeActivityMode) {
+        $process.Refresh()
+        $current=$process.MainWindowHandle
+        if($current -eq [IntPtr]::Zero -or ![MdlQaBackdrop]::IsWindowVisible($current) -or ![MdlQaBackdrop]::FocusExact($current,$process.Id)){return $false}
+        if($script:nativeQaWindow -ne $current){
+            Write-Host 'Home native top-level HWND refreshed after foreground acquisition.'
+            $script:nativeQaWindow=$current
+        }
+    }
     $area = [MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
     $dpi = [MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)
     if ($area.IsEmpty -or $dpi -le 0) { return $false }
     $scale = $dpi / 96.0
     $work = [Windows.Forms.Screen]::FromHandle($script:nativeQaWindow).WorkingArea
     $targetPx = [Math]::Min([Math]::Round($expectedDip*$scale),$work.Width - 2*[Math]::Round(7*$scale))
-    return ([Math]::Abs($area.Width-$targetPx) -le 2 -and $work.Contains($area))
+    $contains=$work.Contains($area)
+    if($homeActivityMode){
+        $diag="width=$($area.Width);height=$($area.Height);dpi=$dpi;workWidth=$($work.Width);workHeight=$($work.Height);contained=$contains;target=$targetPx"
+        if($script:lastHomeWidthDiagnostic -ne $diag){Write-Host "Native Home geometry: $diag";$script:lastHomeWidthDiagnostic=$diag}
+    }
+    return ([Math]::Abs($area.Width-$targetPx) -le 2 -and $contains)
 }
 function Native-SettingsBoundsMatch {
     if (!(Native-WidthMatches 430)) { return $false }
@@ -2377,7 +2392,7 @@ try {
         } 'native Home Activity HWND from exact packaged entry point' 125
         if (![MdlQaBackdrop]::FocusExact($script:nativeQaWindow,$process.Id)) { throw 'Could not foreground the exact Home Activity HWND.' }
         try { Verify-HomeActivity } catch {
-            $failure=$_;try { Capture-VerifiedDesktop 'home-activity-diagnostic-native' } catch {} ;throw $failure
+            $failure=$_;try { Capture-VerifiedDesktop 'home-activity-diagnostic-native';$null=Native-WidthMatches 232 } catch {} ;throw $failure
         }
         return
     }
