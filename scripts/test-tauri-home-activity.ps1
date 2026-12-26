@@ -257,7 +257,7 @@ function Verify-HomeActivity {
                 # Capture exact app-owned native pixels, no desktop-wide or
                 # renderer-only substitutes. All pages use the same titlebar.
                 $native=$script:nativeQaWindow
-                $home=[MdlQaBackdrop]::AppBounds($native)
+                $homeBounds=[MdlQaBackdrop]::AppBounds($native)
                 $copy=Get-QAHomeButton '复制这条链接'
                 $copyRect=$copy.Current.BoundingRectangle
                 $row=Find-NativeHistoryNameBounds 'QA-home-56.txt'
@@ -308,7 +308,7 @@ function Verify-HomeActivity {
                 Click-ExactNativeControl (Get-QAHomeButton '返回') 'Template manager back'
                 Wait-NativeFixedSettings 'Polish settings'
                 Click-ExactNativeControl (Get-QAHomeButton '设置') 'return Home'
-                $null=Wait-NativeUI { (Native-WidthMatches 232) -and [Math]::Abs((Home-VisualHeight)-$home.Height/$scale) -le 2 } 'Home settled after rails' 100
+                $null=Wait-NativeUI { (Native-WidthMatches 232) -and [Math]::Abs((Home-VisualHeight)-$homeBounds.Height/$scale) -le 2 } 'Home settled after rails' 100
                 Click-HomeNative '查看全部历史记录' -Populated
                 $null=Wait-NativeUI { Native-WidthMatches 430 } 'History native width after rails' 100
                 Start-Sleep -Milliseconds 220
