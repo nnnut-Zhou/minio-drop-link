@@ -22,6 +22,7 @@ permissions:
   contents: read
 jobs:
   windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.desktop_candidate || github.ref != 'refs/heads/feature/home-history-stream'
     runs-on: windows-2025
     timeout-minutes: 32
     env:
@@ -304,3 +305,66 @@ jobs:
             ${{ runner.temp }}/mdl-host-glass-*/*.csv
           if-no-files-found: warn
           retention-days: 1
+
+  tune_home_reuse:
+    if: github.event_name == 'workflow_dispatch' && !inputs.desktop_candidate && github.ref == 'refs/heads/feature/home-history-stream'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Reuse exact checked Windows tuning preview
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51975387635
+          artifact-ids: 17921989793
+          path: ${{ runner.temp }}/mdl-tauri-package
+      - name: Verify identical portable bytes and seed disposable DPAPI history
+        shell: powershell
+        run: |
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-58f641da2d74dcf36df60186702dbc228ae96206/MinioDropLink-v0.5.2-windows-x64.zip'
+          if((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'e13ed62672e1c6e3d6c37ca97f885b65bf91a3af8d8e5ad849a7706c8ad81aa6'){throw 'Exact reused candidate mismatch'}
+          if($env:GITHUB_ACTIONS -ne 'true'){throw 'Disposable runner only'}
+          $root=Join-Path $env:RUNNER_TEMP 'mdl-home-appdata-v1'
+          if(Test-Path -LiteralPath $root){throw 'Refusing existing synthetic fixture'}
+          $dir=New-Item -ItemType Directory -Path (Join-Path $root 'MinioDropLink\history-v1')
+          Add-Type -AssemblyName System.Security
+          $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          foreach($i in 1..56){
+            $id='{0:x32}' -f $i;$file="QA-home-$i.txt";$key="jobs/synthetic-$i/$file"
+            $data=@{document='MinioDropLinkCompletedLink';version=1;sequence=$i;link=@{id=$id;fileName=$file;templateName='QA Home';url=("https://download.example.invalid:9443/test-bucket/"+$key+"?X-Amz-Signature=fixture-only");completedAt=$now;expiresAt=$now+3600;target=@{download='https://download.example.invalid:9443/';bucket='test-bucket';prefix='jobs';objectKey=$key}};check=$null}
+            $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($data|ConvertTo-Json -Compress -Depth 6))
+            try{[IO.File]::WriteAllBytes((Join-Path $dir.FullName "$id.dat"),[Security.Cryptography.ProtectedData]::Protect($bytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))}finally{[Array]::Clear($bytes,0,$bytes.Length)}
+          }
+      - name: Focus actual native settings open-close high-cadence motion and toolbar hover
+        shell: pwsh
+        run: |
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-58f641da2d74dcf36df60186702dbc228ae96206/MinioDropLink-v0.5.2-windows-x64.zip'
+          $out=Join-Path $env:RUNNER_TEMP 'mdl-home-tune'
+          $failures=@()
+          foreach($theme in @('light','dark')){
+            $switches=@()
+            if($theme -eq 'dark'){$switches+= '-HomeAlignmentDark'}
+            powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeTuneOnly @switches
+            if($LASTEXITCODE -ne 0 -and !(Test-Path -LiteralPath (Join-Path $out "home-align-1-$theme.png"))){
+              powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeTuneOnly @switches
+            }
+            if($LASTEXITCODE -ne 0){$failures+= $theme}
+          }
+          if($failures.Count){throw "Focused native checks incomplete: $($failures -join ', ')"}
+      - name: Retain only synthetic native crops and size traces
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-tuning-reused-evidence
+          path: |
+            ${{ runner.temp }}/mdl-home-tune/*.png
+            ${{ runner.temp }}/mdl-home-tune/*.csv
+          retention-days: 1
+          if-no-files-found: warn

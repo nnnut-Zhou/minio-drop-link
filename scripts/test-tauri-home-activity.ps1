@@ -248,11 +248,31 @@ function Verify-HomeActivity {
             }
             $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
             if([Math]::Abs(($app.Right-$buttons[-1].Right)/$scale-$script:qaBrandOffsetDip) -gt 2){throw 'Logo optical left inset and right controls differ'}
-            $ink=[MdlQaBackdrop]::ReadInk((Join-Path $out "$frame.png"),$app,$app.Left+2*$scale,$app.Top+3*$scale,$app.Left+43*$scale,$app.Top+56*$scale,$scale,$true)
+            $ink=[MdlQaBackdrop]::ReadInk((Join-Path $out "$frame.png"),$app,$app.Left+2*$scale,$app.Top+3*$scale,$app.Left+54*$scale,$app.Top+56*$scale,$scale,$true)
             if(!$ink -or $ink.Pixels -lt 40){throw 'Could not find painted brand for group-gap measure'}
             $firstGap=($buttons[0].Left-$ink.CenterX-$ink.Width/2)/$scale
             if([Math]::Abs($firstGap-6) -gt 2){throw "Logo to first toolbar group gap was $firstGap DIP, expected 6"}
             Write-Host "PASS: six 27-DIP toolbar controls, 1-DIP internal gaps, 6-DIP group break, logo group gap=$firstGap DIP, balanced optical edges."
+            if($HomeTuneOnly){
+                # Timing evidence first, never coupled to optional screenshots.
+                $native=$script:nativeQaWindow;$folded=[MdlQaBackdrop]::AppBounds($native);$r=Resolve-HomeNativeRect '设置' -Populated
+                $motionName="tuning-settings-$theme-open"
+                $sizeCount=[MdlQaBackdrop]::EnterAndSampleSize($native,$process.Id,(Join-Path $out ($motionName+'.csv')),'',[int]($r.Left+$r.Width/2),[int]($r.Top+$r.Height/2))
+                if($sizeCount -lt 3){throw 'No native intermediate width sampled'}
+                Wait-NativeFixedSettings 'Tuning Settings';$expanded=[MdlQaBackdrop]::AppBounds($native)
+                Assert-NativeHomeMotionAnchor ($motionName+'.csv') $folded $expanded $scale
+                Assert-NativeHighCadenceMotion ($motionName+'.csv') $folded $expanded
+                Native-Frame "tuning-settings-$theme"
+                $r2=(Get-QAHomeButton '设置').Current.BoundingRectangle
+                $closeName="tuning-settings-$theme-close"
+                $closeCount=[MdlQaBackdrop]::EnterAndSampleSize($native,$process.Id,(Join-Path $out ($closeName+'.csv')),'',[int]($r2.Left+$r2.Width/2),[int]($r2.Top+$r2.Height/2))
+                if($closeCount -lt 3){throw 'No native intermediate width on closing'}
+                $null=Wait-NativeUI { (Native-WidthMatches 232) -and [Math]::Abs((Home-VisualHeight)-$folded.Height/$scale) -le 2 } 'Home settled after Settings tuning' 100
+                Assert-NativeHomeMotionAnchor ($closeName+'.csv') $folded $expanded $scale
+                Assert-NativeHighCadenceMotion ($closeName+'.csv') $expanded $folded
+                Native-Frame "tuning-home-settled-$theme"
+                $buttons=@('上传模板：QA Home · test-bucket/fixture','查看上传进度','窗口置顶','设置','最小化','关闭')|ForEach-Object{(Get-QAHomeButton $_).Current.BoundingRectangle}
+            }
             foreach($entry in @(@{i=4;name='minimize'},@{i=5;name='close'})){
                 $hover=$buttons[$entry.i]
                 if(![MdlQaBackdrop]::MoveExact($script:nativeQaWindow,$process.Id,[int]($hover.Left+$hover.Width/2),[int]($hover.Top+$hover.Height/2))){throw 'Cannot hover exact owned toolbar'}
@@ -260,6 +280,7 @@ function Verify-HomeActivity {
                 if(![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,$process.Id,(Join-Path $out "toolbar-hover-$($entry.name)-$theme.png"),$false)){throw 'Toolbar hover crop unavailable'}
             }
 
+            if($HomeTuneOnly){return}
             $row=Find-NativeHistoryNameBounds 'QA-home-56.txt'
             if($row -and [MdlQaBackdrop]::MoveExact($script:nativeQaWindow,$process.Id,[int]($row.Left+22*$scale),[int]($row.Top+$row.Height/2))){
                 Start-Sleep -Milliseconds 200
