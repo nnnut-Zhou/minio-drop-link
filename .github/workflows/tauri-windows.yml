@@ -18,7 +18,6 @@ permissions:
   contents: read
 jobs:
   windows:
-    if: github.event_name != 'workflow_dispatch' || inputs.desktop_candidate || github.ref != 'refs/heads/feature/home-history-stream'
     runs-on: windows-2025
     timeout-minutes: 32
     steps:
@@ -253,65 +252,3 @@ jobs:
             ${{ runner.temp }}/mdl-host-glass-*/*.csv
           if-no-files-found: warn
           retention-days: 1
-
-  home_qa_reuse:
-    if: github.event_name == 'workflow_dispatch' && !inputs.desktop_candidate && github.ref == 'refs/heads/feature/home-history-stream'
-    runs-on: windows-2025
-    timeout-minutes: 12
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Download previously verified exact Windows package
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: 51957539296
-          artifact-ids: 17915634238
-          path: ${{ runner.temp }}/mdl-tauri-package
-      - name: Validate reused package before native testing
-        shell: pwsh
-        run: |
-          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-51a48e52f7a6ef9cca4efe1564fad7dd3fe66928/MinioDropLink-v0.5.2-windows-x64.zip'
-          $hash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if($hash -cne 'ecb45483b31a474f6130faf67a54ce54689430c756e3e1e421bfa3dd8880e1f0'){throw 'Exact reused portable digest mismatch'}
-          python -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); sys.exit(1 if z.testzip() else 0)" $zip
-          if($LASTEXITCODE -ne 0){throw 'Reused portable ZIP CRC check failed'}
-      - name: Seed synthetic same-user DPAPI history without recompiling
-        shell: powershell
-        run: |
-          if($env:GITHUB_ACTIONS -ne 'true'){throw 'Disposable runner only'}
-          $root=Join-Path $env:RUNNER_TEMP 'mdl-home-appdata-v1'
-          if(Test-Path -LiteralPath $root){throw 'Refusing existing synthetic fixture'}
-          $dir=New-Item -ItemType Directory -Path (Join-Path $root 'MinioDropLink\history-v1')
-          Add-Type -AssemblyName System.Security
-          $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-          foreach($i in 1..56){
-            $id='{0:x32}' -f $i;$file="QA-home-$i.txt";$key="jobs/synthetic-$i/$file"
-            $data=@{document='MinioDropLinkCompletedLink';version=1;sequence=$i;link=@{id=$id;fileName=$file;templateName='QA Home';url=("https://download.example.invalid:9443/test-bucket/"+$key+"?X-Amz-Signature=fixture-only");completedAt=$now;expiresAt=$now+3600;target=@{download='https://download.example.invalid:9443/';bucket='test-bucket';prefix='jobs';objectKey=$key}};check=$null}
-            $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($data|ConvertTo-Json -Compress -Depth 6))
-            try{[IO.File]::WriteAllBytes((Join-Path $dir.FullName "$id.dat"),[Security.Cryptography.ProtectedData]::Protect($bytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))}finally{[Array]::Clear($bytes,0,$bytes.Length)}
-          }
-      - name: Focused native Home interaction on the identical portable byte stream
-        shell: pwsh
-        run: |
-          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-51a48e52f7a6ef9cca4efe1564fad7dd3fe66928/MinioDropLink-v0.5.2-windows-x64.zip'
-          $out=Join-Path $env:RUNNER_TEMP 'mdl-home-qa'
-          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity
-          if($LASTEXITCODE -ne 0){throw 'Home activity failed'}
-          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivityResume
-          if($LASTEXITCODE -ne 0){throw 'Home reopen/upload failed'}
-          powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivityFirstRun
-          if($LASTEXITCODE -ne 0){throw 'Home first-run failed'}
-      - name: Retain only synthetic compositor screenshots
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: home-activity-reused-native-ui
-          path: ${{ runner.temp }}/mdl-home-qa/*.png
-          retention-days: 1
-          if-no-files-found: warn
