@@ -6,6 +6,8 @@ param(
     [switch]$HistoryFixture,
     [switch]$HistoryOnly,
     [switch]$HomeActivity,
+    [ValidateSet('-1','0','1','2','56')][int]$HomeAlignmentCount=-1,
+    [switch]$HomeAlignmentDark,
     [switch]$HomeActivityResume,
     [switch]$HomeActivityFirstRun,
     [switch]$FocusedPolish,
@@ -18,6 +20,7 @@ if ($GlassProbe -and !$Desktop) { throw '-GlassProbe requires -Desktop.' }
 if ($HistoryOnly -and (!$Desktop -or !$HistoryFixture -or $GlassProbe)) { throw '-HistoryOnly requires -Desktop -HistoryFixture and cannot be combined with -GlassProbe.' }
 if ($FocusedPolish -and (!$Desktop -or !$HistoryFixture -or $HistoryOnly -or $GlassProbe)) { throw '-FocusedPolish requires -Desktop -HistoryFixture and no other mode.' }
 $homeActivityMode = $HomeActivity -or $HomeActivityResume -or $HomeActivityFirstRun
+if (($HomeAlignmentCount -ge 0 -or $HomeAlignmentDark) -and (!$HomeActivity -or $HomeAlignmentCount -lt 0)) { throw 'Alignment requires HomeActivity and an explicit fixture count.' }
 if ($homeActivityMode -and (!$Desktop -or $HistoryOnly -or $HistoryFixture -or $FocusedPolish -or $GlassProbe -or @(@($HomeActivity,$HomeActivityResume,$HomeActivityFirstRun) | Where-Object { $_ }).Count -gt 1)) { throw 'Home Activity requires Desktop and one distinct phase only.' }
 # The debug listener is for a single disposable process, never regular app startup.
 if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {
@@ -45,7 +48,7 @@ if ((Get-Content -LiteralPath ($zip+'.sha256') -Raw).Trim() -ne "$h  $([IO.Path]
 $null = New-Item -ItemType Directory -Force -Path $out
 $run = Join-Path $temporaryRoot ('mdl-webview-qa-' + [Guid]::NewGuid().ToString('N'))
 $portable = Join-Path $run 'portable'
-$local = if ($HomeActivity -or $HomeActivityResume) { Join-Path $temporaryRoot 'mdl-home-reopen-v1' } else { Join-Path $run 'local' }
+$local = if ($HomeAlignmentCount -ge 0) { Join-Path $run 'local' } elseif ($HomeActivity -or $HomeActivityResume) { Join-Path $temporaryRoot 'mdl-home-reopen-v1' } else { Join-Path $run 'local' }
 $script:homeLoopback = $null
 $view = Join-Path $run 'view'
 $process = $null

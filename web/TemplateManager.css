@@ -15,4 +15,4 @@
 .template-settings-nav>button{display:flex;justify-content:space-between;align-items:center;text-align:start;min-width:0;width:100%}
 .content.settings,.content.history{overflow:hidden;gap:0}
 .settings-fixed-heading{flex:0 0 auto;padding-bottom:7px}
-.settings-scroll{flex:1 1 auto;min-height:0;min-width:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--shell-edge) transparent;padding:2px}
+.settings-scroll{flex:1 1 auto;min-height:0;min-width:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--shell-edge) transparent;padding:2px;margin-inline:-2px}

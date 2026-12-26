@@ -207,7 +207,7 @@ button:focus-visible {
   }
 }
 .space { flex: 1; min-height: 24px; }
-.shell { --chrome-gutter:10px; --window-gutter: 15px; }
+.shell { --chrome-gutter:10px; --window-gutter:var(--chrome-gutter); }
 .title-actions, .title-action-group { display:flex; align-items:center; flex:0 0 auto; gap:2px; }
 .titlebar .tool, .titlebar .choice.template-quick {
   flex:0 0 27px; width:27px; height:27px; min-height:27px; min-width:27px; padding:0;
@@ -404,17 +404,18 @@ button.tool.close { --hover-halo: var(--danger); }
   content:""; position:absolute; right:4px; top:4px; width:5px; height:5px; border-radius:50%; background:var(--accent);
 }
 .transfer-panel {
-  --transfer-motion:150ms cubic-bezier(.22,.65,.24,1);
-  position:absolute; z-index:4; inset-block-start:51px; inset-inline-end:var(--window-gutter);
+  --transfer-motion:155ms cubic-bezier(.42,0,.62,.85);
+  position:absolute; z-index:4; inset-block-start:51px; inset-inline:var(--window-gutter); margin-inline:auto;
   inline-size:min(286px,calc(100% - 2 * var(--window-gutter))); max-block-size:calc(100% - 61px);
   display:grid; align-content:start; gap:4px; min-width:0; padding:9px 10px 8px; overflow:auto;
   overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--shell-edge) transparent;
-  border:1px solid var(--line); border-radius:var(--control-radius); corner-shape:squircle;
+  border:1px solid var(--accent-stroke); border-radius:18px; corner-shape:squircle;
   background:var(--float); box-shadow:var(--elevation);
-  opacity:0; transform:translateY(-6px); visibility:hidden; pointer-events:none;
-  transition:transform var(--transfer-motion),opacity var(--transfer-motion),visibility 0s 150ms;
+  opacity:0; transform:translateY(-4px); visibility:hidden; pointer-events:none;
+  transition:transform var(--transfer-motion),opacity var(--transfer-motion),visibility 0s 155ms;
 }
 .transfer-panel[data-open="true"] {
+  --transfer-motion:230ms cubic-bezier(.18,.78,.25,1);
   opacity:1; transform:translateY(0); visibility:visible; pointer-events:auto; transition-delay:0s;
 }
 @media (prefers-reduced-motion:reduce){ .transfer-panel { transition:none; } }
@@ -674,9 +675,8 @@ button.tool.close { --hover-halo: var(--danger); }
 
 
 
-/* The same inset at all Home widths; the content centers and right-edge controls
-   follow the live client width instead of locking to compact-mode coordinates. */
-.shell[data-home="true"] { --window-gutter:var(--chrome-gutter); }
+/* The shared shell inset keeps the titlebar and all page-level content
+   aligned, including the compact Home, Settings and History. */
 .shell[data-home="true"] .titlebar strong { display:none; }
 .shell[data-home="true"] .content { padding-block-end:9px; }
 .drop-zone { position:relative; min-width:0; }
@@ -685,6 +685,8 @@ button.tool.close { --hover-halo: var(--danger); }
    outside profile and keeping the selection inset on the same curve family. */
 .popup{--menu-inset:5px;--menu-radius:18px;border-radius:var(--menu-radius)}
 .popup-items{padding:var(--menu-inset)}
+/* Same centered Home panel silhouette and surface as the transfer drawer. */
+.popup.home-panel{--menu-radius:18px}
 .popup-option{border-radius:max(4px,calc(var(--menu-radius) - var(--menu-inset) - 1px));corner-shape:squircle}
 .titlebar strong{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .history-row .history-details{flex:1 1 0;min-width:0}
@@ -707,6 +709,7 @@ button.tool.close { --hover-halo: var(--danger); }
   flex:0 1 auto; min-block-size:0; max-block-size:228px;
   overflow:auto; overflow-x:hidden; overscroll-behavior:contain;
   scrollbar-width:thin; scrollbar-color:var(--shell-edge) transparent;
+  scrollbar-gutter:stable;
 }
 .home-success-scroll[hidden] { display:none; }
 .home-success-scroll .history-list.recent { position:relative; padding:1px 3px; }
@@ -716,7 +719,11 @@ button.tool.close { --hover-halo: var(--danger); }
   background:transparent; color:var(--muted); margin-block:2px;
 }
 .home-history-controls { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; flex:none; min-height:30px; }
-.home-history-controls[data-has-records="true"] { grid-template-columns:minmax(0,1fr) 32px; }
+.home-history-controls[data-has-records="true"] {
+  /* Copy has a 30px hit target, after the list's 3px and row's 2px end insets. */
+  grid-template-columns:minmax(0,1fr) 30px;
+  padding-inline-end:calc(var(--home-scroll-gutter,0px) + 5px);
+}
 .home-history-controls .home-history-open,.home-history-controls .home-clear {
   min-width:0; width:100%; height:30px; min-height:30px; padding:0;
   border-color:var(--quiet-line); border-radius:var(--row-radius); background:transparent; color:var(--muted);

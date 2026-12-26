@@ -79,20 +79,27 @@ function Choice({value,options,label,change,compact=false,disabled=false,icon,ti
       const trigger=button.current,body=scroll.current;
       if(!trigger||!body)return;
       const r=trigger.getBoundingClientRect(), margin=8, gap=4;
+      // The two Home titlebar panels share the same shell-centered rail.
+      // Normal form choices remain anchored to their own input.
+      const homeShell=icon==='template'?trigger.closest('.shell[data-home="true"]'):null;
+      const homeBounds=homeShell?.getBoundingClientRect();
+      const homeHeader=homeShell?.querySelector('.titlebar')?.getBoundingClientRect();
+      const homeGutter=homeShell?parseFloat(getComputedStyle(homeShell).getPropertyValue('--window-gutter')):0;
+      const homeTop=homeHeader?.bottom;
       const clip=trigger.closest('.settings-scroll,.content')?.getBoundingClientRect();
       if(clip&&(r.bottom<=clip.top||r.top>=clip.bottom)){close(true);return;}
-      const below=Math.max(0,window.innerHeight-margin-r.bottom-gap);
+      const below=Math.max(0,window.innerHeight-margin-(homeTop??(r.bottom+gap)));
       const above=Math.max(0,r.top-margin-gap);
       const items=body.firstElementChild;
       if(!items)return;
       const wanted=Math.min(248,items.offsetHeight+2);
-      const side=below>=wanted||below>=above?'down':'up';
+      const side=homeBounds||below>=wanted||below>=above?'down':'up';
       const height=Math.max(1,Math.floor(side==='down'?below:above));
-      const width=Math.max(1,Math.min(icon?Math.max(r.width,205):r.width,window.innerWidth-margin*2));
-      const left=Math.max(margin,Math.min(r.left,window.innerWidth-margin-width));
+      const width=homeBounds?Math.max(1,Math.min(286,homeShell.clientWidth-2*(Number.isFinite(homeGutter)?homeGutter:10))):Math.max(1,Math.min(icon?Math.max(r.width,205):r.width,window.innerWidth-margin*2));
+      const left=homeBounds?(homeBounds.left+homeBounds.right-width)/2:Math.max(margin,Math.min(r.left,window.innerWidth-margin-width));
       const bottom=window.innerHeight-r.top+gap;
       const layout={width,left,'--drawer-height':Math.min(wanted,height)+'px',
-        ...(side==='down'?{top:r.bottom+gap}:{bottom})};
+        ...(side==='down'?{top:homeTop??(r.bottom+gap)}:{bottom})};
       setPos(prior=>prior?.side===side&&Object.keys(layout).every(k=>prior.layout[k]===layout[k])?prior:{side,layout});
     }
     function schedule(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;place();});}
@@ -138,7 +145,7 @@ function Choice({value,options,label,change,compact=false,disabled=false,icon,ti
       {icon?<Icon name={icon}/>:<><span>{options[selected]?.label||label}</span><Icon name="down"/></>}
     </button>
     {phase!=='closed'&&createPortal(
-      <div ref={list} id={id} className="popup" role="listbox" aria-label={label} tabIndex={-1}
+      <div ref={list} id={id} className={icon==='template'?'popup home-panel':'popup'} role="listbox" aria-label={label} tabIndex={-1}
         aria-activedescendant={open&&active>=0?optionId(active):undefined}
         aria-hidden={open?undefined:true} inert={open?undefined:true}
         data-state={phase} data-side={pos?.side||'down'} data-positioned={positioned}
@@ -462,6 +469,22 @@ function App(){
   const queuedCount=jobs.jobs.filter(j=>j.phase==='queued').length;
   const visibleJobs=jobs.jobs.filter(j=>j.id!==active?.id&&(j.phase!=='complete'||!j.archived));
   const settingsSized=Boolean(page||historyOpen);
+  useLayoutEffect(()=>{
+    const scroll=homeScroll.current,section=scroll?.parentElement;
+    if(!scroll||!section)return;
+    // Reserve exactly the actual classic scrollbar width, including fractional
+    // DPI/zoom geometry; overlay scrollbars add no width. Keep the footer out
+    // of the scrolling surface so its focus, hover and click targets stay intact.
+    const measure=()=>{
+      const list=scroll.querySelector('.history-list');
+      if(!list||!scroll.getClientRects().length)return;
+      const gutter=Math.max(0,scroll.getBoundingClientRect().right-list.getBoundingClientRect().right);
+      section.style.setProperty('--home-scroll-gutter',gutter+'px');
+    };
+    const observer=new ResizeObserver(measure);
+    observer.observe(scroll);measure();
+    return()=>observer.disconnect();
+  },[ready,settingsSized,home.records.length]);
   useLayoutEffect(()=>{
     if(!ready)return;
     const f=fitState.current;

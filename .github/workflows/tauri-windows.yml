@@ -20,6 +20,8 @@ jobs:
   windows:
     runs-on: windows-2025
     timeout-minutes: 32
+    env:
+      ALIGNMENT_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_candidate && github.ref == 'refs/heads/feature/home-history-stream' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -86,8 +88,38 @@ jobs:
             ${{ runner.temp }}/mdl-tauri-package/*.sha256
           if-no-files-found: error
           retention-days: 1
+      - name: Verify native Home alignment and shared page rails
+        id: home_alignment
+        if: env.ALIGNMENT_PREVIEW == 'true'
+        shell: pwsh
+        run: |
+          cargo test --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml --bin MinioDropLink history::tests::seed_windows_home_fixture -- --exact --ignored --test-threads=1
+          if($LASTEXITCODE -ne 0){throw 'Synthetic Home fixture seed failed'}
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.5.2-windows-x64.zip'
+          $out=Join-Path $env:RUNNER_TEMP 'mdl-home-alignment'
+          $failures=@()
+          foreach($theme in @('light','dark')){
+            foreach($count in @(0,2,56,1)){
+              $switches=@()
+              if($theme -eq 'dark'){$switches+= '-HomeAlignmentDark'}
+              powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount $count @switches
+              if($LASTEXITCODE -ne 0){$failures+= "$theme-$count"}
+            }
+          }
+          python tests/verify_tauri_home_alignment.py $out
+          if($LASTEXITCODE -ne 0){throw 'Native copy/clear pixel alignment was not verified'}
+          if($failures.Count){throw "Some page capture checks incomplete: $($failures -join ', ')"}
+      - name: Retain native Home and page alignment screenshots
+        if: always() && steps.home_alignment.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: home-alignment-windows-ui
+          path: ${{ runner.temp }}/mdl-home-alignment/*.png
+          retention-days: 1
+          if-no-files-found: warn
       - name: Verify pinned Windows mc through the Rust worker on loopback
         id: mc_loopback
+        if: env.ALIGNMENT_PREVIEW != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -98,6 +130,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Pinned mc loopback upload failed' }
       - name: Exercise v0.4.0 direct coverage and restart compatibility on Windows
         id: upgrade
+        if: env.ALIGNMENT_PREVIEW != 'true'
         continue-on-error: true
         shell: powershell
         run: |
@@ -106,6 +139,7 @@ jobs:
           ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.5.2-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.5.2-windows-x64.zip') -GateProbeInstaller $gate
       - name: Verify WinHTTP refuses an untrusted local certificate without changing trust
         id: winhttp_tls
+        if: env.ALIGNMENT_PREVIEW != 'true'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -113,11 +147,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'WinHTTP TLS loopback failed.' }
       - name: Verify single and multi-file classic Windows Shell dispatch
         id: explorer_shell
+        if: env.ALIGNMENT_PREVIEW != 'true'
         continue-on-error: true
         shell: powershell
         run: ./scripts/test-tauri-explorer.ps1
       - name: Verify packaged Explorer defaults, background queue and persisted pin
         id: explorer_app
+        if: env.ALIGNMENT_PREVIEW != 'true'
         continue-on-error: true
         shell: powershell
         run: |
@@ -125,7 +161,7 @@ jobs:
           ./scripts/test-tauri-explorer-app.ps1 -PortableZip $zip
       - name: Verify packaged Home activity, clear and persistent history
         id: home_activity
-        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        if: env.ALIGNMENT_PREVIEW != 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
         continue-on-error: true
         shell: pwsh
         run: |
@@ -203,7 +239,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
       - name: Require all applicable acceptance checks
-        if: always()
+        if: always() && env.ALIGNMENT_PREVIEW != 'true'
         shell: pwsh
         env:
           MC_RESULT: ${{ steps.mc_loopback.outcome }}

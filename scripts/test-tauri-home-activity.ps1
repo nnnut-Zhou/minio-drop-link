@@ -7,10 +7,11 @@ function Initialize-HomeActivity {
             $_.Name -match '^[0-9a-f]{32}\.dat$' -and !($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
         })
         if ($files.Count -ne 56) { throw 'Expected exactly 56 protected synthetic home records.' }
+        if($HomeAlignmentCount -ge 0){$files=if($HomeAlignmentCount -eq 0){@()}else{@($files|Sort-Object Name|Select-Object -Last $HomeAlignmentCount)}}
         $dest = New-Item -ItemType Directory -Path (Join-Path $profileDir 'history-v1') -Force
         foreach ($file in $files) { Copy-Item -LiteralPath $file.FullName -Destination $dest.FullName }
         $port=9
-        $theme=1
+        $theme=if($HomeAlignmentDark){2}else{1}
     } else {
         if (!(Test-Path -LiteralPath (Join-Path $profileDir 'history-v1') -PathType Container)) { throw 'Missing protected Home reopen fixture.' }
         $python = [Diagnostics.ProcessStartInfo]::new((Get-Command python -CommandType Application | Select-Object -First 1).Source)
@@ -58,7 +59,7 @@ function Resolve-HomeNativeRect([string]$Label,[switch]$Populated){
         '关闭' {$l=$w-38;$t=15.5;$rw=27;$rh=27}
         '设置' {$l=$w-96;$t=15.5;$rw=27;$rh=27}
         '查看上传进度' {$l=$w-154;$t=15.5;$rw=27;$rh=27}
-        '返回' {$l=16;$t=57;$rw=32;$rh=32}
+        '返回' {$l=11;$t=57;$rw=32;$rh=32}
         default {throw 'No safe known geometry fallback for this action.'}
     }
     $left=$app.Left+$l*$s;$top=$app.Top+$t*$s;$width=$rw*$s;$height=$rh*$s
@@ -209,6 +210,47 @@ function Verify-HomeVisualFallback {
     Write-Host 'VISUAL REVIEW REQUIRED: verified native controls/extent, ciphertext and local upload gates passed; independently verify the captured actual UI text and layout before accepting.'
 }
 function Verify-HomeActivity {
+    if($HomeAlignmentCount -ge 0){
+        $minHeight=switch($HomeAlignmentCount){0{175} 1{210} 2{245} 56{380}}
+        $maxHeight=switch($HomeAlignmentCount){0{205} 1{249} 2{285} 56{498}}
+        $null=Wait-NativeUI { (Native-WidthMatches 232) -and (Home-VisualHeight) -ge $minHeight -and (Home-VisualHeight) -le $maxHeight } 'alignment fixture native bounds' 100
+        $frame='home-align-'+$HomeAlignmentCount+'-'+$(if($HomeAlignmentDark){'dark'}else{'light'})
+        Native-Frame $frame
+        if($HomeAlignmentCount -eq 56){
+            $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+            $scale=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0
+            for($i=0;$i -lt 24;$i++){if(![MdlQaBackdrop]::WheelExact($script:nativeQaWindow,$process.Id,[int]($app.Left+80*$scale),[int]($app.Top+200*$scale))){throw 'Alignment scrolling left exact native window.'};Start-Sleep -Milliseconds 70}
+            Native-Frame ($frame+'-scrolled')
+        }
+        if($HomeAlignmentCount -eq 1){
+            $theme=if($HomeAlignmentDark){'dark'}else{'light'}
+            $trigger=Get-QAHomeButton '上传模板：QA Home · test-bucket/fixture'
+            Click-ExactNativeControl $trigger 'alignment template dropdown'
+            Start-Sleep -Milliseconds 350;Native-Frame "page-align-template-popup-$theme"
+            Send-NativeKey '{ESC}'
+            Click-HomeNative '查看上传进度' -Populated
+            Start-Sleep -Milliseconds 350;Native-Frame "page-align-progress-$theme"
+            Send-NativeKey '{ESC}'
+            Click-HomeNative '查看全部历史记录' -Populated
+            $null=Wait-NativeUI { Native-WidthMatches 430 } 'alignment full history' 100
+            Native-Frame "page-align-history-$theme"
+            Click-HomeNative '返回'
+            $null=Wait-NativeUI { Native-WidthMatches 232 } 'alignment home return' 100
+            Click-HomeNative '设置' -Populated
+            Wait-NativeFixedSettings 'Alignment Settings';Native-Frame "page-align-settings-$theme"
+            Click-ExactNativeControl (Get-QAHomeButton '关于') 'alignment About'
+            Start-Sleep -Milliseconds 350;Native-Frame "page-align-about-$theme"
+            Send-NativeKey '{ESC}'
+            Click-ExactNativeControl (Get-QAHomeButton '通用') 'alignment General'
+            Wait-NativeFixedSettings 'Alignment General';Native-Frame "page-align-general-$theme"
+            Click-ExactNativeControl (Get-QAHomeButton '返回') 'General back'
+            Click-ExactNativeControl (Get-QAHomeButton '模板管理') 'alignment Templates'
+            Wait-NativeFixedSettings 'Alignment Templates';Native-Frame "page-align-templates-$theme"
+            Click-ExactNativeControl (Get-QAHomeButton 'QA Home') 'alignment Template editor'
+            Wait-NativeFixedSettings 'Alignment editor';Native-Frame "page-align-template-edit-$theme"
+        }
+        return
+    }
     if($HomeActivityFirstRun){
         $null=Wait-NativeUI { Native-WidthMatches 232 } 'first-run compact native size' 90
         $rect=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
