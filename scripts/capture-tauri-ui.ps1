@@ -8,6 +8,7 @@ param(
     [switch]$HomeActivity,
     [ValidateSet('-1','0','1','2','56')][int]$HomeAlignmentCount=-1,
     [switch]$HomeAlignmentDark,
+    [switch]$HomeAlignmentReduced,
     [switch]$HomeActivityResume,
     [switch]$HomeActivityFirstRun,
     [switch]$FocusedPolish,
@@ -20,7 +21,8 @@ if ($GlassProbe -and !$Desktop) { throw '-GlassProbe requires -Desktop.' }
 if ($HistoryOnly -and (!$Desktop -or !$HistoryFixture -or $GlassProbe)) { throw '-HistoryOnly requires -Desktop -HistoryFixture and cannot be combined with -GlassProbe.' }
 if ($FocusedPolish -and (!$Desktop -or !$HistoryFixture -or $HistoryOnly -or $GlassProbe)) { throw '-FocusedPolish requires -Desktop -HistoryFixture and no other mode.' }
 $homeActivityMode = $HomeActivity -or $HomeActivityResume -or $HomeActivityFirstRun
-if (($HomeAlignmentCount -ge 0 -or $HomeAlignmentDark) -and (!$HomeActivity -or $HomeAlignmentCount -lt 0)) { throw 'Alignment requires HomeActivity and an explicit fixture count.' }
+if($HomeAlignmentReduced -and $HomeAlignmentCount -ne 1){throw 'Reduced alignment requires one synthetic record.'}
+if (($HomeAlignmentCount -ge 0 -or $HomeAlignmentDark -or $HomeAlignmentReduced) -and (!$HomeActivity -or $HomeAlignmentCount -lt 0)) { throw 'Alignment requires HomeActivity and an explicit fixture count.' }
 if ($homeActivityMode -and (!$Desktop -or $HistoryOnly -or $HistoryFixture -or $FocusedPolish -or $GlassProbe -or @(@($HomeActivity,$HomeActivityResume,$HomeActivityFirstRun) | Where-Object { $_ }).Count -gt 1)) { throw 'Home Activity requires Desktop and one distinct phase only.' }
 # The debug listener is for a single disposable process, never regular app startup.
 if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {
@@ -1986,6 +1988,30 @@ public sealed class MdlQaBackdrop : Form {
             foreach(var frame in frames)frame.Image.Dispose();
         }
     }
+    public static bool SampleSettingsReversal(IntPtr h,int pid,string csv,int rightOffset,int topOffset,int targetW) {
+        var a=AppBounds(h); var work=Screen.FromHandle(h).WorkingArea;
+        if(a.IsEmpty||targetW-a.Width<40||!HasExactForeground(h,pid))return false;
+        var rows=new System.Collections.Generic.List<string>{"milliseconds,x,y,width,height,event"};
+        bool precise=timeBeginPeriod(1)==0,reversed=false;
+        try {
+            var sw=System.Diagnostics.Stopwatch.StartNew();
+            if(!ClickExact(h,pid,a.Right-rightOffset,a.Top+topOffset))return false;
+            while(sw.ElapsedMilliseconds<850){
+                if(!HasExactForeground(h,pid))return false;
+                var r=AppBounds(h);if(r.IsEmpty||!work.Contains(r))return false;
+                string evt="sample";
+                double q=(double)(r.Width-a.Width)/(targetW-a.Width);
+                if(!reversed && q>=.20 && q<=.70){
+                    if(!ClickExact(h,pid,r.Right-rightOffset,r.Top+topOffset))return false;
+                    reversed=true;evt="reverse";
+                }
+                rows.Add(sw.ElapsedMilliseconds+","+r.X+","+r.Y+","+r.Width+","+r.Height+","+evt);
+                Thread.Sleep(8);
+            }
+            var final=AppBounds(h);
+            return reversed && Math.Abs(final.Width-a.Width)<=3 && Math.Abs(final.Height-a.Height)<=3;
+        } finally {System.IO.File.WriteAllLines(csv,rows.ToArray());if(precise)timeEndPeriod(1);}
+    }
     public static bool AlwaysOnTop(IntPtr handle) { return (GetWindowLongPtr(handle,-20).ToInt64()&8L)!=0; }
     public static uint WindowDpi(IntPtr handle) { return GetDpiForWindow(handle); }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
@@ -2330,7 +2356,11 @@ try {
     if ($Desktop) {
         $hasBackdrop = [MdlQaBackdrop]::Start()
         $originalMotion = [MdlQaBackdrop]::ClientMotion()
-        if ($originalMotion -eq 0) {
+        if ($HomeAlignmentReduced) {
+            if($originalMotion -ne 0 -and $originalMotion -ne 1){throw 'Could not read disposable Runner animation preference'}
+            $restoreClientMotion=($originalMotion -eq 1)
+            if(![MdlQaBackdrop]::SetClientMotion($false)){throw 'Could not set reduced motion on disposable Runner'}
+        } elseif ($originalMotion -eq 0) {
             $restoreClientMotion = $false
             if (![MdlQaBackdrop]::SetClientMotion($true)) {
                 Write-Warning 'Runner could not temporarily enable client-area animations; any stationary frames are not motion evidence.'

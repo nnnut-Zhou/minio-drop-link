@@ -56,9 +56,9 @@ function Resolve-HomeNativeRect([string]$Label,[switch]$Populated){
         '拖入文件或点击选择' {$l=11;$t=57;$rw=$w-22;$rh=if($h -le 175){52}else{84};$accent=$true}
         '查看全部历史记录' {$l=11;$t=$h-40;$rw=$w-22-$(if($Populated){38}else{0});$rh=30;$dots=$true}
         '清空首页记录' {if(!$Populated){throw 'Clear is not present on blank Home.'};$l=$w-43;$t=$h-40;$rw=32;$rh=30}
-        '关闭' {$l=$w-38;$t=15.5;$rw=27;$rh=27}
-        '设置' {$l=$w-96;$t=15.5;$rw=27;$rh=27}
-        '查看上传进度' {$l=$w-154;$t=15.5;$rw=27;$rh=27}
+        '关闭' {$l=$w-41;$t=15.5;$rw=27;$rh=27}
+        '设置' {$l=$w-99;$t=15.5;$rw=27;$rh=27}
+        '查看上传进度' {$l=$w-161;$t=15.5;$rw=27;$rh=27}
         '返回' {$l=11;$t=57;$rw=32;$rh=32}
         default {throw 'No safe known geometry fallback for this action.'}
     }
@@ -215,7 +215,18 @@ function Verify-HomeActivity {
         $maxHeight=switch($HomeAlignmentCount){0{205} 1{249} 2{285} 56{498}}
         $null=Wait-NativeUI { (Native-WidthMatches 232) -and (Home-VisualHeight) -ge $minHeight -and (Home-VisualHeight) -le $maxHeight } 'alignment fixture native bounds' 100
         $frame='home-align-'+$HomeAlignmentCount+'-'+$(if($HomeAlignmentDark){'dark'}else{'light'})
+        if($HomeAlignmentReduced){$frame+='-reduced'}
         Native-Frame $frame
+        if($HomeAlignmentReduced){
+            $p=$script:nativeQaWindow;$a=[MdlQaBackdrop]::AppBounds($p);$r=Resolve-HomeNativeRect '设置' -Populated
+            $n=[MdlQaBackdrop]::EnterAndSampleSize($p,$process.Id,(Join-Path $out 'motion-reduced.csv'),(Join-Path $out 'motion-reduced'),[int]($r.Left+$r.Width/2),[int]($r.Top+$r.Height/2))
+            Wait-NativeFixedSettings 'Reduced motion settings';$b=[MdlQaBackdrop]::AppBounds($p)
+            $samples=@(Import-Csv -LiteralPath (Join-Path $out 'motion-reduced.csv'))
+            $intermediate=@($samples|Where-Object{[Math]::Abs([int]$_.width-$a.Width) -gt 2 -and [Math]::Abs([int]$_.width-$b.Width) -gt 2 -or [Math]::Abs([int]$_.height-$a.Height) -gt 2 -and [Math]::Abs([int]$_.height-$b.Height) -gt 2}).Count
+            if($n -lt 2 -or $intermediate -gt 1){throw 'Reduced-motion native snap was not proven'}
+            Write-Host "PASS: reduced-motion native settings resize snapped to target ($intermediate intermediate samples)."
+            Native-Frame 'page-align-settings-reduced';return
+        }
         if($HomeAlignmentCount -eq 56){
             $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
             $scale=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0
@@ -224,6 +235,32 @@ function Verify-HomeActivity {
         }
         if($HomeAlignmentCount -eq 1){
             $theme=if($HomeAlignmentDark){'dark'}else{'light'}
+            Assert-NativeBrandEdge $frame
+            $buttons=@('上传模板：QA Home · test-bucket/fixture','查看上传进度','窗口置顶','设置','最小化','关闭')|ForEach-Object{(Get-QAHomeButton $_).Current.BoundingRectangle}
+            $scale=[MdlQaBackdrop]::WindowDpi($script:nativeQaWindow)/96.0
+            for($k=0;$k -lt $buttons.Count;$k++){
+                if([Math]::Abs($buttons[$k].Width/$scale-27) -gt 1 -or [Math]::Abs($buttons[$k].Height/$scale-27) -gt 1){throw 'Toolbar hit area changed'}
+                if($k -gt 0){
+                    $gap=($buttons[$k].Left-$buttons[$k-1].Right)/$scale
+                    $wanted=if($k -eq 2){6}else{2}
+                    if([Math]::Abs($gap-$wanted) -gt 1){throw "Toolbar gap mismatch $gap expected $wanted"}
+                }
+            }
+            $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+            if([Math]::Abs(($app.Right-$buttons[-1].Right)/$scale-$script:qaBrandOffsetDip) -gt 2){throw 'Logo optical left inset and right controls differ'}
+            Write-Host 'PASS: six 27-DIP toolbar controls, 2-DIP internal gaps, 6-DIP group break, balanced optical edges.'
+            $row=Find-NativeHistoryNameBounds 'QA-home-56.txt'
+            if($row -and [MdlQaBackdrop]::MoveExact($script:nativeQaWindow,$process.Id,[int]($row.Left+22*$scale),[int]($row.Top+$row.Height/2))){
+                Start-Sleep -Milliseconds 200
+                if(![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,$process.Id,(Join-Path $out "home-row-hover-$theme.png"),$false)){throw 'Exact row hover compositor frame unavailable'}
+            }
+            $copy=Get-QAHomeButton '复制这条链接'
+            $beforeCopy=[MdlQaBackdrop]::ClipboardSequence()
+            Click-ExactNativeControl $copy 'copy synthetic Home record'
+            $expect='https://download.example.invalid:9443/test-bucket/jobs/synthetic-56/QA-home-56.txt?X-Amz-Signature=fixture-only'
+            $null=Wait-NativeUI { [MdlQaBackdrop]::ClipboardSequence() -ne $beforeCopy -and (Get-Clipboard -Raw) -ceq $expect } 'native clipboard success' 20
+            if(![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,$process.Id,(Join-Path $out "home-copy-success-$theme.png"),$false)){throw 'Copy success compositor frame unavailable'}
+            Start-Sleep -Milliseconds 900;Native-Frame "home-copy-restored-$theme"
             $trigger=Get-QAHomeButton '上传模板：QA Home · test-bucket/fixture'
             Click-ExactNativeControl $trigger 'alignment template dropdown'
             Start-Sleep -Milliseconds 350;Native-Frame "page-align-template-popup-$theme"
@@ -236,8 +273,12 @@ function Verify-HomeActivity {
             Native-Frame "page-align-history-$theme"
             Click-HomeNative '返回'
             $null=Wait-NativeUI { Native-WidthMatches 232 } 'alignment home return' 100
-            Click-HomeNative '设置' -Populated
-            Wait-NativeFixedSettings 'Alignment Settings';Native-Frame "page-align-settings-$theme"
+            $native=$script:nativeQaWindow;$folded=[MdlQaBackdrop]::AppBounds($native);$r=Resolve-HomeNativeRect '设置' -Populated
+            $motionName="motion-settings-$theme-open";$sizeCount=[MdlQaBackdrop]::EnterAndSampleSize($native,$process.Id,(Join-Path $out ($motionName+'.csv')),(Join-Path $out $motionName),[int]($r.Left+$r.Width/2),[int]($r.Top+$r.Height/2))
+            if($sizeCount -lt 3){throw 'No native intermediate width sampled'}
+            Wait-NativeFixedSettings 'Alignment Settings';$expanded=[MdlQaBackdrop]::AppBounds($native)
+            Assert-NativeHomeMotionAnchor ($motionName+'.csv') $folded $expanded $scale
+            Native-Frame "page-align-settings-$theme"
             Click-ExactNativeControl (Get-QAHomeButton '关于') 'alignment About'
             Start-Sleep -Milliseconds 350;Native-Frame "page-align-about-$theme"
             Send-NativeKey '{ESC}'
@@ -248,6 +289,17 @@ function Verify-HomeActivity {
             Wait-NativeFixedSettings 'Alignment Templates';Native-Frame "page-align-templates-$theme"
             Click-ExactNativeControl (Get-QAHomeButton 'QA Home') 'alignment Template editor'
             Wait-NativeFixedSettings 'Alignment editor';Native-Frame "page-align-template-edit-$theme"
+            $r2=(Get-QAHomeButton '设置').Current.BoundingRectangle
+            $closeName="motion-settings-$theme-close";$closeCount=[MdlQaBackdrop]::EnterAndSampleSize($native,$process.Id,(Join-Path $out ($closeName+'.csv')),(Join-Path $out $closeName),[int]($r2.Left+$r2.Width/2),[int]($r2.Top+$r2.Height/2))
+            if($closeCount -lt 3){throw 'No native intermediate width on closing'}
+            $null=Wait-NativeUI { (Native-WidthMatches 232) -and [Math]::Abs((Home-VisualHeight)-$folded.Height/$scale) -le 2 } 'alignment Home settled after settings' 100
+            Assert-NativeHomeMotionAnchor ($closeName+'.csv') $folded $expanded $scale
+            if(!$HomeAlignmentDark){
+                $rightOffset=[int]($folded.Right-$r.Left-$r.Width/2);$topOffset=[int]($r.Top+$r.Height/2-$folded.Top)
+                if([MdlQaBackdrop]::SampleSettingsReversal($native,$process.Id,(Join-Path $out 'motion-settings-reversal.csv'),$rightOffset,$topOffset,$expanded.Width)){
+                    Write-Host 'PASS: actual second native settings click interrupted window growth and restored the original geometry.'
+                }else{Write-Warning 'LIMIT: rapid real click reversal was not proven at this Runner sample cadence.'}
+            }
         }
         return
     }

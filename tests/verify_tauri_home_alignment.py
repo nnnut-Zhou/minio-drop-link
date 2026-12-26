@@ -28,7 +28,7 @@ def measure(path, n, theme):
             boxes.append(((a+c+1)/2,(b+d+1)/2))
     assert (len(boxes)==n+1 if n<56 else len(boxes)>=5), f'{path.name}: icon groups {boxes}'
     clear=boxes[-1]; copies=boxes[:-1]
-    assert abs(clear[1]-(h-6-25*s))<=3*s, f'{path.name}: clear glyph not in footer {clear}'
+    assert abs(clear[1]-(h-6-28*s))<=3*s, f'{path.name}: clear glyph not in footer {clear}'
     delta=max(abs(x-clear[0])/s for x,_ in copies)
     assert delta<=2.0, f'{path.name}: copy/clear center offset {delta:.2f} DIP'
     print(f'{path.name}: {len(copies)} copy glyphs, max x offset {delta:.2f} DIP')
@@ -40,3 +40,22 @@ for theme in ('light','dark'):
         centers.append(measure(root/f'home-align-{n}-{theme}.png',n,theme))
     centers.append(measure(root/f'home-align-56-{theme}-scrolled.png',56,theme))
 assert max(centers)-min(centers)<=2.0, 'clear center changed after scrolling or when scrollbar appears'
+
+def panel(path):
+    w,h,ch,rows=png(path.read_bytes()); scale=(w-12)/232
+    points=[]
+    for y in range(round(6+49*scale),min(h,round(6+99*scale))):
+        for x in list(range(round(6+4*scale),round(6+21*scale)))+list(range(round(w-6-21*scale),round(w-6-4*scale))):
+            r,g,b=rows[y][x*ch:x*ch+3]
+            if b-r>12 and b-g>15 and 80<g<210: points.append((x,y))
+    left=[p for p in points if p[0]<w/2];right=[p for p in points if p[0]>w/2]
+    assert left and right, f'{path.name}: no colored panel edge'
+    a=min(x for x,y in left);b=max(x for x,y in right)
+    c=min(y for x,y in left);d=min(y for x,y in right)
+    assert abs(a-(w-1-b))<=2*scale, f'{path.name}: panel is not centered'
+    return (a/scale,b/scale,c/scale,d/scale)
+for theme in ('light','dark'):
+    q=panel(root/f'page-align-template-popup-{theme}.png')
+    p=panel(root/f'page-align-progress-{theme}.png')
+    assert max(abs(a-b) for a,b in zip(q,p))<=2, f'{theme}: popup and progress rails differ'
+    print(f'{theme}: actual centered panel edges and top match')

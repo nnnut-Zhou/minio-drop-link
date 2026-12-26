@@ -12,10 +12,13 @@
   --shell-edge: #cfc8d2;
   --line: #dcd6e0;
   --quiet-line: #e7e1e8;
-  --upload-plane: #efedf8;
+  --upload-plane: #ebe6f5;
   --upload-outline: #9380ad;
-  --upload-tile: var(--surface);
-  --upload-tile-line: #d9cce7;
+  --upload-tile: #ded3f1;
+  --upload-tile-line: #c9b7e0;
+  --home-upload-actions: #eee9f3;
+  --home-window-actions: #f1ede9;
+  --home-row-lift: rgba(43,30,53,.07);
   --hover: #f1edf3;
   --press: #e9e0ef;
   --accent: #5e3a98;
@@ -61,10 +64,13 @@
     --shell-edge: #5c5568;
     --line: #62586f;
     --quiet-line: #544d60;
-    --upload-plane: #373143;
+    --upload-plane: #3b334a;
     --upload-outline: #8c7aa4;
-    --upload-tile: #483b5a;
-    --upload-tile-line: #73658a;
+    --upload-tile: #514263;
+    --upload-tile-line: #7b6798;
+    --home-upload-actions: #3d344c;
+    --home-window-actions: #332f3e;
+    --home-row-lift: rgba(14,10,20,.20);
     --hover: #393443;
     --press: #463951;
     --accent: #c7aef4;
@@ -96,10 +102,13 @@
   --shell-edge: #5c5568;
   --line: #62586f;
   --quiet-line: #544d60;
-  --upload-plane: #373143;
+  --upload-plane: #3b334a;
   --upload-outline: #8c7aa4;
-  --upload-tile: #483b5a;
-  --upload-tile-line: #73658a;
+  --upload-tile: #514263;
+  --upload-tile-line: #7b6798;
+    --home-upload-actions: #3d344c;
+    --home-window-actions: #332f3e;
+    --home-row-lift: rgba(14,10,20,.20);
   --hover: #393443;
   --press: #463951;
   --accent: #c7aef4;
@@ -319,7 +328,7 @@ button.tool.close { --hover-halo: var(--danger); }
   border-color: var(--accent-stroke);
   background: var(--selected);
 }
-.drop.over > span { transform: translateY(-2px); }
+
 
 /* Animate the drawer's real height, not a mask that can cut its stroke. */
 .popup {
@@ -678,7 +687,7 @@ button.tool.close { --hover-halo: var(--danger); }
 /* The shared shell inset keeps the titlebar and all page-level content
    aligned, including the compact Home, Settings and History. */
 .shell[data-home="true"] .titlebar strong { display:none; }
-.shell[data-home="true"] .content { padding-block-end:9px; }
+.shell[data-home="true"] .content { padding-block-end:12px; }
 .drop-zone { position:relative; min-width:0; }
 .choice.template-quick svg,.choice.template-quick[aria-expanded="true"] svg{transform:none}
 /* Match the rounded trigger by giving the larger panel a visibly softer
@@ -744,3 +753,48 @@ button.tool.close { --hover-halo: var(--danger); }
 .window-size-probe .home-flow .drop { min-height:84px; padding:6px; }
 .window-size-probe .home-flow .drop > span { width:44px; height:44px; }
 .home-success-scroll:focus-visible { outline:1px solid var(--accent-stroke); outline-offset:-1px; border-radius:var(--row-radius); }
+
+/* Homepage toolbar groups share surfaces, not hit areas. The 27px controls
+   and the logo's cross-page anchor stay unchanged. The trailing optical
+   inset matches the logo's own clear edge on every page. */
+.titlebar { padding-inline-end:calc(var(--chrome-gutter) + 3px); }
+.shell[data-home="true"] .titlebar { gap:0; }
+.shell[data-home="true"] .title-actions { gap:6px; }
+.shell[data-home="true"] .title-action-group {
+  border-radius:var(--control-radius); corner-shape:squircle;
+  box-shadow:inset 0 0 0 1px var(--quiet-line);
+}
+.shell[data-home="true"] .home-upload-actions { background:var(--home-upload-actions); }
+.shell[data-home="true"] .home-window-actions { background:var(--home-window-actions); }
+.shell[data-home="true"] .titlebar .title-action-group > :is(.tool,.choice.template-quick):not(.on):not([data-running="true"]):not([aria-expanded="true"]):not(:hover):not(:active) {
+  background:transparent; border-color:transparent;
+}
+@media(forced-colors:active){
+  .shell[data-home="true"] .titlebar .title-action-group { border:0; outline:1px solid ButtonText; }
+  .shell[data-home="true"] .titlebar .title-action-group > :is(.tool,.choice.template-quick) { border-color:ButtonText; }
+}
+.home-success-scroll .history-row {
+  border-radius:var(--row-radius);
+  transition:background-color var(--quick),box-shadow var(--quick);
+}
+@media(hover:hover) and (pointer:fine){
+  .home-success-scroll .history-row:hover {
+    background:var(--hover);
+    box-shadow:0 1px 3px var(--home-row-lift);
+  }
+  .home-success-scroll .history-row:hover .history-tools button:not(:disabled) { color:var(--accent); }
+}
+.home-success-scroll .history-row:focus-within { background:var(--hover); }
+.home-success-scroll .history-row:focus-within .history-tools button:not(:disabled),
+.home-success-scroll .history-tools button[data-copied="true"] { color:var(--accent); }
+.drop[data-file-over="true"] > span { animation:home-file-ready 310ms cubic-bezier(.20,.70,.26,1) both; }
+@keyframes home-file-ready {
+  0% { transform:scale(1); }
+  30% { transform:scale(1.065,.92) translateY(1px); }
+  68% { transform:scale(.985,1.035) translateY(-1px); }
+  100% { transform:none; }
+}
+@media(prefers-reduced-motion:reduce){
+  .home-success-scroll .history-row { transition:none; }
+  .drop[data-file-over="true"] > span { animation:none; }
+}

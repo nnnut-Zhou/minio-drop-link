@@ -648,12 +648,12 @@ function App(){
    <header className="titlebar" inert={dialogKind?true:undefined} data-tauri-drag-region>
     <span className="brand" data-tauri-drag-region><img alt="" draggable="false" src={brand}/></span><strong data-tauri-drag-region>MinioDropLink</strong><span className="space" data-tauri-drag-region/>
     <div className="title-actions">
-     {!settingsSized&&<div className="title-action-group">
+     {!settingsSized&&<div className="title-action-group home-upload-actions">
       {target&&<Choice compact icon="template" value={target.name} label={"上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} title={"当前上传模板："+target.name+" · "+target.bucket+(target.prefix?"/"+target.prefix:"")} options={prefs.templates.map(t=>({value:t.name,label:t.name+' · '+t.bucket+(t.prefix?'/'+t.prefix:'')}))} disabled={!ready} change={value=>execute('select_template',apply,{value})}/>}
       <IconButton ref={transferButton} className={'tool transfer-trigger'+(transferOpen?' on':'')} icon="activity" label={transferOpen?'收起上传进度':'查看上传进度'}
         aria-expanded={transferOpen} aria-controls={transferPanelId} data-running={jobs.running} onClick={()=>setTransferOpen(v=>!v)}/>
      </div>}
-     <div className="title-action-group">
+     <div className="title-action-group home-window-actions">
       <IconButton className={'tool pin '+(prefs.alwaysOnTop?'on':'')} label="窗口置顶" title={prefs.alwaysOnTop?'取消置顶':'窗口置顶'} aria-pressed={Boolean(prefs.alwaysOnTop)} icon="pin" disabled={!ready} onClick={togglePin}/>
       <IconButton className={'tool '+(page?'on':'')} label="设置" icon="settings" aria-pressed={Boolean(page)} onClick={()=>{setHistoryOpen(false);page?setPage(false):openPrefs();}}/>
       <IconButton className="tool" label="最小化" icon="minus" onClick={()=>execute('minimize_window')}/>
@@ -717,7 +717,7 @@ function App(){
       change={value=>{if(value)execute('select_template',apply,{value});}}/>
       :<div className="empty"><button className="primary" onClick={()=>openTemplate(null)}>添加上传模板</button></div>):<>
       <div className="drop-zone">
-      <button className={'drop '+(drag?'over':'')} type="button" onClick={()=>{setError('');execute('pick_files',receive);}} title="拖入文件或点击选择" aria-label="拖入文件或点击选择"><span><Icon name="upload"/></span></button></div></>)}
+      <button className={'drop '+(drag&&!dialogKind?'over':'')} data-file-over={Boolean(drag&&!dialogKind)} type="button" onClick={()=>{setError('');execute('pick_files',receive);}} title="拖入文件或点击选择" aria-label="拖入文件或点击选择"><span><Icon name="upload"/></span></button></div></>)}
     {ready&&(target||home.records.length>0||home.clearedThrough!==null&&home.clearedThrough!=='0'||historyIssue)&&<section className="home-successes" aria-label="首页已完成记录">
       <div ref={homeScroll} className="home-success-scroll" role="region" aria-label="首页记录列表" tabIndex={0} hidden={!home.records.length&&!historyIssue}
         onScroll={event=>{const el=event.currentTarget;if(el.scrollTop>0&&el.scrollHeight-el.scrollTop-el.clientHeight<80&&!historyIssue)loadHome(true);}}>

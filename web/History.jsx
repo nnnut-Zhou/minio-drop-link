@@ -171,17 +171,26 @@ function HistoryContextMenu({id,point,close,reveal}){
 }
 
 function HistoryRow({IconButton,item,compact,flash}){
-  const [checking,setChecking]=useState(false),[inline,setInline]=useState('');
+  const [checking,setChecking]=useState(false),[inline,setInline]=useState(''),[copied,setCopied]=useState(false);
+  const copyEpoch=useRef(0),copyTimer=useRef(null);
   const hint=useId();
   const [context,setContext]=useState(null),focusFrom=useRef(null),revealLock=useRef(false),checkEpoch=useRef(0);
-  useEffect(()=>()=>{checkEpoch.current++;},[]);
+  useEffect(()=>()=>{checkEpoch.current++;copyEpoch.current++;clearTimeout(copyTimer.current);},[]);
   useEffect(()=>()=>{if(hintMenuOwner===hint)hintMenuOwner=null;},[hint]);
   const expired=item.expired||Number.isFinite(item.expiresAt)&&item.expiresAt<=Date.now()/1000;
   const expiry=readableDate(item.expiresAt);
   async function copy(){
-    setInline('');
-    try{await invoke('history_copy',{id:item.id});flash('已复制');}
-    catch(e){setInline(String(e));}
+    const generation=++copyEpoch.current;
+    clearTimeout(copyTimer.current);setCopied(false);setInline('');
+    try{
+      await invoke('history_copy',{id:item.id});
+      if(generation!==copyEpoch.current)return;
+      flash('已复制');
+      if(compact){
+        setCopied(true);
+        copyTimer.current=setTimeout(()=>{if(generation===copyEpoch.current)setCopied(false);},700);
+      }
+    }catch(e){if(generation===copyEpoch.current)setInline(String(e));}
   }
   async function inspect(){
     if(checking)return;
@@ -247,7 +256,7 @@ function HistoryRow({IconButton,item,compact,flash}){
     </div>
     <div className="history-tools">
       {!compact&&<IconButton className="tool" icon="verify" label="验证这条链接" disabled={checking} onClick={inspect}/>}
-      <IconButton className="tool" icon="copy" label={expired?'签名已过期':'复制这条链接'} disabled={expired} onClick={copy}/>
+      <IconButton className="tool" icon={copied&&!expired?'check':'copy'} data-copied={copied&&!expired} label={expired?'签名已过期':'复制这条链接'} title={expired?'签名已过期':copied?'已复制':'复制这条链接'} disabled={expired} onClick={copy}/>
     </div>
     {context&&<HistoryContextMenu key={`${context.x}:${context.y}`} id={item.id} point={context} close={closeContext} reveal={reveal}/>}
   </li>;
