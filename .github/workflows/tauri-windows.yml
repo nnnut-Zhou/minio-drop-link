@@ -22,7 +22,6 @@ permissions:
   contents: read
 jobs:
   windows:
-    if: github.event_name != 'workflow_dispatch' || inputs.desktop_candidate || github.ref != 'refs/heads/feature/history-date-range-heatmap'
     runs-on: windows-2025
     timeout-minutes: 32
     steps:
@@ -357,73 +356,3 @@ jobs:
             ${{ runner.temp }}/mdl-host-glass-*/*.csv
           if-no-files-found: warn
           retention-days: 1
-
-  calendar_qa_reuse:
-    if: github.event_name == 'workflow_dispatch' && !inputs.desktop_candidate && github.ref == 'refs/heads/feature/history-date-range-heatmap'
-    runs-on: windows-2025
-    timeout-minutes: 16
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Download previously verified exact Windows package
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: 52074331413
-          artifact-ids: 17961544805
-          path: ${{ runner.temp }}/mdl-tauri-package
-      - name: Validate reused package before native testing
-        shell: pwsh
-        run: |
-          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-62b5c1d7d9c493cebe424b289c0355d605ce08b6/MinioDropLink-v0.6.0-windows-x64.zip'
-          $hash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if($hash -cne '79803fbc09bfd3743207e7f6df94aa2538ccc54194588017640eb32871390d1a'){throw 'Exact reused portable digest mismatch'}
-          python -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); sys.exit(1 if z.testzip() else 0)" $zip
-          if($LASTEXITCODE -ne 0){throw 'Reused portable ZIP CRC check failed'}
-      - name: Compile only the exact synthetic Rust fixture test
-        shell: pwsh
-        run: |
-          npm ci --no-audit --no-fund
-          if($LASTEXITCODE -ne 0){throw 'Locked frontend install failed'}
-          npm run build
-          if($LASTEXITCODE -ne 0){throw 'Fixture frontend context build failed'}
-          cargo test --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml --bin MinioDropLink --no-run
-          if($LASTEXITCODE -ne 0){throw 'Fixture test compilation failed'}
-      - name: Seed the already verified Rust local-day heatmap fixture
-        shell: pwsh
-        run: |
-          $today=(Get-Date).Date
-          $first=[DateTime]::new($today.Year,$today.Month,1).AddMonths(-1)
-          $start=$first.AddDays(-2)
-          function Epoch([DateTime]$d){([DateTimeOffset]$d).ToUnixTimeSeconds()}
-          $env:MDL_HEATMAP_FIXTURE_DAYS=(@(0..6|ForEach-Object{$d=$start.AddDays($_);@{from=Epoch $d;to=Epoch ($d.AddDays(1))}})|ConvertTo-Json -Compress)
-          $env:MDL_HEATMAP_FIXTURE_TODAY=(@{from=Epoch $today;to=Epoch ($today.AddDays(1))}|ConvertTo-Json -Compress)
-          [IO.File]::AppendAllText($env:GITHUB_ENV,"MDL_HEATMAP_FIXTURE_DAYS=$env:MDL_HEATMAP_FIXTURE_DAYS`nMDL_HEATMAP_FIXTURE_TODAY=$env:MDL_HEATMAP_FIXTURE_TODAY`n",[Text.UTF8Encoding]::new($false))
-          cargo test --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml --bin MinioDropLink history::tests::seed_windows_heatmap_fixture -- --exact --ignored --test-threads=1
-          if($LASTEXITCODE -ne 0){throw 'Exact Rust fixture seed failed'}
-      - name: Verify exact native date range and heatmap on reused portable
-        shell: pwsh
-        run: |
-          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-62b5c1d7d9c493cebe424b289c0355d605ce08b6/MinioDropLink-v0.6.0-windows-x64.zip'
-          $out=Join-Path $env:RUNNER_TEMP 'mdl-calendar-qa'
-          $failures=@()
-          foreach($theme in @('dark','light')){
-            $switches=@()
-            if($theme -eq 'dark'){$switches+= '-HomeAlignmentDark'}
-            powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeCalendarOnly @switches
-            if($LASTEXITCODE -ne 0){$failures+=$theme}
-          }
-          if($failures.Count){throw "Native date range checks incomplete: $($failures -join ', ')"}
-      - name: Retain only synthetic native calendar screenshots
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: calendar-reused-native-evidence
-          path: ${{ runner.temp }}/mdl-calendar-qa/*.png
-          retention-days: 1
-          if-no-files-found: warn
