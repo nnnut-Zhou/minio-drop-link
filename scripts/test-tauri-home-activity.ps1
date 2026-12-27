@@ -243,13 +243,35 @@ function Cal-Label([datetime]$d,[int]$n){
 }
 function Cal-Key([datetime]$d){return $d.ToString('yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)}
 function Cal-Trigger([string]$v){if($v){return "筛选历史日期：$v"};return '筛选历史日期'}
-function Cal-Click([string]$name){Click-ExactNativeControl (Get-QAHomeButton $name) $name}
+function Cal-Click([string]$name){
+    # Month navigation changes the row count and may shift the whole popup.
+    # Sample the exact app-owned control until its native rectangle is stable
+    # over three observations rather than clicking a stale moving coordinate.
+    $last=$null;$stable=0
+    for($i=0;$i -lt 35;$i++){
+        $n=Find-NativeUI $name ([Windows.Automation.ControlType]::Button)
+        if(Is-NativeVisibleRect $n){
+            $r=$n.Current.BoundingRectangle
+            if($last -and [Math]::Abs($r.Left-$last.Left) -le 1 -and [Math]::Abs($r.Top-$last.Top) -le 1 -and [Math]::Abs($r.Width-$last.Width) -le 1 -and [Math]::Abs($r.Height-$last.Height) -le 1){$stable++}else{$stable=0}
+            $last=$r
+            if($stable -ge 2){Write-Host "Native calendar activation: $name";Click-ExactNativeControl $n $name;return}
+        }else{$last=$null;$stable=0}
+        Start-Sleep -Milliseconds 70
+    }
+    throw "Could not activate stable native calendar control: $name"
+}
 function Cal-Open([string]$value){
     Cal-Click (Cal-Trigger $value)
     $null=Wait-NativeUI {Is-NativeVisibleRect (Find-NativeUI '确定' ([Windows.Automation.ControlType]::Button))} 'calendar footer visible' 60
 }
+function Cal-WaitMonth([datetime]$d){
+    $caption="$($d.Year)年$($d.Month)月"
+    $null=Wait-NativeUI {Is-NativeVisibleRect (Find-NativeUI $caption $null)} "visible calendar month $caption" 75
+    Start-Sleep -Milliseconds 170
+}
 function Cal-Day([datetime]$d,[int]$n){Cal-Click (Cal-Label $d $n)}
 function Cal-Applied([string]$value){
+    Write-Host "Await committed native date: $value"
     $null=Wait-NativeUI {!(Find-NativeUI '今天' ([Windows.Automation.ControlType]::Button)) -and (Is-NativeFocus (Find-NativeUI (Cal-Trigger $value) ([Windows.Automation.ControlType]::Button)))} 'confirmed date and restored trigger focus' 60
 }
 function Cal-CheckRows([string[]]$yes,[string[]]$no){
@@ -286,12 +308,14 @@ function Verify-NativeHeatmapRange {
     $null=Wait-NativeUI {(Native-WidthMatches 430) -and [Math]::Abs((Home-VisualHeight)-400) -le 3} 'native history 430x400' 100
     Cal-CheckRows @('QA-heatmap-today.txt') @('QA-heatmap-3.txt')
     Cal-Open $todayKey;$null=Get-QAHomeButton (Cal-Label $today 1);Cal-AssertPopup "calendar-$theme-today-400" $today $counts
-    Cal-Click '上个月';Cal-Click '上个月';$null=Get-QAHomeButton (Cal-Label $days[0] 2);$null=Get-QAHomeButton (Cal-Label $days[1] 1)
+    Cal-Click '上个月';Cal-WaitMonth ($today.AddMonths(-1));Cal-Click '上个月';Cal-WaitMonth $days[1]
+    $null=Get-QAHomeButton (Cal-Label $days[0] 2);$null=Get-QAHomeButton (Cal-Label $days[1] 1)
     Cal-Day $days[1] 1
     if(!(Find-NativeUI '确定' ([Windows.Automation.ControlType]::Button)) -or !(Find-NativeUI (Cal-Trigger $todayKey) ([Windows.Automation.ControlType]::Button))){throw 'Draft selected date committed early'}
     Cal-Click '确定';$key=Cal-Key $days[1];Cal-Applied $key
     Cal-CheckRows @('QA-heatmap-3.txt') @('QA-heatmap-today.txt','QA-heatmap-2.txt','QA-heatmap-7.txt')
-    Cal-Open $key;Cal-Day $days[1] 1;Cal-Click '下个月';$null=Get-QAHomeButton (Cal-Label $days[2] 0)
+    Cal-Open $key;Cal-WaitMonth $days[1];Cal-Day $days[1] 1
+    Cal-Click '下个月';Cal-WaitMonth $days[3];$null=Get-QAHomeButton (Cal-Label $days[2] 0)
     Cal-Day $days[3] 3
     $null=Get-QAHomeButton (Cal-Label $days[5] 5);$null=Get-QAHomeButton (Cal-Label $days[6] 10)
     Cal-AssertPopup "calendar-$theme-range-400" $days[3] $counts
@@ -301,12 +325,15 @@ function Verify-NativeHeatmapRange {
     if(![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,$process.Id,(Join-Path $out "calendar-$theme-count-hover.png"),$false)){throw 'Native count hover screenshot unavailable'}
     Cal-Click '确定';$range=$key+' 至 '+(Cal-Key $days[3]);Cal-Applied $range
     Cal-CheckRows @('QA-heatmap-6.txt') @('QA-heatmap-7.txt','QA-heatmap-today.txt','QA-heatmap-2.txt')
-    Cal-Open $range;Cal-Click '下个月';Cal-Day $days[3] 3;Cal-Click '上个月';Cal-Day $days[1] 1;Cal-Click '确定';Cal-Applied $range
-    Cal-Open $range;Cal-Day $days[0] 2;Send-NativeKey '{ESC}';Cal-Applied $range
+    Cal-Open $range;Cal-WaitMonth $days[1];Cal-Click '下个月';Cal-WaitMonth $days[3];Cal-Day $days[3] 3
+    Cal-Click '上个月';Cal-WaitMonth $days[1];Cal-Day $days[1] 1
+    Cal-AssertPopup "calendar-$theme-reversed-400" $days[1] $counts
+    Cal-Click '确定';Cal-Applied $range
+    Cal-Open $range;Cal-WaitMonth $days[1];Cal-Day $days[0] 2;Send-NativeKey '{ESC}';Cal-Applied $range
     Cal-CheckRows @('QA-heatmap-6.txt') @('QA-heatmap-7.txt')
     Cal-Click '筛选历史模板';Send-NativeKey '{HOME}';Send-NativeKey '{DOWN}';Send-NativeKey '{ENTER}'
     Cal-CheckRows @('QA-heatmap-5.txt') @('QA-heatmap-6.txt','QA-heatmap-7.txt')
-    Cal-Open $range;Cal-Click '下个月'
+    Cal-Open $range;Cal-WaitMonth $days[1];Cal-Click '下个月';Cal-WaitMonth $days[3]
     $null=Get-QAHomeButton (Cal-Label $days[3] 2);$null=Get-QAHomeButton (Cal-Label $days[4] 0)
     Cal-AssertPopup "calendar-$theme-template-A" $days[3] $aCounts
     Cal-Click '清除';Cal-Applied '';Cal-CheckRows @('QA-heatmap-today.txt','QA-heatmap-5.txt') @('QA-heatmap-7.txt','QA-heatmap-6.txt')

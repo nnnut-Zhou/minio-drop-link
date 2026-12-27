@@ -22,6 +22,7 @@ permissions:
   contents: read
 jobs:
   windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.desktop_candidate || github.ref != 'refs/heads/feature/history-date-range-heatmap'
     runs-on: windows-2025
     timeout-minutes: 32
     steps:
@@ -356,3 +357,82 @@ jobs:
             ${{ runner.temp }}/mdl-host-glass-*/*.csv
           if-no-files-found: warn
           retention-days: 1
+
+  calendar_qa_reuse:
+    if: github.event_name == 'workflow_dispatch' && !inputs.desktop_candidate && github.ref == 'refs/heads/feature/history-date-range-heatmap'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Download previously verified exact Windows package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 52074331413
+          artifact-ids: 17961544805
+          path: ${{ runner.temp }}/mdl-tauri-package
+      - name: Validate reused package before native testing
+        shell: pwsh
+        run: |
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-62b5c1d7d9c493cebe424b289c0355d605ce08b6/MinioDropLink-v0.6.0-windows-x64.zip'
+          $hash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($hash -cne '79803fbc09bfd3743207e7f6df94aa2538ccc54194588017640eb32871390d1a'){throw 'Exact reused portable digest mismatch'}
+          python -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); sys.exit(1 if z.testzip() else 0)" $zip
+          if($LASTEXITCODE -ne 0){throw 'Reused portable ZIP CRC check failed'}
+      - name: Seed synthetic same-user DPAPI heatmap history without recompiling
+        shell: powershell
+        run: |
+          if($env:GITHUB_ACTIONS -ne 'true'){throw 'Disposable runner only'}
+          $root=Join-Path $env:RUNNER_TEMP 'mdl-heatmap-appdata-v1'
+          if(Test-Path -LiteralPath $root){throw 'Refusing existing synthetic fixture'}
+          $dir=New-Item -ItemType Directory -Path (Join-Path $root 'MinioDropLink\history-v1')
+          Add-Type -AssemblyName System.Security
+          $today=(Get-Date).Date
+          $first=[DateTime]::new($today.Year,$today.Month,1).AddMonths(-1)
+          $start=$first.AddDays(-2)
+          function Epoch([DateTime]$d){([DateTimeOffset]$d).ToUnixTimeSeconds()}
+          $days=@(0..6|ForEach-Object{$d=$start.AddDays($_);@{from=Epoch $d;to=Epoch ($d.AddDays(1))}})
+          $todayBound=@{from=Epoch $today;to=Epoch ($today.AddDays(1))}
+          $daysJson=ConvertTo-Json -InputObject $days -Compress
+          $todayJson=ConvertTo-Json -InputObject $todayBound -Compress
+          [IO.File]::AppendAllText($env:GITHUB_ENV,"MDL_HEATMAP_FIXTURE_DAYS=$daysJson`nMDL_HEATMAP_FIXTURE_TODAY=$todayJson`n",[Text.UTF8Encoding]::new($false))
+          $rows=@(@{t=$days[0].from;a=0},@{t=$days[0].to-1;a=1},@{t=$days[1].from;a=0},@{t=$days[3].from;a=0},@{t=[long](($days[3].from+$days[3].to)/2);a=0},@{t=$days[3].to-1;a=1},@{t=$days[4].from;a=1})
+          for($j=0;$j -lt 5;$j++){$rows+=@{t=$days[5].from+$j;a=1}}
+          for($j=0;$j -lt 10;$j++){$rows+=@{t=$days[6].from+$j;a=1}}
+          $rows+=@{t=[long](($todayBound.from+$todayBound.to)/2);a=0}
+          if($rows.Count -ne 23){throw 'Wrong heatmap fixture size'}
+          $templates=@('热图模板A','热图模板B')
+          for($i=0;$i -lt $rows.Count;$i++){
+            $n=$i+1;$id='{0:x32}' -f $n;$file=if($n -eq $rows.Count){'QA-heatmap-today.txt'}else{"QA-heatmap-$n.txt"}
+            $key="jobs/synthetic-heatmap-$n/$file"
+            $data=@{document='MinioDropLinkCompletedLink';version=1;sequence=$n;link=@{id=$id;fileName=$file;templateName=$templates[$rows[$i].a];url=("https://download.example.invalid:9443/test-bucket/"+$key+"?X-Amz-Signature=fixture-only");completedAt=[long]($rows[$i].t);expiresAt=$null;target=@{download='https://download.example.invalid:9443/';bucket='test-bucket';prefix='jobs';objectKey=$key}};check=$null}
+            $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($data|ConvertTo-Json -Compress -Depth 6))
+            try{[IO.File]::WriteAllBytes((Join-Path $dir.FullName "$id.dat"),[Security.Cryptography.ProtectedData]::Protect($bytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))}finally{[Array]::Clear($bytes,0,$bytes.Length)}
+          }
+      - name: Verify exact native date range and heatmap on reused portable
+        shell: pwsh
+        run: |
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/windows-desktop-candidate-62b5c1d7d9c493cebe424b289c0355d605ce08b6/MinioDropLink-v0.6.0-windows-x64.zip'
+          $out=Join-Path $env:RUNNER_TEMP 'mdl-calendar-qa'
+          $failures=@()
+          foreach($theme in @('dark','light')){
+            $switches=@()
+            if($theme -eq 'dark'){$switches+= '-HomeAlignmentDark'}
+            powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity -HomeAlignmentCount 1 -HomeCalendarOnly @switches
+            if($LASTEXITCODE -ne 0){$failures+=$theme}
+          }
+          if($failures.Count){throw "Native date range checks incomplete: $($failures -join ', ')"}
+      - name: Retain only synthetic native calendar screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: calendar-reused-native-evidence
+          path: ${{ runner.temp }}/mdl-calendar-qa/*.png
+          retention-days: 1
+          if-no-files-found: warn
