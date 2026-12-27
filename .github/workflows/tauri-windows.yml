@@ -132,7 +132,7 @@ jobs:
           $first=[DateTime]::new($today.Year,$today.Month,1).AddMonths(-1)
           $start=$first.AddDays(-2)
           function Epoch([DateTime]$d){([DateTimeOffset]$d).ToUnixTimeSeconds()}
-          $env:MDL_HEATMAP_FIXTURE_DAYS=(@(0..4|ForEach-Object{$d=$start.AddDays($_);@{from=Epoch $d;to=Epoch ($d.AddDays(1))}})|ConvertTo-Json -Compress)
+          $env:MDL_HEATMAP_FIXTURE_DAYS=(@(0..6|ForEach-Object{$d=$start.AddDays($_);@{from=Epoch $d;to=Epoch ($d.AddDays(1))}})|ConvertTo-Json -Compress)
           $env:MDL_HEATMAP_FIXTURE_TODAY=(@{from=Epoch $today;to=Epoch ($today.AddDays(1))}|ConvertTo-Json -Compress)
           cargo test --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml --bin MinioDropLink history::tests::seed_windows_heatmap_fixture -- --exact --ignored --test-threads=1
           if($LASTEXITCODE -ne 0){throw 'Synthetic heatmap fixture seed failed'}

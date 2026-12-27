@@ -667,29 +667,36 @@ mod tests {
             real_dir(&runner).unwrap_or(false));
         let days:Vec<HistoryDay>=serde_json::from_str(&std::env::var("MDL_HEATMAP_FIXTURE_DAYS").unwrap()).unwrap();
         let today:HistoryDay=serde_json::from_str(&std::env::var("MDL_HEATMAP_FIXTURE_TODAY").unwrap()).unwrap();
-        assert_eq!(days.len(),5);
+        assert_eq!(days.len(),7);
         assert!(valid_day_query(&HistoryDaysQuery{days:days.clone(),template_name:None}));
         assert!(valid_day_query(&HistoryDaysQuery{days:vec![today],template_name:None}));
-        assert!(days[4].to<=today.from||today.to<=days[0].from);
+        assert!(days[6].to<=today.from||today.to<=days[0].from);
         let fixture=runner.join("mdl-heatmap-appdata-v1");
         fs::create_dir(&fixture).expect("refusing to seed into a pre-existing fixture directory");
         let book=History::open(&fixture.join("MinioDropLink")).unwrap();
         let names=["热图模板A","热图模板B"];
-        let rows=[(days[0].from,0),(days[0].to-1,1),(days[1].from,0),
+        let mut rows=vec![(days[0].from,0),(days[0].to-1,1),(days[1].from,0),
             (days[3].from,0),((days[3].from+days[3].to)/2,0),(days[3].to-1,1),
-            (days[4].from,1),((today.from+today.to)/2,0)];
+            (days[4].from,1)];
+        // Both higher heat bands are represented without changing the
+        // cross-month range fixture or template A filter expectations.
+        for (day,count) in [(days[5],5i64),(days[6],10i64)] {
+            for i in 0..count {rows.push((day.from+i,1));}
+        }
+        rows.push(((today.from+today.to)/2,0));
+        let last=rows.len()-1;
         for (i,(t,template)) in rows.into_iter().enumerate(){
             let mut row=sample(i+1,t,names[template]);
-            row.file_name=if i==7{"QA-heatmap-today.txt".into()}else{format!("QA-heatmap-{}.txt",i+1)};
+            row.file_name=if i==last{"QA-heatmap-today.txt".into()}else{format!("QA-heatmap-{}.txt",i+1)};
             row.target.object_key=format!("jobs/synthetic-heatmap-{}/{}",i+1,row.file_name);
             row.url=format!("https://download.example.invalid:9443/test-bucket/{}?X-Amz-Signature=fixture-only",row.target.object_key);
             row.expires_at=None;
             book.record_success(row).unwrap();
         }
         let query=|template:Option<&str>|HistoryDaysQuery{days:days.clone(),template_name:template.map(str::to_owned)};
-        assert_eq!(book.day_counts(query(None)).unwrap(),vec![2,1,0,3,1]);
-        assert_eq!(book.day_counts(query(Some(names[0]))).unwrap(),vec![1,1,0,2,0]);
-        assert_eq!(book.day_counts(query(Some(names[1]))).unwrap(),vec![1,0,0,1,1]);
+        assert_eq!(book.day_counts(query(None)).unwrap(),vec![2,1,0,3,1,5,10]);
+        assert_eq!(book.day_counts(query(Some(names[0]))).unwrap(),vec![1,1,0,2,0,0,0]);
+        assert_eq!(book.day_counts(query(Some(names[1]))).unwrap(),vec![1,0,0,1,1,5,10]);
         assert_eq!(book.day_counts(HistoryDaysQuery{days:vec![today],template_name:None}).unwrap(),vec![1]);
     }
     #[test]

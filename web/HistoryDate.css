@@ -58,11 +58,14 @@
 .history-calendar-actions button:nth-child(2){color:var(--accent)}
 .history-calendar-actions .calendar-apply{justify-self:end;min-width:66px;background:var(--primary);border-color:var(--primary);color:var(--primary-ink);font-weight:650}
 .history-calendar-actions .calendar-apply:not(:disabled):hover{background:var(--primary-hover);border-color:var(--primary-hover)}
-@media(max-height:340px){
-.history-calendar-inner{padding:6px 9px}.history-calendar-heading{margin-bottom:2px}
+/* Keep a complete 6-week calendar within the 400-DIP History window,
+   leaving the title/filters as visible as the available space allows. */
+@media(max-height:430px){
+.history-calendar-inner{padding:5px 9px}.history-calendar-heading{margin-bottom:1px}
+.history-calendar-heading button{height:24px;min-height:24px}
 .history-calendar-grid{gap:2px}.history-calendar-grid>div{gap:3px}
-.history-calendar-grid [role="columnheader"]{line-height:18px}.history-calendar-grid button{height:24px;min-height:24px}
-.history-calendar-actions{margin-top:3px;padding-top:3px}}
+.history-calendar-grid [role="columnheader"]{line-height:16px}.history-calendar-grid button{height:24px;min-height:24px}
+.history-calendar-actions{margin-top:3px;padding-top:3px}.history-calendar-actions button{height:26px;min-height:26px}}
 @media(prefers-reduced-motion:reduce){.history-calendar[data-positioned="true"]{animation:none}}
 @media(forced-colors:active){
   .history-calendar{background:Canvas;color:CanvasText;border-color:ButtonText}
