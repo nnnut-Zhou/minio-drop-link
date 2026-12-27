@@ -2,12 +2,16 @@
 function Initialize-HomeActivity {
     $profileDir = Join-Path $local 'MinioDropLink'
     if ($HomeActivity) {
-        $source = Join-Path $temporaryRoot 'mdl-home-appdata-v1\MinioDropLink\history-v1'
+        $source = Join-Path $temporaryRoot $(if($HomeCalendarOnly){'mdl-heatmap-appdata-v1\MinioDropLink\history-v1'}else{'mdl-home-appdata-v1\MinioDropLink\history-v1'})
         $files = @(Get-ChildItem -LiteralPath $source -File | Where-Object {
             $_.Name -match '^[0-9a-f]{32}\.dat$' -and !($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
         })
-        if ($files.Count -ne 56) { throw 'Expected exactly 56 protected synthetic home records.' }
-        if($HomeAlignmentCount -ge 0){$files=if($HomeAlignmentCount -eq 0){@()}else{@($files|Sort-Object Name|Select-Object -Last $HomeAlignmentCount)}}
+        if($HomeCalendarOnly){
+            if($files.Count -ne 8){throw 'Expected eight protected heatmap records.'}
+        }else{
+            if($files.Count -ne 56){throw 'Expected exactly 56 protected synthetic home records.'}
+            if($HomeAlignmentCount -ge 0){$files=if($HomeAlignmentCount -eq 0){@()}else{@($files|Sort-Object Name|Select-Object -Last $HomeAlignmentCount)}}
+        }
         $dest = New-Item -ItemType Directory -Path (Join-Path $profileDir 'history-v1') -Force
         foreach ($file in $files) { Copy-Item -LiteralPath $file.FullName -Destination $dest.FullName }
         $port=9
@@ -232,7 +236,98 @@ function Verify-HomeVisualFallback {
     if(!$process.WaitForExit(12000) -or $process.ExitCode -ne 0){throw 'Visual-fallback real process did not exit normally.'}
     Write-Host 'VISUAL REVIEW REQUIRED: verified native controls/extent, ciphertext and local upload gates passed; independently verify the captured actual UI text and layout before accepting.'
 }
+# Calendar ranges use actual visible Windows controls, no synthetic DOM clicks.
+function Cal-Label([datetime]$d,[int]$n){
+    $week=@('星期日','星期一','星期二','星期三','星期四','星期五','星期六')
+    return ("$($d.Year)年$($d.Month)月$($d.Day)日"+$week[[int]$d.DayOfWeek]+"，上传 $n 次")
+}
+function Cal-Key([datetime]$d){return $d.ToString('yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)}
+function Cal-Trigger([string]$v){if($v){return "筛选历史日期：$v"};return '筛选历史日期'}
+function Cal-Click([string]$name){Click-ExactNativeControl (Get-QAHomeButton $name) $name}
+function Cal-Open([string]$value){
+    Cal-Click (Cal-Trigger $value)
+    $null=Wait-NativeUI {Is-NativeVisibleRect (Find-NativeUI '确定' ([Windows.Automation.ControlType]::Button))} 'calendar footer visible' 60
+}
+function Cal-Day([datetime]$d,[int]$n){Cal-Click (Cal-Label $d $n)}
+function Cal-Applied([string]$value){
+    $null=Wait-NativeUI {!(Find-NativeUI '今天' ([Windows.Automation.ControlType]::Button)) -and (Is-NativeFocus (Find-NativeUI (Cal-Trigger $value) ([Windows.Automation.ControlType]::Button)))} 'confirmed date and restored trigger focus' 60
+}
+function Cal-CheckRows([string[]]$yes,[string[]]$no){
+    $null=Wait-NativeUI {foreach($f in $yes){if(!(Find-NativeHistoryNameBounds $f)){return $false}};return $true} 'expected real history result rows' 100
+    Start-Sleep -Milliseconds 200
+    foreach($f in $no){if(Find-NativeHistoryNameBounds $f){throw "Unexpected in-range fixture row $f"}}
+}
+function Cal-AssertPopup([string]$frame,[datetime]$month,[hashtable]$counts){
+    $app=[MdlQaBackdrop]::AppBounds($script:nativeQaWindow)
+    $first=[DateTime]::new($month.Year,$month.Month,1);$last=$first.AddMonths(1).AddDays(-1)
+    $names=@('上个月','下个月','清除','今天','确定')
+    foreach($d in @($first,$last)){$key=Cal-Key $d;$n=if($counts.ContainsKey($key)){$counts[$key]}else{0};$names+=Cal-Label $d $n}
+    foreach($name in $names){
+        $c=Get-QAHomeButton $name
+        if(!(Test-NativeHistoryRect $c.Current.BoundingRectangle $app)){throw "Calendar control clipped: $name"}
+    }
+    Native-Frame $frame
+}
+function Verify-NativeHeatmapRange {
+    $theme=if($HomeAlignmentDark){'dark'}else{'light'}
+    $days=@((ConvertFrom-Json $env:MDL_HEATMAP_FIXTURE_DAYS)|ForEach-Object{[DateTimeOffset]::FromUnixTimeSeconds([long]$_.from).LocalDateTime.Date})
+    if($days.Count -ne 5){throw 'Invalid seed days'}
+    $today=[DateTimeOffset]::FromUnixTimeSeconds([long](ConvertFrom-Json $env:MDL_HEATMAP_FIXTURE_TODAY).from).LocalDateTime.Date
+    $counts=@{};$aCounts=@{};for($i=0;$i -lt 5;$i++){$key=Cal-Key $days[$i];$counts[$key]=@(2,1,0,3,1)[$i];$aCounts[$key]=@(1,1,0,2,0)[$i]}
+    $todayKey=Cal-Key $today;$counts[$todayKey]=1;$aCounts[$todayKey]=1
+    $null=Wait-NativeUI {(Native-WidthMatches 232) -and (Find-NativeHistoryNameBounds 'QA-heatmap-today.txt')} 'real calendar fixture Home' 100
+    $hashes=@(Get-HomeIdHashes);if($hashes.Count -ne 8){throw 'Unexpected heatmap ciphertext count'}
+    Click-HomeNative '清空首页记录' -Populated
+    $null=Wait-NativeUI {!(Find-NativeHistoryNameBounds 'QA-heatmap-today.txt')} 'clear only Home' 80
+    if((@(Get-HomeIdHashes) -join ',') -cne ($hashes -join ',')){throw 'Home clearing changed protected heatmap history'}
+    Click-HomeNative '查看全部历史记录'
+    $null=Wait-NativeUI {(Native-WidthMatches 430) -and [Math]::Abs((Home-VisualHeight)-400) -le 3} 'native history 430x400' 100
+    Cal-CheckRows @('QA-heatmap-today.txt') @('QA-heatmap-3.txt')
+    Cal-Open $todayKey;$null=Get-QAHomeButton (Cal-Label $today 1);Cal-AssertPopup "calendar-$theme-today-400" $today $counts
+    Cal-Click '上个月';Cal-Click '上个月';$null=Get-QAHomeButton (Cal-Label $days[0] 2);$null=Get-QAHomeButton (Cal-Label $days[1] 1)
+    Cal-Day $days[1] 1
+    if(!(Find-NativeUI '确定' ([Windows.Automation.ControlType]::Button)) -or !(Find-NativeUI (Cal-Trigger $todayKey) ([Windows.Automation.ControlType]::Button))){throw 'Draft selected date committed early'}
+    Cal-Click '确定';$key=Cal-Key $days[1];Cal-Applied $key
+    Cal-CheckRows @('QA-heatmap-3.txt') @('QA-heatmap-today.txt','QA-heatmap-2.txt','QA-heatmap-7.txt')
+    Cal-Open $key;Cal-Day $days[1] 1;Cal-Click '下个月';$null=Get-QAHomeButton (Cal-Label $days[2] 0)
+    Cal-Day $days[3] 3;Cal-AssertPopup "calendar-$theme-range-400" $days[3] $counts
+    $heatCell=(Get-QAHomeButton (Cal-Label $days[3] 3)).Current.BoundingRectangle
+    if(![MdlQaBackdrop]::MoveExact($script:nativeQaWindow,$process.Id,[int]($heatCell.Left+$heatCell.Width/2),[int]($heatCell.Top+$heatCell.Height/2))){throw 'Native heatmap hover missed'}
+    Start-Sleep -Milliseconds 160
+    if(![MdlQaBackdrop]::WriteWindow($script:nativeQaWindow,$process.Id,(Join-Path $out "calendar-$theme-count-hover.png"),$false)){throw 'Native count hover screenshot unavailable'}
+    Cal-Click '确定';$range=$key+' 至 '+(Cal-Key $days[3]);Cal-Applied $range
+    Cal-CheckRows @('QA-heatmap-6.txt') @('QA-heatmap-7.txt','QA-heatmap-today.txt','QA-heatmap-2.txt')
+    Cal-Open $range;Cal-Click '下个月';Cal-Day $days[3] 3;Cal-Click '上个月';Cal-Day $days[1] 1;Cal-Click '确定';Cal-Applied $range
+    Cal-Open $range;Cal-Day $days[0] 2;Send-NativeKey '{ESC}';Cal-Applied $range
+    Cal-CheckRows @('QA-heatmap-6.txt') @('QA-heatmap-7.txt')
+    Cal-Click '筛选历史模板';Send-NativeKey '{HOME}';Send-NativeKey '{DOWN}';Send-NativeKey '{ENTER}'
+    Cal-CheckRows @('QA-heatmap-5.txt') @('QA-heatmap-6.txt','QA-heatmap-7.txt')
+    Cal-Open $range;Cal-Click '下个月'
+    $null=Get-QAHomeButton (Cal-Label $days[3] 2);$null=Get-QAHomeButton (Cal-Label $days[4] 0)
+    Cal-AssertPopup "calendar-$theme-template-A" $days[3] $aCounts
+    Cal-Click '清除';Cal-Applied '';Cal-CheckRows @('QA-heatmap-today.txt','QA-heatmap-5.txt') @('QA-heatmap-7.txt','QA-heatmap-6.txt')
+    Cal-Open '';Cal-Click '今天';Cal-Applied $todayKey
+    Cal-Open $todayKey;Send-NativeKey '{LEFT}';$yesterday=$today.AddDays(-1)
+    $null=Wait-NativeUI {Is-NativeFocus (Find-NativeUI (Cal-Label $yesterday 0) ([Windows.Automation.ControlType]::Button))} 'keyboard focus adjacent day' 80
+    Send-NativeKey '{ENTER}';Cal-Click '确定';Cal-Applied (Cal-Key $yesterday)
+    if(Find-NativeHistoryNameBounds 'QA-heatmap-today.txt'){throw 'Keyboard day selection did not filter'}
+    Cal-Open (Cal-Key $yesterday);Cal-Click '今天';Cal-Applied $todayKey
+    Cal-CheckRows @('QA-heatmap-today.txt') @('QA-heatmap-3.txt')
+    if((@(Get-HomeIdHashes) -join ',') -cne ($hashes -join ',')){throw 'Date filtering modified encrypted history'}
+    # The natural History height is 400 in this fixture. Also exercise a
+    # controlled 496-DIP real native viewport if Windows maintains it.
+    $native=$script:nativeQaWindow;$scale=[MdlQaBackdrop]::WindowDpi($native)/96.0
+    if([MdlQaBackdrop]::ResizeOwnedForCalendar($native,$process.Id,[int][Math]::Round(496*$scale))){
+        Start-Sleep -Milliseconds 180
+        if([Math]::Abs((Home-VisualHeight)-496) -le 2){
+            Cal-Open $todayKey;Cal-AssertPopup "calendar-$theme-today-496" $today $aCounts
+            Send-NativeKey '{ESC}';Cal-Applied $todayKey
+        }else{Write-Host 'LIMIT: app reasserted natural History height; native 496-DIP viewport not demonstrated.'}
+    }else{Write-Host 'LIMIT: synthetic work area cannot host the controlled 496-DIP viewport.'}
+    Write-Host 'PASS: exact native calendar draft/apply, range normalization, heat counts and template filter, clear/today, keyboard and Escape focus.'
+}
 function Verify-HomeActivity {
+    if($HomeCalendarOnly){Verify-NativeHeatmapRange;return}
     if($HomeAlignmentCount -ge 0){
         $minHeight=switch($HomeAlignmentCount){0{175} 1{210} 2{245} 56{380}}
         $maxHeight=switch($HomeAlignmentCount){0{205} 1{249} 2{285} 56{498}}

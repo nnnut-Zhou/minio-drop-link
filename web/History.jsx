@@ -2,7 +2,8 @@ import React,{useEffect,useId,useLayoutEffect,useRef,useState,useSyncExternalSto
 import {createPortal,flushSync} from 'react-dom';
 import {invoke} from '@tauri-apps/api/core';
 import './HistorySource.css';
-import HistoryDate,{localDateKey} from './HistoryDate.jsx';
+import HistoryDate from './HistoryDate.jsx';
+import {localDateKey,normalizeRange,rangeBounds} from './HistoryRange.js';
 
 const readableDate=(seconds)=>Number.isFinite(seconds)?new Date(seconds*1000).toLocaleString():null;
 const DEFAULT={records:[],templates:[],total:0,page:0,pageSize:50};
@@ -60,13 +61,6 @@ function restoreHistoryFocus(node){
   node?.focus({preventScroll:true});
 }
 
-function dayBounds(day){
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return {};
-  const [year,month,date]=day.split('-').map(Number);
-  const first=new Date(year,month-1,date);
-  if(first.getFullYear()!==year||first.getMonth()!==month-1||first.getDate()!==date)return {};
-  return {from:Math.floor(first.getTime()/1000),to:Math.floor(new Date(year,month-1,date+1).getTime()/1000)};
-}
 
 function HistoryFileName({item,hint}){
   const element=useRef(null),bubble=useRef(null),lastPath=useRef(null);
@@ -303,7 +297,7 @@ export function HistoryRows({IconButton,rows,flash,compact=false,arrivals=[],arr
 }
 
 export function HistoryPage({Choice,IconButton,epoch,flash}){
-  const [day,setDay]=useState(localDateKey),[filter,setFilter]=useState(''),[page,setPage]=useState(0);
+  const [day,setDay]=useState(()=>normalizeRange(localDateKey())),[filter,setFilter]=useState(''),[page,setPage]=useState(0);
   const [result,setResult]=useState(DEFAULT),[loadError,setLoadError]=useState(''),[busy,setBusy]=useState(true);
   const [,updateClock]=useState(0);
   useEffect(()=>{
@@ -312,7 +306,7 @@ export function HistoryPage({Choice,IconButton,epoch,flash}){
   },[]);
   useEffect(()=>{
     let fresh=true;setBusy(true);setLoadError('');
-    invoke('history_list',{query:{...dayBounds(day),templateName:filter||null,page}}).then(data=>{
+    invoke('history_list',{query:{...rangeBounds(day),templateName:filter||null,page}}).then(data=>{
       if(fresh)setResult(data);
     }).catch(e=>{if(fresh)setLoadError(String(e));})
       .finally(()=>{if(fresh)setBusy(false);});
@@ -323,7 +317,7 @@ export function HistoryPage({Choice,IconButton,epoch,flash}){
   const pages=Math.max(1,Math.ceil(result.total/result.pageSize));
   return <div className="history-page">
     <div className="history-filters">
-      <HistoryDate value={day} onChange={v=>{setDay(v);setPage(0);}}/>
+      <HistoryDate value={day} filter={filter} epoch={epoch} onChange={v=>{setDay(v);setPage(0);}}/>
       <div className="history-template"><span>模板</span><Choice label="筛选历史模板" value={filter} options={filters} change={v=>{setFilter(v);setPage(0);}}/></div>
     </div>
     {loadError?<p role="alert" className="error">{loadError}</p>:!busy&&!result.records.length?(
