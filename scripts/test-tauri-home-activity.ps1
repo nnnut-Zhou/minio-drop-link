@@ -329,6 +329,12 @@ function Verify-NativeHeatmapRange {
     Cal-Click '上个月';Cal-WaitMonth $days[1];Cal-Day $days[1] 1
     Cal-AssertPopup "calendar-$theme-reversed-400" $days[1] $counts
     Cal-Click '确定';Cal-Applied $range
+    # A full same-week sample shows a continuous band over unlike heat tiles:
+    # choose November 2 through 5, including the highest count; the earlier cross-week sample covers zero.
+    Cal-Open $range;Cal-WaitMonth $days[1];Cal-Click '下个月';Cal-WaitMonth $days[3]
+    Cal-Day $days[3] 3;Cal-Day $days[6] 10
+    Cal-AssertPopup "calendar-$theme-same-week-400" $days[3] $counts
+    Send-NativeKey '{ESC}';Cal-Applied $range
     Cal-Open $range;Cal-WaitMonth $days[1];Cal-Day $days[0] 2;Send-NativeKey '{ESC}';Cal-Applied $range
     Cal-CheckRows @('QA-heatmap-6.txt') @('QA-heatmap-7.txt')
     Cal-Click '筛选历史模板';Send-NativeKey '{HOME}';Send-NativeKey '{DOWN}';Send-NativeKey '{ENTER}'
