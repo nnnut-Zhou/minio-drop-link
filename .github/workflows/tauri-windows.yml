@@ -70,7 +70,7 @@ jobs:
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package'
-          foreach ($name in @('MinioDropLink-v0.6.0-windows-x64.zip','MinioDropLink-v0.6.0-windows-x64-setup.exe','mc-RELEASE.2025-08-13T08-35-41Z-corresponding-source.zip')) {
+          foreach ($name in @('MinioDropLink-v0.7.0-windows-x64.zip','MinioDropLink-v0.7.0-windows-x64-setup.exe','mc-RELEASE.2025-08-13T08-35-41Z-corresponding-source.zip')) {
             $asset=Join-Path $dir $name
             $sha=(Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
             if((Get-Content -LiteralPath ($asset+'.sha256') -Raw).Trim() -cne "$sha  $name"){throw "Final sidecar mismatch: $name"}
@@ -86,8 +86,8 @@ jobs:
         with:
           name: windows-desktop-candidate-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip
-            ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64-setup.exe
+            ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.7.0-windows-x64.zip
+            ${{ runner.temp }}/mdl-tauri-package/MinioDropLink-v0.7.0-windows-x64-setup.exe
             ${{ runner.temp }}/mdl-tauri-package/mc-*-corresponding-source.zip
             ${{ runner.temp }}/mdl-tauri-package/*.sha256
           if-no-files-found: error
@@ -104,7 +104,7 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.7.0-windows-x64.zip'
           $out=Join-Path $env:RUNNER_TEMP 'mdl-page-rails'
           $failures=@()
           foreach($theme in @('dark','light')){
@@ -136,7 +136,7 @@ jobs:
           $env:MDL_HEATMAP_FIXTURE_TODAY=(@{from=Epoch $today;to=Epoch ($today.AddDays(1))}|ConvertTo-Json -Compress)
           cargo test --release --features custom-protocol --locked --manifest-path ./src-tauri/Cargo.toml --bin MinioDropLink history::tests::seed_windows_heatmap_fixture -- --exact --ignored --test-threads=1
           if($LASTEXITCODE -ne 0){throw 'Synthetic heatmap fixture seed failed'}
-          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.7.0-windows-x64.zip'
           $out=Join-Path $env:RUNNER_TEMP 'mdl-calendar-qa'
           $failures=@()
           foreach($theme in @('dark','light')){
@@ -159,7 +159,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.home_alignment
         shell: pwsh
         run: |
-          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
+          $zip=Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.7.0-windows-x64.zip'
           $out=Join-Path $env:RUNNER_TEMP 'mdl-home-alignment'
           $failures=@()
           foreach($theme in @('light','dark')){
@@ -194,7 +194,7 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.7.0-windows-x64.zip'
           $sample = Join-Path $env:RUNNER_TEMP 'mdl-tauri-mc-loopback'
           Expand-Archive -LiteralPath $zip -DestinationPath $sample
           python tests/tauri_real_mc_loopback.py --mc (Join-Path $sample 'mc.exe')
@@ -206,7 +206,7 @@ jobs:
         run: |
           $assets = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package'
           $gate = Join-Path $env:RUNNER_TEMP 'mdl-tauri-qa/MinioDropLink-WebView2Gate-QA-DO-NOT-DISTRIBUTE.exe'
-          ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.6.0-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.6.0-windows-x64.zip') -GateProbeInstaller $gate
+          ./scripts/test-tauri-upgrade.ps1 -Installer (Join-Path $assets 'MinioDropLink-v0.7.0-windows-x64-setup.exe') -PortableZip (Join-Path $assets 'MinioDropLink-v0.7.0-windows-x64.zip') -GateProbeInstaller $gate
       - name: Verify WinHTTP refuses an untrusted local certificate without changing trust
         id: winhttp_tls
         continue-on-error: true
@@ -224,7 +224,7 @@ jobs:
         continue-on-error: true
         shell: powershell
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.7.0-windows-x64.zip'
           ./scripts/test-tauri-explorer-app.ps1 -PortableZip $zip
       - name: Verify packaged Home activity, clear and persistent history
         id: home_activity
@@ -232,7 +232,7 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.7.0-windows-x64.zip'
           $out = Join-Path $env:RUNNER_TEMP 'mdl-home-qa'
           powershell.exe -NoProfile -File ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory $out -Desktop -HomeActivity
           if($LASTEXITCODE -ne 0){throw 'Home activity failed'}
@@ -254,7 +254,7 @@ jobs:
         if: github.ref == 'refs/heads/feature/tauri-desktop-rework'
         shell: powershell
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.7.0-windows-x64.zip'
           ./scripts/capture-tauri-ui.ps1 -PortableZip $zip -OutputDirectory (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots') -Desktop -HistoryFixture
       - name: Check drawer strokes in native opening and closing frames
         id: drawer_motion
@@ -269,7 +269,7 @@ jobs:
         continue-on-error: true
         shell: powershell
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.7.0-windows-x64.zip'
           python tests/verify_tauri_glass.py --self-test
           if ($LASTEXITCODE -ne 0) { throw 'Compositor detector controls failed' }
           $inputs = @()
@@ -288,7 +288,7 @@ jobs:
         continue-on-error: true
         shell: powershell
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.6.0-windows-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'mdl-tauri-package/MinioDropLink-v0.7.0-windows-x64.zip'
           ./scripts/measure-tauri-desktop.ps1 -NewPortableZip $zip -OutputJson (Join-Path $env:RUNNER_TEMP 'tauri-qa-shots/desktop-benchmark.json')
       - name: Retain only synthetic QA screenshots briefly
         if: always() && github.ref == 'refs/heads/feature/tauri-desktop-rework'
