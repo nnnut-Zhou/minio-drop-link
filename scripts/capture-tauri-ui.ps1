@@ -11,6 +11,7 @@ param(
     [switch]$HomeAlignmentReduced,
     [switch]$HomeTuneOnly,
     [switch]$HomeRailsOnly,
+    [switch]$HomeCalendarOnly,
     [switch]$HomeActivityResume,
     [switch]$HomeActivityFirstRun,
     [switch]$FocusedPolish,
@@ -24,6 +25,7 @@ if ($HistoryOnly -and (!$Desktop -or !$HistoryFixture -or $GlassProbe)) { throw 
 if ($FocusedPolish -and (!$Desktop -or !$HistoryFixture -or $HistoryOnly -or $GlassProbe)) { throw '-FocusedPolish requires -Desktop -HistoryFixture and no other mode.' }
 $homeActivityMode = $HomeActivity -or $HomeActivityResume -or $HomeActivityFirstRun
 if(($HomeTuneOnly -or $HomeRailsOnly) -and (!$HomeActivity -or $HomeAlignmentCount -ne 1)){throw 'Tuning requires one synthetic Home record.'}
+if($HomeCalendarOnly -and (!$HomeActivity -or $HomeAlignmentCount -ne 1 -or $HomeTuneOnly -or $HomeRailsOnly -or $HomeAlignmentReduced)){throw 'CalendarOnly needs an isolated Home Activity count1 mode.'}
 if($HomeAlignmentReduced -and $HomeAlignmentCount -ne 1){throw 'Reduced alignment requires one synthetic record.'}
 if (($HomeAlignmentCount -ge 0 -or $HomeAlignmentDark -or $HomeAlignmentReduced) -and (!$HomeActivity -or $HomeAlignmentCount -lt 0)) { throw 'Alignment requires HomeActivity and an explicit fixture count.' }
 if ($homeActivityMode -and (!$Desktop -or $HistoryOnly -or $HistoryFixture -or $FocusedPolish -or $GlassProbe -or @(@($HomeActivity,$HomeActivityResume,$HomeActivityFirstRun) | Where-Object { $_ }).Count -gt 1)) { throw 'Home Activity requires Desktop and one distinct phase only.' }
@@ -2107,6 +2109,14 @@ public sealed class MdlQaBackdrop : Form {
             var final=AppBounds(h);
             return reversed && Math.Abs(final.Width-a.Width)<=3 && Math.Abs(final.Height-a.Height)<=3;
         } finally {System.IO.File.WriteAllLines(csv,rows.ToArray());if(precise)timeEndPeriod(1);}
+    }
+    public static bool ResizeOwnedForCalendar(IntPtr h,int pid,int height) {
+        var r=AppBounds(h); var work=Screen.FromHandle(h).WorkingArea;
+        if(!HasExactForeground(h,pid)||height<r.Height||height>work.Height-14||r.Width>work.Width)return false;
+        int y=Math.Max(work.Top+7,Math.Min(r.Top,work.Bottom-height-7));
+        var next=new Rectangle(r.Left,y,r.Width,height);
+        if(!work.Contains(next))return false;
+        return SetWindowPos(h,IntPtr.Zero,next.X,next.Y,next.Width,next.Height,0x14);
     }
     public static bool AlwaysOnTop(IntPtr handle) { return (GetWindowLongPtr(handle,-20).ToInt64()&8L)!=0; }
     public static uint WindowDpi(IntPtr handle) { return GetDpiForWindow(handle); }

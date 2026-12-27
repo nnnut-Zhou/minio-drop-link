@@ -83,6 +83,15 @@ pub struct HistoryQuery {
     pub page: usize,
 }
 
+/// Explicit local-day UTC boundaries supplied by the UI. Never infer the
+/// time zone from UTC seconds or assume every calendar day is 86,400 seconds.
+#[derive(Clone,Copy,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryDay { pub from:i64, pub to:i64 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields,rename_all="camelCase")]
+pub struct HistoryDaysQuery { pub days:Vec<HistoryDay>, pub template_name:Option<String> }
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPage {
@@ -270,6 +279,25 @@ impl History {
         Ok(HomeClear{cleared_through:mark.to_string()})
     }
 
+    /// Count all completed links in the full archive (not just home-visible
+    /// rows). Use the already-loaded sanitized index: no per-day scan, no
+    /// opening/decrypting link files, and no URL or filename returned by IPC.
+    pub fn day_counts(&self,query:HistoryDaysQuery)->Result<Vec<usize>,String> {
+        if !valid_day_query(&query) {return Err(INVALID.into());}
+        let days=&query.days;
+        let from=days[0].from;
+        let to=days[days.len()-1].to;
+        let index=self.index.lock().map_err(|_|LOAD_ERROR.to_owned())?;
+        let mut counts=vec![0usize;days.len()];
+        for row in index.rows.values() {
+            if row.completed_at<from||row.completed_at>=to||
+                query.template_name.as_ref().is_some_and(|name|&row.template_name!=name) {continue;}
+            let i=days.partition_point(|day|day.to<=row.completed_at);
+            counts[i]+=1; // valid complete contiguous bounds, end is exclusive
+        }
+        Ok(counts)
+    }
+
     pub fn list(&self, query: HistoryQuery, now: i64) -> Result<HistoryPage, String> {
         if query.from.is_some_and(|v| !valid_time(v)) || query.to.is_some_and(|v| !valid_time(v)) ||
             matches!((query.from,query.to),(Some(a),Some(b)) if a>=b) ||
@@ -420,6 +448,16 @@ fn valid_template(name:&str) -> bool {
     !name.is_empty() && name.trim()==name && name.encode_utf16().count()<=40 && !name.chars().any(char::is_control)
 }
 fn valid_time(t:i64) -> bool { (0..253_402_300_800).contains(&t) }
+fn valid_day_query(query:&HistoryDaysQuery)->bool {
+    let days=&query.days;
+    // Up to two visible month grids; allow daylight/seasonal offset changes,
+    // including half-hour shifts. UI sends calendar-midnight boundaries.
+    !days.is_empty()&&days.len()<=62&&
+        query.template_name.as_deref().is_none_or(valid_template)&&
+        days.iter().all(|d|valid_time(d.from)&&valid_time(d.to)&&
+            (20*3600..=28*3600).contains(&(d.to-d.from)))&&
+        days.windows(2).all(|pair|pair[0].to==pair[1].from)
+}
 /// Cheap lexical gate used both on new and decrypted records. No filesystem
 /// activity when opening the index or reading details (old paths can be gone).
 /// Explicit Reveal uses explorer_ipc::validate_files for the stronger live gate.
@@ -576,6 +614,90 @@ mod tests {
         assert_eq!(page.records.len(),50);
         assert_eq!(page.records[0].file_name,"QA-home-56.txt");
         assert_eq!(book.home_page(page.next_cursor.as_deref(),now).unwrap().records.len(),6);
+    }
+    #[test]
+    fn day_counts_respect_local_boundaries_template_and_full_history() {
+        let temp=Temp::new();let book=History::open(&temp.0).unwrap();
+        // Consecutive 23h / 25h / 24h local-day lengths model seasonal offset
+        // changes. A fixed 86,400-second binning would misclassify these rows.
+        let a=172800;let b=a+23*3600;let c=b+25*3600;let d=c+24*3600;
+        let days=vec![HistoryDay{from:a,to:b},HistoryDay{from:b,to:c},HistoryDay{from:c,to:d}];
+        let query=|template:Option<&str>| HistoryDaysQuery{days:days.clone(),template_name:template.map(str::to_owned)};
+        assert_eq!(book.day_counts(query(None)).unwrap(),vec![0,0,0]);
+        for (i,(t,name)) in [(a-1,"A"),(a,"A"),(b-1,"B"),(b,"A"),
+            (c-1,"A"),(c,"B"),(d,"A")].into_iter().enumerate() {
+            book.record_success(sample(i+1,t,name)).unwrap();
+        }
+        assert_eq!(book.day_counts(query(None)).unwrap(),vec![2,2,1]);
+        assert_eq!(book.day_counts(query(Some("A"))).unwrap(),vec![1,2,0]);
+        assert_eq!(book.day_counts(query(Some("B"))).unwrap(),vec![1,0,1]);
+        assert_eq!(book.day_counts(query(Some("a"))).unwrap(),vec![0,0,0]);
+        assert_eq!(book.list(HistoryQuery{from:Some(a),to:Some(c),..Default::default()},d).unwrap().total,4);
+        book.clear_home().unwrap();
+        assert!(book.home_page(None,d).unwrap().records.is_empty());
+        assert_eq!(book.day_counts(query(None)).unwrap(),vec![2,2,1]);
+        drop(book);let book=History::open(&temp.0).unwrap();
+        assert_eq!(book.day_counts(query(Some("A"))).unwrap(),vec![1,2,0]);
+        assert_eq!(book.list(HistoryQuery{from:Some(a),to:Some(d),..Default::default()},d).unwrap().total,5);
+    }
+    #[test]
+    fn malformed_day_count_queries_are_rejected(){
+        let temp=Temp::new();let book=History::open(&temp.0).unwrap();
+        let a=86400;let b=a+86400;let c=b+86400;
+        let valid=HistoryDay{from:a,to:b};
+        for days in [vec![],vec![valid;63],vec![valid,HistoryDay{from:b+1,to:c+1}],
+           vec![valid,HistoryDay{from:b-1,to:c-1}],vec![HistoryDay{from:b,to:a}],
+           vec![HistoryDay{from:a,to:a+19*3600}],vec![HistoryDay{from:a,to:a+29*3600}],
+           vec![HistoryDay{from:-1,to:86400-1}],vec![HistoryDay{from:i64::MIN,to:i64::MAX}]] {
+            assert!(book.day_counts(HistoryDaysQuery{days,template_name:None}).is_err());
+        }
+        assert!(book.day_counts(HistoryDaysQuery{days:vec![valid],template_name:Some("bad\nname".into())}).is_err());
+        assert_eq!(book.day_counts(HistoryDaysQuery{days:vec![valid],template_name:None}).unwrap(),vec![0]);
+        assert!(!temp.0.exists());
+    }
+    /// Dedicated heatmap fixture with explicit local day boundaries from the
+    /// Windows acceptance script; no assumption about the runner's time zone.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "creates synthetic DPAPI-protected heatmap history for Windows UI runner"]
+    fn seed_windows_heatmap_fixture(){
+        assert_eq!(std::env::var("GITHUB_ACTIONS").ok().as_deref(),Some("true"));
+        let runner=std::env::var_os("RUNNER_TEMP").map(PathBuf::from).expect("RUNNER_TEMP must be set");
+        assert!(runner.is_absolute() && !runner.components().any(|c| matches!(c,std::path::Component::ParentDir)) &&
+            real_dir(&runner).unwrap_or(false));
+        let days:Vec<HistoryDay>=serde_json::from_str(&std::env::var("MDL_HEATMAP_FIXTURE_DAYS").unwrap()).unwrap();
+        let today:HistoryDay=serde_json::from_str(&std::env::var("MDL_HEATMAP_FIXTURE_TODAY").unwrap()).unwrap();
+        assert_eq!(days.len(),7);
+        assert!(valid_day_query(&HistoryDaysQuery{days:days.clone(),template_name:None}));
+        assert!(valid_day_query(&HistoryDaysQuery{days:vec![today],template_name:None}));
+        assert!(days[6].to<=today.from||today.to<=days[0].from);
+        let fixture=runner.join("mdl-heatmap-appdata-v1");
+        fs::create_dir(&fixture).expect("refusing to seed into a pre-existing fixture directory");
+        let book=History::open(&fixture.join("MinioDropLink")).unwrap();
+        let names=["热图模板A","热图模板B"];
+        let mut rows=vec![(days[0].from,0),(days[0].to-1,1),(days[1].from,0),
+            (days[3].from,0),((days[3].from+days[3].to)/2,0),(days[3].to-1,1),
+            (days[4].from,1)];
+        // Both higher heat bands are represented without changing the
+        // cross-month range fixture or template A filter expectations.
+        for (day,count) in [(days[5],5i64),(days[6],10i64)] {
+            for i in 0..count {rows.push((day.from+i,1));}
+        }
+        rows.push(((today.from+today.to)/2,0));
+        let last=rows.len()-1;
+        for (i,(t,template)) in rows.into_iter().enumerate(){
+            let mut row=sample(i+1,t,names[template]);
+            row.file_name=if i==last{"QA-heatmap-today.txt".into()}else{format!("QA-heatmap-{}.txt",i+1)};
+            row.target.object_key=format!("jobs/synthetic-heatmap-{}/{}",i+1,row.file_name);
+            row.url=format!("https://download.example.invalid:9443/test-bucket/{}?X-Amz-Signature=fixture-only",row.target.object_key);
+            row.expires_at=None;
+            book.record_success(row).unwrap();
+        }
+        let query=|template:Option<&str>|HistoryDaysQuery{days:days.clone(),template_name:template.map(str::to_owned)};
+        assert_eq!(book.day_counts(query(None)).unwrap(),vec![2,1,0,3,1,5,10]);
+        assert_eq!(book.day_counts(query(Some(names[0]))).unwrap(),vec![1,1,0,2,0,0,0]);
+        assert_eq!(book.day_counts(query(Some(names[1]))).unwrap(),vec![1,0,0,1,1,5,10]);
+        assert_eq!(book.day_counts(HistoryDaysQuery{days:vec![today],template_name:None}).unwrap(),vec![1]);
     }
     #[test]
     fn homepage_cursor_and_clear_preserve_full_history_across_reopen() {
